@@ -7,6 +7,8 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230c1118'/%3E%3Cpath d='M16 5 27 11v10l-11 6-11-6V11z' fill='%2338bdf8' fill-opacity='.25' stroke='%2338bdf8' stroke-width='2'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/deck.gl@9.1.14/dist.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@loaders.gl/i3s@4.3.4/dist/dist.min.js"></script>
   <style>
     :root {
       --bg: #0c1118;
@@ -113,6 +115,33 @@
       <span class="count">placeholder</span>
       <input type="checkbox" id="lyr-scan" checked />
     </label>
+
+    <div class="sec">Live ID Vilnius 3D (OGC I3S · Read-Only)</div>
+    <div style="font-size:10.5px;line-height:1.35;color:#94a3b8;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.22);border-radius:7px;padding:6px 8px;margin-bottom:6px;">
+      Streamed directly from <a href="https://3d.vilnius.lt/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none;">3d.vilnius.lt</a> (Vilnius Municipality / ID Vilnius). Never copied into <code>data/parquet/</code>; architectural proposals remain copyright of their authors.
+    </div>
+    <label class="toggle">
+      <span><span class="dot" style="background:#e2e8f0"></span> Pastatai 3D (LoD2)</span>
+      <span class="count" id="cnt-i3s-pastatai">off</span>
+      <input type="checkbox" id="lyr-i3s-pastatai" />
+    </label>
+    <label class="toggle">
+      <span><span class="dot" style="background:#fb7185"></span> BP 2021 Max Height Zoning</span>
+      <span class="count" id="cnt-i3s-bp2021">off</span>
+      <input type="checkbox" id="lyr-i3s-bp2021" />
+    </label>
+    <label class="toggle">
+      <span><span class="dot" style="background:#facc15"></span> Projektiniai pasiūlymai 3D</span>
+      <span class="count" id="cnt-i3s-projektiniai">off</span>
+      <input type="checkbox" id="lyr-i3s-projektiniai" />
+    </label>
+    <div id="i3s-z-wrap" style="display:none;margin-top:4px;font-size:11px;color:#94a3b8;">
+      <div style="display:flex;justify-content:space-between;">
+        <span>I3S Z-shift (ASL → flat map)</span>
+        <span id="i3s-z-val">-95 m</span>
+      </div>
+      <input type="range" id="i3s-z-slider" min="-145" max="0" step="5" value="-95" style="width:100%;accent-color:#38bdf8;" />
+    </div>
 
     <div class="sec">Building Uses (RC Registry)</div>
     <div class="legend">
@@ -367,6 +396,145 @@
           for (const lid of layers) map.setLayoutProperty(lid, 'visibility', vis);
         });
       }
+
+      // Optional live-streamed OGC I3S read-only layers (off by default, lazy-mounted on toggle)
+      const I3S_DEFS = {
+        pastatai: {
+          checkboxId: 'lyr-i3s-pastatai',
+          countId: 'cnt-i3s-pastatai',
+          url: 'https://opencity.idvilnius.lt/server/rest/services/Hosted/Pastatai_3D/SceneServer/layers/0',
+          opacity: 0.92,
+          color: null,
+        },
+        bp2021: {
+          checkboxId: 'lyr-i3s-bp2021',
+          countId: 'cnt-i3s-bp2021',
+          url: 'https://opencity.idvilnius.lt/server/rest/services/Hosted/BP_2021_pagal_maksimalu_aukstinguma_3D/SceneServer/layers/0',
+          opacity: 0.22,
+          color: [251, 113, 133, 90],
+        },
+        projektiniai: {
+          checkboxId: 'lyr-i3s-projektiniai',
+          countId: 'cnt-i3s-projektiniai',
+          url: 'https://opencity.idvilnius.lt/server/rest/services/Hosted/Projektiniai_pasiulymai_3D/SceneServer/layers/0',
+          opacity: 0.95,
+          color: null,
+        },
+      };
+
+      const i3sEnabled = { pastatai: false, bp2021: false, projektiniai: false };
+      const i3sTileCounts = { pastatai: 0, bp2021: 0, projektiniai: 0 };
+      const i3sErrors = {};
+      let i3sZShiftM = -95;
+      let deckOverlay = null;
+      const i3sZWrap = document.getElementById('i3s-z-wrap');
+      const i3sZSlider = document.getElementById('i3s-z-slider');
+      const i3sZVal = document.getElementById('i3s-z-val');
+
+      function getI3SLoader() {
+        return (window.loaders && window.loaders.I3SLoader) || (window.deck && window.deck.I3SLoader) || null;
+      }
+
+      function rebuildI3SLayers() {
+        const activeKeys = Object.keys(I3S_DEFS).filter(k => i3sEnabled[k]);
+        i3sZWrap.style.display = activeKeys.length ? 'block' : 'none';
+        if (!activeKeys.length) {
+          if (deckOverlay) deckOverlay.setProps({ layers: [] });
+          window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+          return;
+        }
+        const I3SLoaderObj = getI3SLoader();
+        if (!window.deck || !window.deck.MapboxOverlay || !window.deck.Tile3DLayer || !I3SLoaderObj) {
+          for (const k of activeKeys) document.getElementById(I3S_DEFS[k].countId).textContent = 'loader err';
+          return;
+        }
+        if (!deckOverlay) {
+          const effects = [];
+          if (window.deck.LightingEffect && window.deck.AmbientLight && window.deck.DirectionalLight) {
+            effects.push(new window.deck.LightingEffect({
+              ambientLight: new window.deck.AmbientLight({ color: [235, 242, 255], intensity: 1.5 }),
+              dirLight1: new window.deck.DirectionalLight({ color: [255, 250, 240], intensity: 2.0, direction: [-1, -2, -3] }),
+              dirLight2: new window.deck.DirectionalLight({ color: [160, 200, 255], intensity: 1.0, direction: [2, 1, -2] }),
+            }));
+          }
+          deckOverlay = new window.deck.MapboxOverlay({ interleaved: false, effects, layers: [] });
+          map.addControl(deckOverlay);
+        }
+        const layers = activeKeys.map(key => {
+          const def = I3S_DEFS[key];
+          const subProps = {
+            mesh: {
+              material: { ambient: 0.45, diffuse: 0.65, shininess: 24 },
+              ...(def.color ? { getColor: def.color } : {}),
+            },
+          };
+          return new window.deck.Tile3DLayer({
+            id: `i3s-${key}-${i3sZShiftM}`,
+            data: def.url,
+            loader: I3SLoaderObj,
+            opacity: def.opacity,
+            pickable: false,
+            loadOptions: {
+              worker: false,
+              i3s: {
+                useDracoGeometry: false,
+                useCompressedTextures: false,
+                coordinateSystem: window.deck.COORDINATE_SYSTEM.LNGLAT_OFFSETS,
+              },
+            },
+            _subLayerProps: subProps,
+            onTilesetLoad: () => {
+              document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
+              window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+            },
+            onTileLoad: (tile) => {
+              if (tile && tile.content && tile.content.cartographicOrigin) {
+                if (tile.content._origZ === undefined) {
+                  tile.content._origZ = tile.content.cartographicOrigin[2];
+                }
+                tile.content.cartographicOrigin[2] = tile.content._origZ + i3sZShiftM;
+              }
+              i3sTileCounts[key] += 1;
+              document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
+              window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+            },
+            onTileError: (_tile, _url, err) => {
+              i3sErrors[key] = String(err || 'tile error');
+            },
+          });
+        });
+        deckOverlay.setProps({ layers });
+        window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+      }
+
+      for (const [key, def] of Object.entries(I3S_DEFS)) {
+        document.getElementById(def.checkboxId).addEventListener('change', (e) => {
+          i3sEnabled[key] = e.target.checked;
+          if (!e.target.checked) {
+            i3sTileCounts[key] = 0;
+            document.getElementById(def.countId).textContent = 'off';
+          } else {
+            i3sTileCounts[key] = 0;
+            document.getElementById(def.countId).textContent = 'loading…';
+          }
+          rebuildI3SLayers();
+        });
+      }
+
+      i3sZSlider.addEventListener('input', (e) => {
+        i3sZShiftM = Number(e.target.value);
+        i3sZVal.textContent = `${i3sZShiftM} m`;
+      });
+      i3sZSlider.addEventListener('change', () => {
+        for (const k of Object.keys(I3S_DEFS)) {
+          if (i3sEnabled[k]) {
+            i3sTileCounts[k] = 0;
+            document.getElementById(I3S_DEFS[k].countId).textContent = 'loading…';
+          }
+        }
+        rebuildI3SLayers();
+      });
+      window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: {}, zShiftM: i3sZShiftM };
 
       // Camera preset buttons
       document.querySelectorAll('button.cam').forEach(btn => {

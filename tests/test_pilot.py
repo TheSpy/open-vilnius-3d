@@ -435,3 +435,7 @@ def test_github_pages_static_safety_and_workflows() -> None:
     assert "IS_LOCAL_SERVER" in spz_html
     assert 'href="/"' not in spz_html
     assert 'href="./"' in spz_html
+    # Optional live-streamed OGC I3S layers must stay off by default with ID Vilnius attribution
+    for cid in ("lyr-i3s-pastatai", "lyr-i3s-bp2021", "lyr-i3s-projektiniai"):
+        assert f'id="{cid}" />' in idx_html and f'id="{cid}" checked' not in idx_html
+    assert "3d.vilnius.lt" in idx_html and "I3SLoader" in idx_html
