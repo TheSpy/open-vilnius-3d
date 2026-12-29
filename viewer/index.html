@@ -86,9 +86,14 @@
 
     <div class="sec">Layers</div>
     <label class="toggle">
-      <span><span class="dot" style="background:#60a5fa"></span> GRPK 3D Buildings</span>
+      <span><span class="dot" style="background:#60a5fa"></span> GRPK 3D Buildings (LoD1)</span>
       <span class="count" id="cnt-buildings">…</span>
       <input type="checkbox" id="lyr-buildings" checked />
+    </label>
+    <label class="toggle" title="Open CityJSON 2.0 LoD2.2 pitched roofs reconstructed via 3DBAG roofer from SSVA / geoportal.lt 2025 Lidar_DR_LT + GRPK (CC BY 4.0)">
+      <span><span class="dot" style="background:#d97757"></span> Open LoD2.2 Roofs (roofer)</span>
+      <span class="count" id="cnt-lod2">off</span>
+      <input type="checkbox" id="lyr-lod2" />
     </label>
     <label class="toggle">
       <span><span class="dot round" style="background:#22d3ee"></span> GTFS Transit Stops</span>
@@ -246,23 +251,38 @@
         paint: { 'line-color': '#38bdf8', 'line-width': 2, 'line-dasharray': [4, 3], 'line-opacity': 0.85 }
       });
 
-      // GRPK 3D buildings
+      // GRPK 3D buildings (LoD1 base layer + fallback layer keeping uncovered buildings visible when LoD2.2 is on)
+      const BUILDING_COLOR_EXPR = [
+        'match', ['get', 'rc_use_title'],
+        'Multi-apartment', '#60a5fa',
+        'Administrative', '#818cf8',
+        'Culture', '#f472b6',
+        'Culture and education', '#f472b6',
+        'Trade', '#fb923c',
+        'Hotels', '#fbbf24',
+        'Science', '#34d399',
+        'Religious', '#c084fc',
+        '#475569'
+      ];
       map.addSource('buildings', { type: 'geojson', data: buildings });
       map.addLayer({
         id: 'buildings-3d', type: 'fill-extrusion', source: 'buildings',
         paint: {
-          'fill-extrusion-color': [
-            'match', ['get', 'rc_use_title'],
-            'Multi-apartment', '#60a5fa',
-            'Administrative', '#818cf8',
-            'Culture', '#f472b6',
-            'Culture and education', '#f472b6',
-            'Trade', '#fb923c',
-            'Hotels', '#fbbf24',
-            'Science', '#34d399',
-            'Religious', '#c084fc',
-            '#475569'
-          ],
+          'fill-extrusion-color': BUILDING_COLOR_EXPR,
+          'fill-extrusion-height': ['get', 'est_height_m'],
+          'fill-extrusion-base': 0,
+          'fill-extrusion-opacity': 0.84
+        }
+      });
+      const uncoveredLod2Ids = (overlays.lod2_mesh && Array.isArray(overlays.lod2_mesh.uncovered_building_ids))
+        ? overlays.lod2_mesh.uncovered_building_ids
+        : [];
+      map.addLayer({
+        id: 'buildings-3d-lod2-fallback', type: 'fill-extrusion', source: 'buildings',
+        filter: ['in', ['get', 'building_id'], ['literal', uncoveredLod2Ids]],
+        layout: { visibility: 'none' },
+        paint: {
+          'fill-extrusion-color': BUILDING_COLOR_EXPR,
           'fill-extrusion-height': ['get', 'est_height_m'],
           'fill-extrusion-base': 0,
           'fill-extrusion-opacity': 0.84
@@ -443,81 +463,343 @@
       const i3sZSlider = document.getElementById('i3s-z-slider');
       const i3sZVal = document.getElementById('i3s-z-val');
 
-      function getI3SLoader() {
-        return (window.loaders && window.loaders.I3SLoader) || (window.deck && window.deck.I3SLoader) || null;
+      // Open CC BY 4.0 LoD2.2 pitched-roof mesh (reconstructed via 3DBAG roofer from 2025 Lidar_DR_LT + GRPK)
+      const OVL2_PALETTE = [
+        [208, 112, 82, 255],   // 0: pitched/slanted roof (warm terracotta)
+        [124, 141, 166, 255],  // 1: flat roof (architectural slate)
+        [96, 165, 250, 255],   // 2: wall - Multi-apartment
+        [129, 140, 248, 255],  // 3: wall - Administrative
+        [244, 114, 182, 255],  // 4: wall - Culture
+        [251, 146, 60, 255],   // 5: wall - Trade
+        [251, 191, 36, 255],   // 6: wall - Hotels
+        [52, 211, 153, 255],   // 7: wall - Science
+        [192, 132, 252, 255],  // 8: wall - Religious
+        [100, 116, 139, 255],  // 9: wall - Other/Unmapped
+      ];
+      const lod2Checkbox = document.getElementById('lyr-lod2');
+      const lod2CountEl = document.getElementById('cnt-lod2');
+      let lod2Enabled = false;
+      let lod2Decoded = null;
+      let lod2Loading = false;
+      let lod2ActiveInOverlay = false;
+      let lod2Rendered = false;
+      let lod2RenderError = null;
+      if (!overlays.lod2_mesh) {
+        lod2Checkbox.disabled = true;
+        lod2CountEl.textContent = 'n/a';
       }
 
-      function rebuildI3SLayers() {
-        const activeKeys = Object.keys(I3S_DEFS).filter(k => i3sEnabled[k]);
-        i3sZWrap.style.display = activeKeys.length ? 'block' : 'none';
-        if (!activeKeys.length) {
-          if (deckOverlay) deckOverlay.setProps({ layers: [] });
-          window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
-          return;
+      function syncLod2BaseVisibility() {
+        const active = lod2Enabled && lod2ActiveInOverlay && lod2Rendered && !lod2RenderError;
+        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', active ? 0.01 : 0.84);
+        map.setLayoutProperty(
+          'buildings-3d-lod2-fallback',
+          'visibility',
+          active && uncoveredLod2Ids.length > 0 && document.getElementById('lyr-buildings').checked ? 'visible' : 'none'
+        );
+        window.__LOD2_STATE__ = {
+          enabled: lod2Enabled,
+          loaded: Boolean(lod2Decoded),
+          mounted: lod2ActiveInOverlay,
+          rendered: active,
+          renderError: lod2RenderError,
+          triangles: lod2Decoded ? lod2Decoded.nTris : 0,
+          buckets: lod2Decoded ? lod2Decoded.buckets.length : 0,
+          uncoveredFallbackCount: uncoveredLod2Ids.length,
+        };
+      }
+
+      function handleDeckError(err, layer) {
+        const lid = layer && layer.id ? String(layer.id) : '';
+        const isLod2Err = lid.startsWith('open-lod2-') || (!lid && lod2ActiveInOverlay);
+        if (isLod2Err && lod2ActiveInOverlay) {
+          lod2RenderError = String(err || 'render error');
+          lod2Rendered = false;
+          lod2ActiveInOverlay = false;
+          lod2CountEl.textContent = 'render err';
+          // Remove only open-lod2-* layers while preserving independently enabled I3S layers.
+          rebuildDeckLayers();
         }
-        const I3SLoaderObj = getI3SLoader();
-        if (!window.deck || !window.deck.MapboxOverlay || !window.deck.Tile3DLayer || !I3SLoaderObj) {
-          for (const k of activeKeys) document.getElementById(I3S_DEFS[k].countId).textContent = 'loader err';
-          return;
-        }
+      }
+
+      function ensureDeckOverlay() {
         if (!deckOverlay) {
           const effects = [];
           if (window.deck.LightingEffect && window.deck.AmbientLight && window.deck.DirectionalLight) {
             effects.push(new window.deck.LightingEffect({
-              ambientLight: new window.deck.AmbientLight({ color: [235, 242, 255], intensity: 1.5 }),
-              dirLight1: new window.deck.DirectionalLight({ color: [255, 250, 240], intensity: 2.0, direction: [-1, -2, -3] }),
-              dirLight2: new window.deck.DirectionalLight({ color: [160, 200, 255], intensity: 1.0, direction: [2, 1, -2] }),
+              ambientLight: new window.deck.AmbientLight({ color: [230, 238, 252], intensity: 0.72 }),
+              dirLight1: new window.deck.DirectionalLight({ color: [255, 248, 236], intensity: 1.05, direction: [-1, -2, -3] }),
+              dirLight2: new window.deck.DirectionalLight({ color: [165, 200, 255], intensity: 0.45, direction: [2, 1, -2] }),
             }));
           }
-          deckOverlay = new window.deck.MapboxOverlay({ interleaved: false, effects, layers: [] });
-          map.addControl(deckOverlay);
-        }
-        const layers = activeKeys.map(key => {
-          const def = I3S_DEFS[key];
-          const subProps = {
-            mesh: {
-              material: { ambient: 0.45, diffuse: 0.65, shininess: 24 },
-              ...(def.color ? { getColor: def.color } : {}),
-            },
-          };
-          return new window.deck.Tile3DLayer({
-            id: `i3s-${key}-${i3sZShiftM}`,
-            data: def.url,
-            loader: I3SLoaderObj,
-            opacity: def.opacity,
-            pickable: false,
-            loadOptions: {
-              worker: false,
-              i3s: {
-                useDracoGeometry: false,
-                useCompressedTextures: false,
-                coordinateSystem: window.deck.COORDINATE_SYSTEM.LNGLAT_OFFSETS,
-              },
-            },
-            _subLayerProps: subProps,
-            onTilesetLoad: () => {
-              document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
-              window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
-            },
-            onTileLoad: (tile) => {
-              if (tile && tile.content && tile.content.cartographicOrigin) {
-                if (tile.content._origZ === undefined) {
-                  tile.content._origZ = tile.content.cartographicOrigin[2];
-                }
-                tile.content.cartographicOrigin[2] = tile.content._origZ + i3sZShiftM;
+          deckOverlay = new window.deck.MapboxOverlay({
+            interleaved: false,
+            effects,
+            layers: [],
+            onError: (err, layer) => handleDeckError(err, layer),
+            onAfterRender: () => {
+              if (lod2Enabled && lod2ActiveInOverlay && !lod2RenderError && !lod2Rendered) {
+                lod2Rendered = true;
+                syncLod2BaseVisibility();
               }
-              i3sTileCounts[key] += 1;
-              document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
-              window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
-            },
-            onTileError: (_tile, _url, err) => {
-              i3sErrors[key] = String(err || 'tile error');
             },
           });
-        });
-        deckOverlay.setProps({ layers });
-        window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+          map.addControl(deckOverlay);
+          window.__DECK_OVERLAY__ = deckOverlay;
+        }
+        return deckOverlay;
       }
+
+      async function loadOvl2Mesh(url) {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        let buf = await resp.arrayBuffer();
+        if (buf.byteLength < 2) throw new Error('Truncated OVL2 mesh');
+        const peek = new Uint8Array(buf, 0, 2);
+        if (peek[0] === 0x1f && peek[1] === 0x8b) {
+          const ds = new DecompressionStream('gzip');
+          buf = await new Response(new Blob([buf]).stream().pipeThrough(ds)).arrayBuffer();
+        }
+        if (buf.byteLength < 40) throw new Error('Truncated OVL2 header');
+        const dv = new DataView(buf);
+        const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+        const version = dv.getUint32(4, true);
+        if (magic !== 'OVL2' || version !== 1) throw new Error('Invalid OVL2 mesh');
+        const nVerts = dv.getUint32(8, true);
+        const nTris = dv.getUint32(12, true);
+        const originLon = dv.getFloat64(16, true);
+        const originLat = dv.getFloat64(24, true);
+        const xyScale = dv.getFloat32(32, true);
+        const zScale = dv.getFloat32(36, true);
+        if (nVerts === 0 || nTris === 0) throw new Error('Empty OVL2 mesh');
+        if (!Number.isFinite(originLon) || !Number.isFinite(originLat) || !Number.isFinite(xyScale) || !Number.isFinite(zScale)) {
+          throw new Error('Non-finite OVL2 header');
+        }
+        if (originLon < -180 || originLon > 180 || originLat < -85.051129 || originLat > 85.051129) {
+          throw new Error('Invalid OVL2 origin');
+        }
+        if (xyScale <= 0 || zScale <= 0) throw new Error('Invalid OVL2 scale');
+
+        const pad = (4 - ((nVerts * 6) % 4)) % 4;
+        const expectedLen = 40 + nVerts * 6 + pad + nTris * 13;
+        if (buf.byteLength !== expectedLen) throw new Error('OVL2 byte length mismatch');
+
+        let off = 40;
+        const qxy = new Int16Array(buf, off, nVerts * 2); off += nVerts * 4;
+        const qz = new Uint16Array(buf, off, nVerts); off += nVerts * 2;
+        off += pad;
+        const tris = new Uint32Array(buf, off, nTris * 3); off += nTris * 12;
+        const mats = new Uint8Array(buf, off, nTris);
+
+        // Validate indices/materials and count triangles per material bucket
+        const bucketCounts = new Uint32Array(OVL2_PALETTE.length);
+        for (let t = 0; t < nTris; t++) {
+          const m = mats[t];
+          if (m >= OVL2_PALETTE.length) throw new Error('OVL2 material index out of range');
+          bucketCounts[m]++;
+        }
+        const buckets = OVL2_PALETTE.map((rgba, m) => ({
+          mat: m,
+          rgba,
+          pos: new Float32Array(bucketCounts[m] * 9),
+          norm: new Float32Array(bucketCounts[m] * 9),
+          cursor: 0,
+        }));
+
+        for (let t = 0; t < nTris; t++) {
+          const i0 = tris[t * 3], i1 = tris[t * 3 + 1], i2 = tris[t * 3 + 2];
+          if (i0 >= nVerts || i1 >= nVerts || i2 >= nVerts) throw new Error('OVL2 triangle index out of bounds');
+          const x0 = qxy[i0 * 2] * xyScale, y0 = qxy[i0 * 2 + 1] * xyScale, z0 = qz[i0] * zScale;
+          const x1 = qxy[i1 * 2] * xyScale, y1 = qxy[i1 * 2 + 1] * xyScale, z1 = qz[i1] * zScale;
+          const x2 = qxy[i2 * 2] * xyScale, y2 = qxy[i2 * 2 + 1] * xyScale, z2 = qz[i2] * zScale;
+          const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+          const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+          let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+          const nl = Math.hypot(nx, ny, nz) || 1.0;
+          nx /= nl; ny /= nl; nz /= nl;
+
+          const b = buckets[mats[t]];
+          const c = b.cursor;
+          b.pos[c] = x0; b.pos[c + 1] = y0; b.pos[c + 2] = z0;
+          b.pos[c + 3] = x1; b.pos[c + 4] = y1; b.pos[c + 5] = z1;
+          b.pos[c + 6] = x2; b.pos[c + 7] = y2; b.pos[c + 8] = z2;
+          b.norm[c] = nx; b.norm[c + 1] = ny; b.norm[c + 2] = nz;
+          b.norm[c + 3] = nx; b.norm[c + 4] = ny; b.norm[c + 5] = nz;
+          b.norm[c + 6] = nx; b.norm[c + 7] = ny; b.norm[c + 8] = nz;
+          b.cursor = c + 9;
+        }
+        const activeBuckets = buckets
+          .filter(b => b.cursor > 0)
+          .map(b => ({
+            mat: b.mat,
+            rgba: b.rgba,
+            mesh: {
+              attributes: {
+                POSITION: { value: b.pos, size: 3 },
+                NORMAL: { value: b.norm, size: 3 },
+              },
+            },
+          }));
+        return { originLon, originLat, nVerts, nTris, buckets: activeBuckets };
+      }
+
+      function getI3SLoader() {
+        return (window.loaders && window.loaders.I3SLoader) || (window.deck && window.deck.I3SLoader) || null;
+      }
+
+      function rebuildDeckLayers() {
+        const activeKeys = Object.keys(I3S_DEFS).filter(k => i3sEnabled[k]);
+        i3sZWrap.style.display = activeKeys.length ? 'block' : 'none';
+        const lod2Layers = [];
+        const i3sLayers = [];
+
+        if (lod2Enabled && lod2Decoded && !lod2RenderError) {
+          if (!window.deck || !window.deck.MapboxOverlay || !window.deck.SimpleMeshLayer) {
+            lod2CountEl.textContent = 'loader err';
+            lod2ActiveInOverlay = false;
+            lod2Rendered = false;
+          } else {
+            try {
+              for (const b of lod2Decoded.buckets) {
+                lod2Layers.push(new window.deck.SimpleMeshLayer({
+                  id: `open-lod2-m${b.mat}`,
+                  data: [{ position: [0, 0, 0] }],
+                  coordinateSystem: window.deck.COORDINATE_SYSTEM.METER_OFFSETS,
+                  coordinateOrigin: [lod2Decoded.originLon, lod2Decoded.originLat, 0],
+                  mesh: b.mesh,
+                  getPosition: d => d.position,
+                  getColor: b.rgba,
+                  getOrientation: [0, 0, 0],
+                  material: { ambient: 0.38, diffuse: 0.62, shininess: 14 },
+                  pickable: false,
+                }));
+              }
+              lod2ActiveInOverlay = lod2Layers.length > 0;
+            } catch (err) {
+              lod2RenderError = String(err || 'layer init error');
+              lod2ActiveInOverlay = false;
+              lod2Rendered = false;
+              lod2CountEl.textContent = 'render err';
+            }
+          }
+        } else {
+          lod2ActiveInOverlay = false;
+          lod2Rendered = false;
+        }
+
+        if (activeKeys.length) {
+          const I3SLoaderObj = getI3SLoader();
+          if (!window.deck || !window.deck.MapboxOverlay || !window.deck.Tile3DLayer || !I3SLoaderObj) {
+            for (const k of activeKeys) document.getElementById(I3S_DEFS[k].countId).textContent = 'loader err';
+          } else {
+            for (const key of activeKeys) {
+              const def = I3S_DEFS[key];
+              const subProps = {
+                mesh: {
+                  material: { ambient: 0.45, diffuse: 0.65, shininess: 24 },
+                  ...(def.color ? { getColor: def.color } : {}),
+                },
+              };
+              i3sLayers.push(new window.deck.Tile3DLayer({
+                id: `i3s-${key}-${i3sZShiftM}`,
+                data: def.url,
+                loader: I3SLoaderObj,
+                opacity: def.opacity,
+                pickable: false,
+                loadOptions: {
+                  worker: false,
+                  i3s: {
+                    useDracoGeometry: false,
+                    useCompressedTextures: false,
+                    coordinateSystem: window.deck.COORDINATE_SYSTEM.LNGLAT_OFFSETS,
+                  },
+                },
+                _subLayerProps: subProps,
+                onTilesetLoad: () => {
+                  document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
+                  window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+                },
+                onTileLoad: (tile) => {
+                  if (tile && tile.content && tile.content.cartographicOrigin) {
+                    if (tile.content._origZ === undefined) {
+                      tile.content._origZ = tile.content.cartographicOrigin[2];
+                    }
+                    tile.content.cartographicOrigin[2] = tile.content._origZ + i3sZShiftM;
+                  }
+                  i3sTileCounts[key] += 1;
+                  document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
+                  window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+                },
+                onTileError: (_tile, _url, err) => {
+                  i3sErrors[key] = String(err || 'tile error');
+                },
+              }));
+            }
+          }
+        }
+
+        const layers = [...lod2Layers, ...i3sLayers];
+        if (!layers.length) {
+          if (deckOverlay) deckOverlay.setProps({ layers: [] });
+        } else if (window.deck && window.deck.MapboxOverlay) {
+          try {
+            ensureDeckOverlay().setProps({ layers });
+            map.triggerRepaint();
+          } catch (err) {
+            if (lod2ActiveInOverlay) {
+              lod2RenderError = String(err || 'overlay mount error');
+              lod2ActiveInOverlay = false;
+              lod2Rendered = false;
+              lod2CountEl.textContent = 'render err';
+              if (deckOverlay) deckOverlay.setProps({ layers: i3sLayers });
+            }
+          }
+        }
+        window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+        // Base extrusions stay fully visible until deck.gl onAfterRender confirms LoD2 rendered cleanly.
+        syncLod2BaseVisibility();
+      }
+
+      document.getElementById('lyr-buildings').addEventListener('change', () => {
+        if (lod2Enabled) syncLod2BaseVisibility();
+      });
+
+      lod2Checkbox.addEventListener('change', async (e) => {
+        lod2Enabled = e.target.checked;
+        lod2RenderError = null;
+        if (!lod2Enabled) {
+          lod2Rendered = false;
+          lod2ActiveInOverlay = false;
+          lod2CountEl.textContent = 'off';
+          rebuildDeckLayers();
+          return;
+        }
+        if (!lod2Decoded && !lod2Loading && overlays.lod2_mesh) {
+          lod2Loading = true;
+          lod2CountEl.textContent = 'loading…';
+          try {
+            lod2Decoded = await loadOvl2Mesh(overlays.lod2_mesh.file);
+            if (!lod2Enabled) {
+              lod2CountEl.textContent = 'off';
+              return;
+            }
+            lod2CountEl.textContent = `${Math.round(lod2Decoded.nTris / 1000)}k tris`;
+          } catch (err) {
+            if (!lod2Enabled) {
+              lod2CountEl.textContent = 'off';
+              return;
+            }
+            lod2CountEl.textContent = 'err';
+            lod2Enabled = false;
+            lod2Checkbox.checked = false;
+          } finally {
+            lod2Loading = false;
+          }
+        } else if (lod2Decoded) {
+          lod2CountEl.textContent = `${Math.round(lod2Decoded.nTris / 1000)}k tris`;
+        }
+        rebuildDeckLayers();
+      });
 
       for (const [key, def] of Object.entries(I3S_DEFS)) {
         document.getElementById(def.checkboxId).addEventListener('change', (e) => {
@@ -529,7 +811,7 @@
             i3sTileCounts[key] = 0;
             document.getElementById(def.countId).textContent = 'loading…';
           }
-          rebuildI3SLayers();
+          rebuildDeckLayers();
         });
       }
 
@@ -544,9 +826,10 @@
             document.getElementById(I3S_DEFS[k].countId).textContent = 'loading…';
           }
         }
-        rebuildI3SLayers();
+        rebuildDeckLayers();
       });
       window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: {}, zShiftM: i3sZShiftM };
+      window.__LOD2_STATE__ = { enabled: false, loaded: false, triangles: 0, buckets: 0 };
 
       // Camera preset buttons
       document.querySelectorAll('button.cam').forEach(btn => {
