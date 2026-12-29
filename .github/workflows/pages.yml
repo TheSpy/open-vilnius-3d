@@ -1,0 +1,73 @@
+name: Deploy Pilot Viewer to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      PROJ_NETWORK: "ON"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python pipeline dependencies
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e ".[dev]"
+
+      - name: Fetch live open Vilnius pilot datasets (GRPK, RC, GTFS, Panoramax)
+        run: |
+          .venv/bin/python -m pipeline.fetch_open_data \
+            --config config/pilot_tile.json \
+            --out data/parquet
+
+      - name: Validate schemas and release manifest
+        run: |
+          .venv/bin/python -m pipeline.validate_schemas \
+            --all-examples \
+            --manifest data/parquet/manifest.json
+
+      - name: Export WGS84 GeoJSON viewer layers and provenance manifest
+        run: |
+          .venv/bin/python -m pipeline.export_viewer_data \
+            --parquet-dir data/parquet \
+            --out viewer/data \
+            --config config/pilot_tile.json
+          cp data/parquet/manifest.json viewer/data/manifest.json
+          touch viewer/.nojekyll
+          ls -lh viewer/ viewer/data/
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload viewer artifact for GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: viewer
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

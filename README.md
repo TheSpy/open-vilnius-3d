@@ -1,5 +1,7 @@
 # Open Vilnius 3D (2.1 km² Pilot)
 
+**Live Demo (GitHub Pages):** https://thespy.github.io/open-vilnius-3d/ *(static MapLibre 3D pilot built automatically from live Vilnius open data + client-side SparkJS `.spz` drop viewer at [`spz.html`](https://thespy.github.io/open-vilnius-3d/spz.html))*
+
 An open-source pilot for central Vilnius (`EPSG:3346`: `E 581800..583200, N 6061500..6063000` — Cathedral Sq, Neris riverfront, wooden Šnipiškės, Konstitucijos pr.) separating **open, AI-queryable urban datasets** from **contributor-processed street-level 3D Gaussian Splat scans**.
 
 ## Implementation Status (Honest Boundaries)

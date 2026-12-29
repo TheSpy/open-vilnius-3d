@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      PROJ_NETWORK: "ON"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dev dependencies
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e ".[dev]"
+
+      - name: Run unit, schema, geoid, Sim(3), and SPZ tests
+        run: .venv/bin/pytest -v
+
+      - name: Validate example JSON Schemas
+        run: .venv/bin/python -m pipeline.validate_schemas --all-examples
