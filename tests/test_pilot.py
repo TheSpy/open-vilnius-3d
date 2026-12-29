@@ -470,6 +470,11 @@ def test_github_pages_static_safety_and_workflows() -> None:
     assert "https://creativecommons.org/licenses/by/4.0/" in idx_html
     assert 'id="lyr-lod2" />' in idx_html and 'id="lyr-lod2" checked' not in idx_html
     assert "buildings-3d-lod2-fallback" in idx_html and "onAfterRender" in idx_html and "handleDeckError" in idx_html
+    import re
+
+    m_popup_z = re.search(r"\.maplibregl-popup\s*\{\s*z-index:\s*(\d+)\s*;", idx_html)
+    assert m_popup_z is not None and 2 < int(m_popup_z.group(1)) < 10
+    assert "console.error('[deck.gl]" in idx_html and "console.error('[deck.gl setProps]'" in idx_html
     assert "IS_LOCAL_SERVER" in idx_html
     assert "IS_LOCAL_SERVER" in spz_html
     assert 'href="/"' not in spz_html
@@ -975,6 +980,7 @@ def test_derived_heights_csv_roundtrip_precedence_manifest_and_fail_closed(tmp_p
             "--parquet-dir", str(pdir), "--out", str(vdir_fail),
             "--config", str(ROOT / "config" / "pilot_tile.json"),
             "--heights-csv", str(disjoint_csv),
+            "--no-lod2-mesh",
             "--manifest-in", str(manifest_in),
             "--min-lidar-coverage", "0.80",
         ],
@@ -993,6 +999,7 @@ def test_derived_heights_csv_roundtrip_precedence_manifest_and_fail_closed(tmp_p
             "--parquet-dir", str(pdir), "--out", str(vdir_cli),
             "--config", str(ROOT / "config" / "pilot_tile.json"),
             "--heights-csv", str(csv_path),
+            "--no-lod2-mesh",
             "--manifest-in", str(manifest_in),
             "--min-lidar-coverage", "0.80",
         ],
@@ -1331,4 +1338,29 @@ def test_lod2_concave_hole_triangulation_ovl2_roundtrip_and_cityjson_pack(tmp_pa
     assert stale_file.is_file() and stale_file.read_text(encoding="utf-8") == stale_content
     assert gen_dir.parent == roofer_out_root and (gen_dir / "fresh.city.jsonl").is_file()
     gen_summary = pack_cityjson_dir_to_ovl2(gen_dir, tmp_path / "gen_only.ovl2")
+    assert gen_summary["cityjson_dir"] == str(gen_dir)
     assert gen_summary["buildings_total"] == 3  # excludes grpk:STALE-OLD from parent dir!
+
+    # 7. LoD2 building-ID coverage gate fails closed BEFORE writing output when below threshold, 0 matches, or invalid threshold
+    for bad_thr in (-0.1, 1.5, float("nan")):
+        with pytest.raises(ValueError, match="min_lod2_coverage"):
+            export_all(pdir, tmp_path / "vdir_bad_thr", ROOT / "config" / "pilot_tile.json", lod2_mesh=out_ovl2, min_lod2_coverage=bad_thr)
+
+    vdir_low_cov = tmp_path / "vdir_low_cov"
+    with pytest.raises(ValueError, match="LoD2 mesh building-ID coverage gate failed"):
+        export_all(pdir, vdir_low_cov, ROOT / "config" / "pilot_tile.json", lod2_mesh=out_ovl2, min_lod2_coverage=0.80)
+    assert not (vdir_low_cov / "buildings.geojson").exists()
+
+    pdir_disjoint = tmp_path / "parquet_disjoint"
+    pdir_disjoint.mkdir()
+    write_geoparquet(
+        [{"building_id": "grpk:DRIFTED-999", "rc_use_title": "Culture", "footprint_area_m2": 80.0, "wall_count": 4, "number_of_dwellings": None, "grpk_version": "2026-11-29Z", "geometry": Polygon([(582500, 6062500), (582510, 6062500), (582510, 6062508), (582500, 6062508)])}],
+        pdir_disjoint / "buildings.parquet",
+        "EPSG:3346",
+    )
+    (pdir_disjoint / "transit_stops.parquet").write_bytes((pdir / "transit_stops.parquet").read_bytes())
+    (pdir_disjoint / "panoramax_images.parquet").write_bytes((pdir / "panoramax_images.parquet").read_bytes())
+    vdir_zero_cov = tmp_path / "vdir_zero_cov"
+    with pytest.raises(ValueError, match="LoD2 mesh building-ID coverage gate failed"):
+        export_all(pdir_disjoint, vdir_zero_cov, ROOT / "config" / "pilot_tile.json", lod2_mesh=out_ovl2, min_lod2_coverage=0.0)
+    assert not (vdir_zero_cov / "buildings.geojson").exists()

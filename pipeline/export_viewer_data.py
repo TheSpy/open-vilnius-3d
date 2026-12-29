@@ -16,7 +16,6 @@ import hashlib
 import json
 import math
 import os
-import shutil
 from pathlib import Path
 
 import duckdb
@@ -217,9 +216,12 @@ def export_all(
     manifest_in: Path | None = None,
     min_lidar_coverage: float = 0.0,
     lod2_mesh: Path | None = None,
+    min_lod2_coverage: float = 0.5,
 ) -> dict[str, int]:
     if not (0.0 <= min_lidar_coverage <= 1.0):
         raise ValueError(f"min_lidar_coverage must be in [0.0, 1.0], got {min_lidar_coverage}")
+    if not (0.0 <= min_lod2_coverage <= 1.0):
+        raise ValueError(f"min_lod2_coverage must be in [0.0, 1.0], got {min_lod2_coverage}")
     manifest_data: dict | None = None
     if manifest_in is not None:
         if not manifest_in.is_file():
@@ -356,7 +358,20 @@ def export_all(
     if lod2_info is not None and lod2_covered_ids is not None:
         all_bids = [str(f["properties"]["building_id"]) for f in b_feats]
         uncovered = sorted(bid for bid in all_bids if bid not in lod2_covered_ids)
-        lod2_info["covered_buildings"] = len(all_bids) - len(uncovered)
+        covered_cnt = len(all_bids) - len(uncovered)
+        if all_bids:
+            lod2_cov = covered_cnt / len(all_bids)
+            if covered_cnt == 0:
+                raise ValueError(
+                    f"LoD2 mesh building-ID coverage gate failed: 0/{len(all_bids)} exported buildings matched "
+                    f"--lod2-mesh sidecar (pass --no-lod2-mesh when exporting another area)."
+                )
+            if lod2_cov < min_lod2_coverage:
+                raise ValueError(
+                    f"LoD2 mesh building-ID coverage gate failed: {covered_cnt}/{len(all_bids)} ({lod2_cov:.1%}) "
+                    f"< required {min_lod2_coverage:.1%} (adjust --min-lod2-coverage or pass --no-lod2-mesh)."
+                )
+        lod2_info["covered_buildings"] = covered_cnt
         lod2_info["uncovered_building_ids"] = uncovered
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -582,6 +597,12 @@ def main() -> None:
         default=0.0,
         help="Optional minimum fraction (0.0..1.0) of buildings required to have real lidar_dr_lt heights (e.g. 0.80 in Pages CI).",
     )
+    ap.add_argument(
+        "--min-lod2-coverage",
+        type=float,
+        default=0.5,
+        help="Minimum fraction (0.0..1.0) of exported GRPK buildings required to match --lod2-mesh sidecar IDs (default 0.50).",
+    )
     args = ap.parse_args()
     hcsv = None if args.no_heights_csv else args.heights_csv
     lmesh = None if args.no_lod2_mesh else args.lod2_mesh
@@ -593,6 +614,7 @@ def main() -> None:
         manifest_in=args.manifest_in,
         min_lidar_coverage=args.min_lidar_coverage,
         lod2_mesh=lmesh,
+        min_lod2_coverage=args.min_lod2_coverage,
     )
     print(f"Exported viewer data -> {args.out}: {counts}")
 

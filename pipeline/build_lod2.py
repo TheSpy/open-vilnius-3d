@@ -16,8 +16,9 @@ Usage:
   # Run roofer + pack OVL2 mesh
   python3 -m pipeline.build_lod2 --roofer-bin /path/to/roofer --lidar-dir data/raw/lidar
 
-  # Pack OVL2 mesh from an already-generated CityJSONSeq directory
-  python3 -m pipeline.build_lod2 --pack-only --cityjson-dir data/build/lod2/cityjson --out-mesh data/derived/vilnius_lod2_2025.ovl2
+  # Pack OVL2 mesh from an already-generated CityJSONSeq generation directory
+  # (pass the printed cityjson_dir / gen_<hex> path when multiple generations exist)
+  python3 -m pipeline.build_lod2 --pack-only --cityjson-dir data/build/lod2/cityjson/gen_<hex> --out-mesh data/derived/vilnius_lod2_2025.ovl2
 """
 from __future__ import annotations
 
@@ -544,6 +545,7 @@ def pack_cityjson_dir_to_ovl2(
     os.replace(tmp_meta, meta_path)
 
     return {
+        "cityjson_dir": str(cityjson_dir),
         "out_mesh": str(out_mesh),
         "out_meta": str(meta_path),
         "mesh_bytes": len(blob),
