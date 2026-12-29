@@ -428,9 +428,27 @@ def test_github_pages_static_safety_and_workflows() -> None:
     assert "pytest -v" in ci_yml
     assert "upload-pages-artifact" in pages_yml and "deploy-pages" in pages_yml
     assert "--out viewer/data" in pages_yml
+    assert "--heights-csv data/derived/lidar_heights_2025.csv" in pages_yml
+    assert "--manifest-in data/parquet/manifest.json" in pages_yml
+    assert "--min-lidar-coverage 0.80" in pages_yml
+
+    # Committed CC-BY-4.0 derived heights CSV must stay compact, valid, and free of URLs/secrets
+    from pipeline.export_viewer_data import load_derived_heights_csv
+
+    heights_csv = ROOT / "data" / "derived" / "lidar_heights_2025.csv"
+    assert heights_csv.is_file() and heights_csv.stat().st_size <= 100_000
+    raw_csv = heights_csv.read_text(encoding="utf-8")
+    assert "http://" not in raw_csv and "https://" not in raw_csv and "geoportal" not in raw_csv.lower()
+    lookup = load_derived_heights_csv(heights_csv)
+    assert len(lookup) >= 900
+    # Verify exact Europa Tower GRPK building_id and 2025 LiDAR height
+    assert lookup["grpk:d1866950-e94c-43c7-8d05-b9f6d9d5fe51"][2] == 123.36
+    attr_md = (ROOT / "data" / "derived" / "ATTRIBUTION.md").read_text(encoding="utf-8")
+    assert "https://creativecommons.org/licenses/by/4.0/" in attr_md
 
     idx_html = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
     spz_html = (ROOT / "viewer" / "spz.html").read_text(encoding="utf-8")
+    assert "https://creativecommons.org/licenses/by/4.0/" in idx_html
     assert "IS_LOCAL_SERVER" in idx_html
     assert "IS_LOCAL_SERVER" in spz_html
     assert 'href="/"' not in spz_html
@@ -732,3 +750,258 @@ def test_enrich_buildings_with_lidar_and_export_viewer(tmp_path: Path) -> None:
     assert by_id["grpk:B1"]["z_ground_las07_m"] == 100.0
     assert by_id["grpk:B2"]["height_source"] == "estimated_from_rc_use"
     assert by_id["grpk:B2"]["est_height_m"] == 3.5
+
+
+def test_derived_heights_csv_roundtrip_precedence_manifest_and_fail_closed(tmp_path: Path) -> None:
+    from pipeline.enrich_lidar_heights import export_heights_csv
+    from pipeline.export_viewer_data import export_all, load_derived_heights_csv
+    from shapely.geometry import Point
+
+    pdir = tmp_path / "parquet"
+    vdir = tmp_path / "viewer_data"
+    pdir.mkdir()
+
+    b1 = Polygon([(582100, 6062100), (582120, 6062100), (582120, 6062120), (582100, 6062120)])
+    b2 = Polygon([(582200, 6062200), (582210, 6062200), (582210, 6062210), (582200, 6062210)])
+
+    # 1. Export compact CSV from an enriched parquet
+    enriched_pq = tmp_path / "enriched.parquet"
+    write_geoparquet(
+        [
+            {
+                "building_id": "grpk:B1",
+                "z_ground_las07_m": 107.8,
+                "z_roof_p90_las07_m": 231.16,
+                "height_m": 123.36,
+                "lidar_point_count": 17220,
+                "height_source": "lidar_dr_lt",
+                "geometry": b1,
+            },
+            {
+                "building_id": "grpk:B2",
+                "z_ground_las07_m": 101.0,
+                "z_roof_p90_las07_m": None,
+                "height_m": None,
+                "lidar_point_count": 0,
+                "height_source": "estimated_from_rc_use",
+                "geometry": b2,
+            },
+        ],
+        enriched_pq,
+        "EPSG:3346",
+    )
+    csv_path = tmp_path / "heights.csv"
+    exp_meta = export_heights_csv(enriched_pq, csv_path)
+    assert exp_meta["rows_exported"] == 1
+
+    # 2. Apply CSV onto a clean non-LiDAR buildings.parquet (like GitHub Pages build) + emit attributed manifest
+    write_geoparquet(
+        [
+            {
+                "building_id": "grpk:B1",
+                "rc_use_title": "Administrative",
+                "footprint_area_m2": 612.6,
+                "wall_count": 15,
+                "number_of_dwellings": None,
+                "grpk_version": "2026-11-29Z",
+                "geometry": b1,
+            },
+            {
+                "building_id": "grpk:B2",
+                "rc_use_title": "Garages",
+                "footprint_area_m2": 100.0,
+                "wall_count": 4,
+                "number_of_dwellings": None,
+                "grpk_version": "2026-11-29Z",
+                "geometry": b2,
+            },
+        ],
+        pdir / "buildings.parquet",
+        "EPSG:3346",
+    )
+    write_geoparquet(
+        [{"stop_id": "1", "stop_name": "T", "route_count": 1, "routes_csv": "1", "scheduled_stop_events": 1, "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
+        pdir / "transit_stops.parquet",
+        "EPSG:4326",
+    )
+    write_geoparquet(
+        [{"image_id": "1", "captured_at": "2026-01-01", "azimuth_deg": 0.0, "producer": "t", "license": "CC-BY-SA-4.0", "camera_model": "c", "asset_hd_url": "", "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
+        pdir / "panoramax_images.parquet",
+        "EPSG:4326",
+    )
+    manifest_in = pdir / "manifest.json"
+    manifest_in.write_text((ROOT / "examples" / "sample_manifest.json").read_text(encoding="utf-8"), encoding="utf-8")
+
+    counts = export_all(pdir, vdir, ROOT / "config" / "pilot_tile.json", heights_csv=csv_path, manifest_in=manifest_in)
+    assert counts["buildings_lidar_height"] == 1 and counts["buildings_lidar_from_csv"] == 1
+    gj = json.loads((vdir / "buildings.geojson").read_text(encoding="utf-8"))
+    by_id = {f["properties"]["building_id"]: f["properties"] for f in gj["features"]}
+    assert by_id["grpk:B1"]["height_source"] == "lidar_dr_lt"
+    assert by_id["grpk:B1"]["height_m"] == 123.36 and by_id["grpk:B1"]["est_height_m"] == 123.36
+    assert by_id["grpk:B1"]["z_ground_las07_m"] == 107.8 and by_id["grpk:B1"]["lidar_point_count"] == 17220
+    assert by_id["grpk:B2"]["height_source"] == "estimated_from_rc_use" and by_id["grpk:B2"]["est_height_m"] == 3.5
+
+    # Exported viewer manifest must carry SSVA CC-BY-4.0 Lidar_DR_LT attribution and pass schema validation
+    assert validate_json_file(vdir / "manifest.json", "manifest.schema.json") == []
+    out_man = json.loads((vdir / "manifest.json").read_text(encoding="utf-8"))
+    assert any("Lidar_DR_LT" in a.get("dataset", "") and a.get("license") == "CC-BY-4.0" for a in out_man["attributions"])
+
+    # 3. Live parquet with LiDAR columns takes precedence AND never resurrects a rejected/estimated row from stale CSV
+    write_geoparquet(
+        [
+            {
+                "building_id": "grpk:B1",
+                "rc_use_title": "Administrative",
+                "footprint_area_m2": 612.6,
+                "wall_count": 15,
+                "number_of_dwellings": None,
+                "grpk_version": "2026-11-29Z",
+                "z_ground_las07_m": 107.5,
+                "z_roof_p90_las07_m": 235.5,
+                "height_m": 128.0,
+                "lidar_point_count": 18000,
+                "height_source": "lidar_dr_lt",
+                "geometry": b1,
+            },
+            {
+                "building_id": "grpk:B2",
+                "rc_use_title": "Garages",
+                "footprint_area_m2": 100.0,
+                "wall_count": 4,
+                "number_of_dwellings": None,
+                "grpk_version": "2026-11-29Z",
+                "z_ground_las07_m": 101.0,
+                "z_roof_p90_las07_m": None,
+                "height_m": None,
+                "lidar_point_count": 0,
+                "height_source": "estimated_from_rc_use",
+                "geometry": b2,
+            },
+        ],
+        pdir / "buildings.parquet",
+        "EPSG:3346",
+    )
+    stale_csv = tmp_path / "stale_both.csv"
+    stale_csv.write_text(
+        "building_id,z_ground_las07_m,z_roof_p90_las07_m,height_m,lidar_point_count\n"
+        "grpk:B1,107.80,231.16,123.36,17220\n"
+        "grpk:B2,100.00,115.00,15.00,500\n",
+        encoding="utf-8",
+    )
+    counts2 = export_all(pdir, vdir, ROOT / "config" / "pilot_tile.json", heights_csv=stale_csv)
+    assert counts2["buildings_lidar_height"] == 1 and counts2["buildings_lidar_from_csv"] == 0
+    gj2 = json.loads((vdir / "buildings.geojson").read_text(encoding="utf-8"))
+    by_id2 = {f["properties"]["building_id"]: f["properties"] for f in gj2["features"]}
+    assert by_id2["grpk:B1"]["height_m"] == 128.0
+    assert by_id2["grpk:B2"]["height_source"] == "estimated_from_rc_use" and by_id2["grpk:B2"]["height_m"] is None
+
+    # 4. Semantic attribution deduplication: unrelated 2019 LiDAR entry does NOT suppress 2025 derived attribution,
+    #    and repeating export with the already-attributed manifest does NOT duplicate the 2025 entry.
+    write_geoparquet(
+        [
+            {
+                "building_id": "grpk:B1",
+                "rc_use_title": "Administrative",
+                "footprint_area_m2": 612.6,
+                "wall_count": 15,
+                "number_of_dwellings": None,
+                "grpk_version": "2026-11-29Z",
+                "geometry": b1,
+            },
+        ],
+        pdir / "buildings.parquet",
+        "EPSG:3346",
+    )
+    man_2019 = json.loads((ROOT / "examples" / "sample_manifest.json").read_text(encoding="utf-8"))
+    man_2019["attributions"].append(
+        {
+            "dataset": "Legacy Lidar_DR_LT 2019 test subset",
+            "provider": "Other Provider",
+            "license": "CC-BY-4.0",
+            "version_date": "2019",
+        }
+    )
+    man_2019_path = pdir / "manifest_2019.json"
+    man_2019_path.write_text(json.dumps(man_2019), encoding="utf-8")
+    vdir_attr = tmp_path / "viewer_attr"
+    export_all(pdir, vdir_attr, ROOT / "config" / "pilot_tile.json", heights_csv=csv_path, manifest_in=man_2019_path, min_lidar_coverage=0.80)
+    attrs_after = json.loads((vdir_attr / "manifest.json").read_text(encoding="utf-8"))["attributions"]
+    assert sum(1 for a in attrs_after if "2025, sheet 76/32" in a.get("dataset", "")) == 1
+    assert any("2019" in a.get("dataset", "") for a in attrs_after)
+    # Idempotent repeat does not duplicate
+    export_all(pdir, vdir_attr, ROOT / "config" / "pilot_tile.json", heights_csv=csv_path, manifest_in=vdir_attr / "manifest.json", min_lidar_coverage=0.80)
+    attrs_repeat = json.loads((vdir_attr / "manifest.json").read_text(encoding="utf-8"))["attributions"]
+    assert sum(1 for a in attrs_repeat if "2025, sheet 76/32" in a.get("dataset", "")) == 1
+
+    # 5. Explicitly missing --manifest-in fails closed even when out_dir/manifest.json already exists
+    with pytest.raises(FileNotFoundError, match="manifest-in"):
+        export_all(pdir, vdir_attr, ROOT / "config" / "pilot_tile.json", heights_csv=csv_path, manifest_in=tmp_path / "does_not_exist.json")
+
+    # 6. Pages coverage gate & CLI subprocess integration: disjoint GRPK IDs MUST fail non-zero without writing output
+    import subprocess
+    import sys
+
+    disjoint_csv = tmp_path / "disjoint.csv"
+    disjoint_csv.write_text(
+        "building_id,z_ground_las07_m,z_roof_p90_las07_m,height_m,lidar_point_count\n"
+        "grpk:NONEXISTENT,100.00,115.00,15.00,200\n",
+        encoding="utf-8",
+    )
+    vdir_fail = tmp_path / "viewer_fail"
+    proc_fail = subprocess.run(
+        [
+            sys.executable, "-m", "pipeline.export_viewer_data",
+            "--parquet-dir", str(pdir), "--out", str(vdir_fail),
+            "--config", str(ROOT / "config" / "pilot_tile.json"),
+            "--heights-csv", str(disjoint_csv),
+            "--manifest-in", str(manifest_in),
+            "--min-lidar-coverage", "0.80",
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc_fail.returncode != 0 and "coverage gate failed" in proc_fail.stderr
+    assert not (vdir_fail / "buildings.geojson").exists()
+
+    # Exact Pages CLI happy path + validate_schemas --manifest
+    vdir_cli = tmp_path / "viewer_cli_ok"
+    proc_ok = subprocess.run(
+        [
+            sys.executable, "-m", "pipeline.export_viewer_data",
+            "--parquet-dir", str(pdir), "--out", str(vdir_cli),
+            "--config", str(ROOT / "config" / "pilot_tile.json"),
+            "--heights-csv", str(csv_path),
+            "--manifest-in", str(manifest_in),
+            "--min-lidar-coverage", "0.80",
+        ],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc_ok.returncode == 0, proc_ok.stderr
+    proc_val = subprocess.run(
+        [sys.executable, "-m", "pipeline.validate_schemas", "--manifest", str(vdir_cli / "manifest.json")],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    assert proc_val.returncode == 0, proc_val.stderr
+
+    # 7. Fail-closed CSV contract validation (URL, NaN, header-only, duplicate ID, extra col, dup header, surplus field, inconsistent height)
+    hdr = "building_id,z_ground_las07_m,z_roof_p90_las07_m,height_m,lidar_point_count\n"
+    bad_cases = [
+        (hdr + "https://evil.example/a,100.0,110.0,10.0,50\n", "URL"),
+        (hdr + "grpk:X,100.0,NaN,10.0,50\n", "non-finite"),
+        (hdr, "header-only"),
+        (hdr + "grpk:X,100.0,110.0,10.0,50\ngrpk:X,100.0,112.0,12.0,60\n", "duplicate"),
+        ("building_id,z_ground_las07_m,z_roof_p90_las07_m,height_m,lidar_point_count,extra\ngrpk:X,100,110,10,50,foo\n", "header mismatch"),
+        ("building_id,z_ground_las07_m,z_roof_p90_las07_m,height_m,height_m\ngrpk:X,100,110,10,50\n", "header mismatch"),
+        (hdr + "grpk:X,100.0,110.0,10.0,50,surplus\n", "expected 5 fields"),
+        (hdr + "grpk:X,100.0,110.0,130.0,50\n", "inconsistent"),
+    ]
+    bad_csv = tmp_path / "bad.csv"
+    for content, pattern in bad_cases:
+        bad_csv.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match=pattern):
+            load_derived_heights_csv(bad_csv)

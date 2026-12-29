@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
 import io
 import ipaddress
 import json
@@ -732,6 +733,58 @@ def enrich_buildings_with_lidar(
     }
 
 
+def export_heights_csv(buildings_parquet: Path, out_csv: Path) -> dict[str, Any]:
+    """Export a compact, deterministic CC-BY-4.0 derived per-building LiDAR heights CSV.
+
+    Contains only aggregate per-building scalars (zero raw points, geometries, or URLs) and
+    enforces uniqueness, finite numeric values, and roof-minus-ground consistency before writing.
+    """
+    con = duckdb.connect()
+    rows = con.execute(
+        """
+        SELECT building_id, z_ground_las07_m, z_roof_p90_las07_m, height_m, lidar_point_count
+        FROM read_parquet(?)
+        WHERE height_source = 'lidar_dr_lt'
+          AND height_m IS NOT NULL
+          AND z_ground_las07_m IS NOT NULL
+          AND z_roof_p90_las07_m IS NOT NULL
+        ORDER BY building_id ASC
+        """,
+        [str(buildings_parquet)],
+    ).fetchall()
+    if not rows:
+        raise ValueError(f"No lidar_dr_lt rows found in {buildings_parquet}")
+
+    validated: list[tuple[str, str, str, str, int]] = []
+    seen_ids: set[str] = set()
+    for bid_raw, zg_raw, zr_raw, h_raw, cnt_raw in rows:
+        bid = str(bid_raw or "").strip()
+        if not bid or "://" in bid or bid in seen_ids:
+            raise ValueError(f"Invalid or duplicate building_id during CSV export: {bid!r}")
+        zg, zr, h = float(zg_raw), float(zr_raw), float(h_raw)
+        cnt = int(cnt_raw)
+        if not (math.isfinite(zg) and math.isfinite(zr) and math.isfinite(h)):
+            raise ValueError(f"Non-finite elevation value for {bid!r}")
+        if h < 1.8 or cnt < 1 or abs((zr - zg) - h) > 0.02:
+            raise ValueError(f"Inconsistent LiDAR metrics for {bid!r}: ground={zg}, roof={zr}, height={h}, pts={cnt}")
+        seen_ids.add(bid)
+        validated.append((bid, f"{zg:.2f}", f"{zr:.2f}", f"{h:.2f}", cnt))
+
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    tmp_csv = out_csv.with_suffix(".csv.tmp")
+    with tmp_csv.open("w", encoding="utf-8", newline="\n") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["building_id", "z_ground_las07_m", "z_roof_p90_las07_m", "height_m", "lidar_point_count"])
+        for row in validated:
+            w.writerow(row)
+    os.replace(tmp_csv, out_csv)
+    return {
+        "heights_csv": str(out_csv),
+        "rows_exported": len(validated),
+        "size_bytes": out_csv.stat().st_size,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Download pilot Lidar_DR_LT sheets and enrich buildings.parquet.")
     ap.add_argument("--index-zip", type=Path, help="Optional geoportal.lt shapefile index .zip to fetch pilot .laz sheets.")
@@ -739,9 +792,27 @@ def main() -> int:
     ap.add_argument("--lidar-dir", type=Path, default=ROOT / "data" / "raw" / "lidar")
     ap.add_argument("--parquet-dir", type=Path, default=ROOT / "data" / "parquet")
     ap.add_argument("--download-only", action="store_true", help="Only fetch .laz tiles from --index-zip, skip enrichment.")
+    ap.add_argument(
+        "--export-heights-csv",
+        type=Path,
+        help="Optional output path to export compact derived per-building LiDAR heights CSV.",
+    )
+    ap.add_argument(
+        "--export-csv-only",
+        action="store_true",
+        help="Skip .laz processing and export --export-heights-csv from an already-enriched buildings.parquet.",
+    )
     args = ap.parse_args()
 
     cfg = strict_json_loads(args.config.read_text(encoding="utf-8"))
+    buildings_pq = args.parquet_dir / "buildings.parquet"
+
+    if args.export_csv_only:
+        if not args.export_heights_csv:
+            ap.error("--export-csv-only requires --export-heights-csv")
+        print(json.dumps(export_heights_csv(buildings_pq, args.export_heights_csv), indent=2))
+        return 0
+
     if args.index_zip:
         tiles = parse_geoportal_lidar_index_zip(args.index_zip, cfg["bbox_epsg3346_en"])
         if not tiles:
@@ -754,7 +825,6 @@ def main() -> int:
         if args.download_only:
             return 0
 
-    buildings_pq = args.parquet_dir / "buildings.parquet"
     manifest_path = args.parquet_dir / "manifest.json"
     summary = enrich_buildings_with_lidar(
         buildings_pq,
@@ -762,6 +832,8 @@ def main() -> int:
         out_parquet=buildings_pq,
         manifest_path=manifest_path if manifest_path.exists() else None,
     )
+    if args.export_heights_csv:
+        summary["heights_csv_export"] = export_heights_csv(buildings_pq, args.export_heights_csv)
     print(json.dumps(summary, indent=2))
     return 0
 

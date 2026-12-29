@@ -48,8 +48,12 @@ jobs:
           .venv/bin/python -m pipeline.export_viewer_data \
             --parquet-dir data/parquet \
             --out viewer/data \
-            --config config/pilot_tile.json
-          cp data/parquet/manifest.json viewer/data/manifest.json
+            --config config/pilot_tile.json \
+            --heights-csv data/derived/lidar_heights_2025.csv \
+            --manifest-in data/parquet/manifest.json \
+            --min-lidar-coverage 0.80
+          .venv/bin/python -m pipeline.validate_schemas \
+            --manifest viewer/data/manifest.json
           touch viewer/.nojekyll
           ls -lh viewer/ viewer/data/
 
