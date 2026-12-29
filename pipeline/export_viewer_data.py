@@ -11,7 +11,10 @@ until Lidar_DR_LT LAZ sheets are processed.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
+import math
+import os
 from pathlib import Path
 
 import duckdb
@@ -20,7 +23,16 @@ from pyproj import Transformer
 from shapely import from_wkb, transform as shapely_transform
 from shapely.geometry import mapping
 
+from pipeline.validate_schemas import strict_json_loads, validate_json_file
+
 ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_HEIGHTS_CSV = ROOT / "data" / "derived" / "lidar_heights_2025.csv"
+LIDAR_DERIVED_ATTRIBUTION = {
+    "dataset": "Derived per-building LAS07 heights from Lidar_DR_LT (2025, sheet 76/32)",
+    "provider": "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt",
+    "license": "CC-BY-4.0",
+    "version_date": "2025",
+}
 
 # Coarse fallback extrusion heights (m) for 3D visual exploration BEFORE Lidar_DR_LT is ingested
 USE_EST_HEIGHT_M = {
@@ -53,9 +65,79 @@ def est_height(use_title: str | None, area_m2: float) -> float:
     return 4.5
 
 
-def export_all(parquet_dir: Path, out_dir: Path, config_path: Path) -> dict[str, int]:
-    out_dir.mkdir(parents=True, exist_ok=True)
+EXPECTED_HEIGHTS_CSV_COLUMNS = [
+    "building_id",
+    "z_ground_las07_m",
+    "z_roof_p90_las07_m",
+    "height_m",
+    "lidar_point_count",
+]
+
+
+def load_derived_heights_csv(csv_path: Path) -> dict[str, tuple[float, float, float, int]]:
+    """Load and strictly validate a compact CC-BY-4.0 per-building LiDAR heights CSV.
+
+    Enforces exact 5-column schema (no missing/extra/duplicate headers or surplus row fields),
+    non-empty dataset, unique non-empty building_ids without URLs, finite elevations,
+    height_m >= 1.8, lidar_point_count >= 1, and |((z_roof - z_ground) - height_m)| <= 0.02 m.
+    """
+    lookup: dict[str, tuple[float, float, float, int]] = {}
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.reader(f)
+        try:
+            header = next(reader)
+        except StopIteration as exc:
+            raise ValueError(f"{csv_path}: empty CSV file") from exc
+        if header != EXPECTED_HEIGHTS_CSV_COLUMNS:
+            raise ValueError(
+                f"{csv_path}: header mismatch: expected exact columns {EXPECTED_HEIGHTS_CSV_COLUMNS}, got {header}"
+            )
+        for lineno, row in enumerate(reader, 2):
+            if len(row) != 5:
+                raise ValueError(f"{csv_path}:{lineno}: expected 5 fields, got {len(row)}")
+            bid = row[0].strip()
+            if not bid:
+                raise ValueError(f"{csv_path}:{lineno}: empty building_id")
+            if "://" in bid:
+                raise ValueError(f"{csv_path}:{lineno}: unexpected URL in building_id")
+            if bid in lookup:
+                raise ValueError(f"{csv_path}:{lineno}: duplicate building_id {bid!r}")
+            zg = float(row[1])
+            zr = float(row[2])
+            h = float(row[3])
+            cnt = int(row[4])
+            if not (math.isfinite(zg) and math.isfinite(zr) and math.isfinite(h)):
+                raise ValueError(f"{csv_path}:{lineno}: non-finite elevation value")
+            if h < 1.8 or cnt < 1:
+                raise ValueError(f"{csv_path}:{lineno}: invalid height_m={h} or lidar_point_count={cnt}")
+            if abs((zr - zg) - h) > 0.02:
+                raise ValueError(
+                    f"{csv_path}:{lineno}: inconsistent height_m={h} vs roof-ground={zr - zg:.2f} for {bid!r}"
+                )
+            lookup[bid] = (round(zg, 2), round(zr, 2), round(h, 2), cnt)
+    if not lookup:
+        raise ValueError(f"{csv_path}: header-only CSV with 0 data rows")
+    return lookup
+
+
+def export_all(
+    parquet_dir: Path,
+    out_dir: Path,
+    config_path: Path,
+    heights_csv: Path | None = None,
+    manifest_in: Path | None = None,
+    min_lidar_coverage: float = 0.0,
+) -> dict[str, int]:
+    if not (0.0 <= min_lidar_coverage <= 1.0):
+        raise ValueError(f"min_lidar_coverage must be in [0.0, 1.0], got {min_lidar_coverage}")
+    manifest_data: dict | None = None
+    if manifest_in is not None:
+        if not manifest_in.is_file():
+            raise FileNotFoundError(f"Explicitly requested --manifest-in does not exist: {manifest_in}")
+        manifest_data = strict_json_loads(manifest_in.read_text(encoding="utf-8"))
+
     cfg = json.loads(config_path.read_text(encoding="utf-8"))
+    derived_heights = load_derived_heights_csv(heights_csv) if heights_csv is not None else {}
     tf_obj = Transformer.from_crs("EPSG:3346", "EPSG:4326", always_xy=True)
 
     def _to_wgs84(coords: np.ndarray) -> np.ndarray:
@@ -64,7 +146,7 @@ def export_all(parquet_dir: Path, out_dir: Path, config_path: Path) -> dict[str,
 
     con = duckdb.connect()
 
-    # 1. Buildings (reprojected EPSG:3346 -> WGS84; uses real Lidar_DR_LT heights when enriched)
+    # 1. Buildings (reprojected EPSG:3346 -> WGS84; uses real Lidar_DR_LT heights from parquet or derived CSV)
     b_path = str(parquet_dir / "buildings.parquet")
     b_cols = {r[0] for r in con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [b_path]).fetchall()}
     has_lidar_cols = {"height_m", "z_ground_las07_m", "z_roof_p90_las07_m", "height_source"}.issubset(b_cols)
@@ -93,7 +175,10 @@ def export_all(parquet_dir: Path, out_dir: Path, config_path: Path) -> dict[str,
             ).fetchall()
         ]
 
+    has_any_lidar_source = has_lidar_cols or bool(derived_heights)
     b_feats = []
+    lidar_matched = 0
+    csv_matched = 0
     for (
         bid,
         use_title,
@@ -113,6 +198,14 @@ def export_all(parquet_dir: Path, out_dir: Path, config_path: Path) -> dict[str,
         geom_wgs = shapely_transform(from_wkb(bytes(wkb)), _to_wgs84)
         area = float(area_m2 or 0.0)
         use_lidar = h_src == "lidar_dr_lt" and lidar_h is not None
+        # Only apply derived CSV when buildings.parquet lacks LiDAR columns so freshly enriched
+        # local runs never resurrect stale 2025 heights for buildings rejected by a newer scan.
+        if not has_lidar_cols and bid in derived_heights:
+            z_ground, z_roof_p90, lidar_h, lidar_pts = derived_heights[bid]
+            use_lidar = True
+            csv_matched += 1
+        if use_lidar:
+            lidar_matched += 1
         render_h = round(float(lidar_h), 2) if use_lidar else est_height(use_title, area)
         props = {
             "building_id": bid,
@@ -129,7 +222,7 @@ def export_all(parquet_dir: Path, out_dir: Path, config_path: Path) -> dict[str,
             "height_source": (
                 "lidar_dr_lt"
                 if use_lidar
-                else ("estimated_from_rc_use" if has_lidar_cols else "estimated_from_rc_use_pending_lidar")
+                else ("estimated_from_rc_use" if has_any_lidar_source else "estimated_from_rc_use_pending_lidar")
             ),
         }
         b_feats.append(
@@ -139,6 +232,16 @@ def export_all(parquet_dir: Path, out_dir: Path, config_path: Path) -> dict[str,
                 "geometry": mapping(geom_wgs),
             }
         )
+
+    if min_lidar_coverage > 0.0:
+        coverage = (lidar_matched / len(b_feats)) if b_feats else 0.0
+        if coverage < min_lidar_coverage:
+            raise ValueError(
+                f"LiDAR height coverage gate failed: {lidar_matched}/{len(b_feats)} ({coverage:.1%}) "
+                f"< required {min_lidar_coverage:.1%}."
+            )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "buildings.geojson").write_text(
         json.dumps({"type": "FeatureCollection", "features": b_feats}, separators=(",", ":")),
         encoding="utf-8",
@@ -275,7 +378,35 @@ def export_all(parquet_dir: Path, out_dir: Path, config_path: Path) -> dict[str,
     }
     (out_dir / "overlays.json").write_text(json.dumps(overlays, separators=(",", ":")), encoding="utf-8")
 
-    return {"buildings": len(b_feats), "transit_stops": len(s_feats), "panoramax": len(p_feats)}
+    # 5. Optional viewer provenance manifest (semantically deduplicated CC-BY-4.0 Lidar_DR_LT attribution)
+    if manifest_data is not None:
+        if csv_matched > 0:
+            attrs = manifest_data.setdefault("attributions", [])
+            has_exact_derived = any(
+                a.get("dataset") == LIDAR_DERIVED_ATTRIBUTION["dataset"]
+                and a.get("provider") == LIDAR_DERIVED_ATTRIBUTION["provider"]
+                and a.get("license") == LIDAR_DERIVED_ATTRIBUTION["license"]
+                and a.get("version_date") == LIDAR_DERIVED_ATTRIBUTION["version_date"]
+                for a in attrs
+            )
+            if not has_exact_derived:
+                attrs.append(dict(LIDAR_DERIVED_ATTRIBUTION))
+        out_manifest = out_dir / "manifest.json"
+        tmp_manifest = out_manifest.with_suffix(".json.tmp")
+        tmp_manifest.write_text(json.dumps(manifest_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        errs = validate_json_file(tmp_manifest, "manifest.schema.json")
+        if errs:
+            tmp_manifest.unlink(missing_ok=True)
+            raise ValueError("Exported viewer manifest failed schema validation: " + "; ".join(errs))
+        os.replace(tmp_manifest, out_manifest)
+
+    return {
+        "buildings": len(b_feats),
+        "buildings_lidar_height": lidar_matched,
+        "buildings_lidar_from_csv": csv_matched,
+        "transit_stops": len(s_feats),
+        "panoramax": len(p_feats),
+    }
 
 
 def main() -> None:
@@ -283,8 +414,39 @@ def main() -> None:
     ap.add_argument("--parquet-dir", type=Path, default=ROOT / "data" / "parquet")
     ap.add_argument("--out", type=Path, default=ROOT / "viewer" / "data")
     ap.add_argument("--config", type=Path, default=ROOT / "config" / "pilot_tile.json")
+    ap.add_argument(
+        "--heights-csv",
+        type=Path,
+        default=DEFAULT_HEIGHTS_CSV if DEFAULT_HEIGHTS_CSV.exists() else None,
+        help="Optional derived CC-BY-4.0 per-building LiDAR heights CSV (applied only when buildings.parquet lacks LiDAR columns).",
+    )
+    ap.add_argument(
+        "--no-heights-csv",
+        action="store_true",
+        help="Disable automatic fallback to data/derived/lidar_heights_2025.csv.",
+    )
+    ap.add_argument(
+        "--manifest-in",
+        type=Path,
+        default=None,
+        help="Optional release manifest.json to copy into --out/manifest.json with Lidar_DR_LT CC-BY-4.0 attribution (fails if missing).",
+    )
+    ap.add_argument(
+        "--min-lidar-coverage",
+        type=float,
+        default=0.0,
+        help="Optional minimum fraction (0.0..1.0) of buildings required to have real lidar_dr_lt heights (e.g. 0.80 in Pages CI).",
+    )
     args = ap.parse_args()
-    counts = export_all(args.parquet_dir, args.out, args.config)
+    hcsv = None if args.no_heights_csv else args.heights_csv
+    counts = export_all(
+        args.parquet_dir,
+        args.out,
+        args.config,
+        heights_csv=hcsv,
+        manifest_in=args.manifest_in,
+        min_lidar_coverage=args.min_lidar_coverage,
+    )
     print(f"Exported viewer data -> {args.out}: {counts}")
 
 
