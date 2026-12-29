@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.1.0",
+  "slug": "zaliasis-tiltas-tram-interchange",
+  "title": "Žaliasis tiltas Tram & Metro Interchange Pilot",
+  "summary": "Evaluates a high-capacity transit interchange at Žaliasis tiltas (currently 23 bus/trolleybus routes) by querying 500 m building footprint & dwelling density from v2026.1 GeoParquet.",
+  "category": "transit_metro_tram",
+  "base_release": "v2026.1",
+  "tile_id": "vilnius_582_6062",
+  "bbox_wgs84": [25.275, 54.689, 25.286, 54.696],
+  "clip_volume_wgs84": {
+    "polygon_wgs84": [
+      [25.2795, 54.6918],
+      [25.2810, 54.6918],
+      [25.2810, 54.6929],
+      [25.2795, 54.6929],
+      [25.2795, 54.6918]
+    ],
+    "z_min_m": 110.0,
+    "z_max_m": 140.0
+  },
+  "author": {
+    "github_handle": "contributor_example",
+    "ai_assisted": true
+  },
+  "license": "CC-BY-4.0",
+  "hide_building_ids": [],
+  "linked_scan_ids": ["vilnius_konstitucijos_municipality_01"],
+  "models": [
+    {
+      "path": "models/interchange_canopy.glb",
+      "origin_wgs84": [25.2802, 54.69235, 139.36],
+      "heading_deg": 12.0,
+      "scale": 1.0
+    }
+  ],
+  "overlays": ["corridor.geojson"],
+  "analysis_script": "analysis.py"
+}

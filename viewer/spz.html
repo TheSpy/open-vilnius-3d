@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Open Vilnius 3D — Local .spz Gaussian Splat Preview</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230c1118'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23a855f7' fill-opacity='.35' stroke='%23a855f7' stroke-width='2'/%3E%3C/svg%3E" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/",
+        "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.5.0/dist/spark.module.js"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg: #0b1017;
+      --panel: rgba(15, 22, 33, 0.88);
+      --border: rgba(148, 163, 184, 0.24);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --purple: #c084fc;
+      --emerald: #34d399;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+    #viewport { position: fixed; inset: 0; width: 100%; height: 100%; }
+    .hud {
+      position: fixed; top: 14px; left: 14px; width: 325px; max-height: calc(100vh - 28px);
+      overflow-y: auto; background: var(--panel); backdrop-filter: blur(12px);
+      border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.48); z-index: 20;
+    }
+    .top-link { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--accent); text-decoration: none; margin-bottom: 8px; font-weight: 500; }
+    .top-link:hover { text-decoration: underline; }
+    h1 { margin: 0 0 4px; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(168, 85, 247, 0.18); color: var(--purple); border: 1px solid rgba(168, 85, 247, 0.4); }
+    .badge.ok { background: rgba(52, 211, 153, 0.15); color: var(--emerald); border-color: rgba(52, 211, 153, 0.35); }
+    .notice {
+      font-size: 11px; line-height: 1.38; color: #cbd5e1;
+      background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.32);
+      border-radius: 8px; padding: 7px 9px; margin: 8px 0 10px;
+    }
+    .sec { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 12px 0 6px; }
+    select, button.btn {
+      width: 100%; background: rgba(30, 41, 59, 0.88); color: var(--text);
+      border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px;
+      font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    button.btn:hover { background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.5); }
+    button.btn.active { background: rgba(168, 85, 247, 0.24); border-color: rgba(192, 132, 252, 0.65); color: #f5f3ff; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
+    .kv { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; padding: 3px 0; border-bottom: 1px solid rgba(148,163,184,0.12); }
+    .kv b { color: var(--muted); font-weight: 500; }
+    .kv span { text-align: right; font-variant-numeric: tabular-nums; word-break: break-all; }
+    .sheet-thumb { width: 100%; border-radius: 7px; border: 1px solid var(--border); margin-top: 6px; cursor: pointer; display: block; }
+    .status {
+      position: fixed; bottom: 12px; left: 14px; background: var(--panel); backdrop-filter: blur(10px);
+      border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 11.5px; color: var(--muted); z-index: 20;
+    }
+    .loader-overlay {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      pointer-events: none; z-index: 15;
+    }
+    .loader-pill {
+      background: rgba(15, 22, 33, 0.92); border: 1px solid rgba(192, 132, 252, 0.45);
+      border-radius: 999px; padding: 10px 18px; font-size: 13px; color: #f8fafc;
+      box-shadow: 0 12px 28px rgba(0,0,0,0.55);
+    }
+    .loader-pill.hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div id="viewport"></div>
+  <div class="loader-overlay"><div class="loader-pill" id="loader">Loading local .spz Gaussian Splat…</div></div>
+
+  <div class="hud">
+    <a class="top-link" href="/">← Back to 2.1 km² Pilot Map</a>
+    <h1>3DGS .spz Preview <span class="badge" id="loader-badge">SparkJS</span></h1>
+    <div class="notice">
+      <strong>Local verification only:</strong> Serves gitignored <code>.spz</code> drill outputs from <code>data/raw/drills/</code>. Never committed to Git or published.
+    </div>
+
+    <div class="sec">Local Scan</div>
+    <select id="scan-select"></select>
+
+    <div class="sec">Camera Viewpoints (from COLMAP)</div>
+    <div class="grid2" id="view-buttons"></div>
+
+    <div class="sec">Up Axis</div>
+    <div class="grid3">
+      <button class="btn active" data-up="colmap">-Y (COLMAP)</button>
+      <button class="btn" data-up="yup">+Y (glTF)</button>
+      <button class="btn" data-up="zup">+Z (ENU)</button>
+    </div>
+
+    <div class="sec">Splat Telemetry</div>
+    <div id="stats"></div>
+
+    <div id="previews-section" style="display:none">
+      <div class="sec">Maintainer Headless CPU Previews</div>
+      <a id="sheet-link" target="_blank" rel="noopener">
+        <img id="sheet-img" class="sheet-thumb" alt="Maintainer headless SPZ contact sheet" />
+      </a>
+    </div>
+  </div>
+
+  <div class="status" id="status">Left-drag: orbit · Right-drag: pan · Scroll: zoom · WASD/QE: fly</div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { SparkRenderer, SplatMesh, SplatFileType } from '@sparkjsdev/spark';
+
+    const container = document.getElementById('viewport');
+    const loaderEl = document.getElementById('loader');
+    const loaderBadge = document.getElementById('loader-badge');
+    const statusEl = document.getElementById('status');
+    const scanSelect = document.getElementById('scan-select');
+    const viewButtons = document.getElementById('view-buttons');
+    const statsEl = document.getElementById('stats');
+    const previewsSec = document.getElementById('previews-section');
+    const sheetImg = document.getElementById('sheet-img');
+    const sheetLink = document.getElementById('sheet-link');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b1017);
+
+    const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.05, 2000);
+    camera.position.set(0, 2, 10);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    container.appendChild(renderer.domElement);
+
+    const spark = new SparkRenderer({ renderer });
+    scene.add(spark);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.screenSpacePanning = true;
+
+    const splatGroup = new THREE.Group();
+    scene.add(splatGroup);
+
+    let currentMesh = null;
+    let currentMeta = null;
+    let upMode = 'colmap';
+
+    // Convert raw SPZ coordinate into Three.js +Y-up scene coordinates via a pure proper rotation (det=+1)
+    function applyOrientation(mode) {
+      upMode = mode;
+      document.querySelectorAll('button[data-up]').forEach(b => b.classList.toggle('active', b.dataset.up === mode));
+      if (mode === 'colmap') {
+        splatGroup.rotation.set(Math.PI, 0, 0);
+      } else if (mode === 'zup') {
+        splatGroup.rotation.set(-Math.PI / 2, 0, 0);
+      } else {
+        splatGroup.rotation.set(0, 0, 0);
+      }
+      splatGroup.updateMatrixWorld(true);
+      if (currentMeta && currentMeta.framing && currentMeta.framing.views.length) {
+        jumpToView(currentMeta.framing.views[0]);
+      }
+    }
+
+    function rawToScene(p) {
+      const v = new THREE.Vector3(p[0], p[1], p[2]);
+      if (upMode === 'colmap') return new THREE.Vector3(v.x, -v.y, -v.z);
+      if (upMode === 'zup') return new THREE.Vector3(v.x, v.z, -v.y);
+      return v;
+    }
+
+    function jumpToView(v) {
+      const eye = rawToScene(v.eye);
+      const tgt = rawToScene(v.target);
+      camera.position.copy(eye);
+      controls.target.copy(tgt);
+      controls.update();
+    }
+
+    async function mountSplatUrl(url, fileType) {
+      const mesh = new SplatMesh({ url, fileType });
+      await mesh.initialized;
+      return mesh;
+    }
+
+    async function loadScan(scanId) {
+      loaderEl.textContent = `Decoding & uploading ${scanId}…`;
+      loaderEl.classList.remove('hidden');
+
+      if (currentMesh) {
+        splatGroup.remove(currentMesh);
+        if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
+        currentMesh = null;
+      }
+
+      const metaResp = await fetch(`/api/spz/${encodeURIComponent(scanId)}/meta.json`);
+      if (!metaResp.ok) throw new Error(`Failed to fetch scan metadata (${metaResp.status})`);
+      currentMeta = await metaResp.json();
+
+      // Update URL query string cleanly
+      const u = new URL(window.location.href);
+      u.searchParams.set('scan', scanId);
+      window.history.replaceState({}, '', u.toString());
+
+      // Attempt native raw .spz first; fall back seamlessly to SPZ v3 bridge or PLY bridge if SPZ v4 Zstd isn't yet supported in SparkJS
+      let usedLoader = '';
+      const attempts = [
+        { label: `SparkJS native SPZ v${currentMeta.spz_version}`, url: currentMeta.urls.spz, ft: SplatFileType.SPZ },
+        { label: `SparkJS SPZ v3 bridge (from v${currentMeta.spz_version})`, url: currentMeta.urls.spz3, ft: SplatFileType.SPZ },
+        { label: `SparkJS PLY bridge (from SPZ v${currentMeta.spz_version})`, url: currentMeta.urls.ply, ft: SplatFileType.PLY },
+      ];
+      let lastErr = null;
+      for (const att of attempts) {
+        try {
+          loaderEl.textContent = `Loading ${scanId} (${att.label})…`;
+          currentMesh = await mountSplatUrl(att.url, att.ft);
+          usedLoader = att.label;
+          break;
+        } catch (err) {
+          console.warn(`[SPZ Preview] ${att.label} failed, trying fallback:`, err);
+          lastErr = err;
+        }
+      }
+      if (!currentMesh) throw lastErr || new Error('All splat loaders failed');
+
+      splatGroup.add(currentMesh);
+      loaderBadge.textContent = usedLoader;
+      loaderBadge.classList.add('ok');
+
+      // Populate framing buttons
+      viewButtons.innerHTML = '';
+      const views = (currentMeta.framing && currentMeta.framing.views) || [];
+      views.forEach((v, idx) => {
+        const btn = document.createElement('button');
+        btn.className = 'btn';
+        btn.textContent = v.name.replace(/^\d+_/, '').replace(/_/g, ' ');
+        btn.addEventListener('click', () => jumpToView(v));
+        viewButtons.appendChild(btn);
+        if (idx === 0) {
+          const defaultUp = (currentMeta.framing.up && currentMeta.framing.up[2] > 0.5) ? 'zup' : 'colmap';
+          applyOrientation(defaultUp);
+        }
+      });
+
+      // Populate telemetry
+      const rows = [
+        ['Scan ID', currentMeta.scan_id],
+        ['SPZ Format', `Niantic SPZ v${currentMeta.spz_version} (SH${currentMeta.sh_degree})`],
+        ['Gaussians', currentMeta.num_points.toLocaleString()],
+        ['SPZ Size', `${currentMeta.size_mb} MB`],
+        ['SHA-256', `${currentMeta.sha256.slice(0, 16)}…`],
+        ['GPS Prior', currentMeta.draft?.gps_prior_wgs84 ? currentMeta.draft.gps_prior_wgs84.join(', ') : '—'],
+      ];
+      statsEl.innerHTML = rows.map(([k, val]) => `<div class="kv"><b>${k}</b><span>${val}</span></div>`).join('');
+
+      // Show maintainer CPU-rendered preview contact sheet if generated by review_scan.py
+      if (currentMeta.previews && currentMeta.previews.includes('maintainer_preview_sheet.png')) {
+        const sheetUrl = `/api/spz/${encodeURIComponent(scanId)}/previews/maintainer_preview_sheet.png`;
+        sheetImg.src = sheetUrl;
+        sheetLink.href = sheetUrl;
+        previewsSec.style.display = 'block';
+      } else {
+        previewsSec.style.display = 'none';
+      }
+
+      loaderEl.classList.add('hidden');
+      statusEl.textContent = `Loaded ${currentMeta.num_points.toLocaleString()} Gaussians (${usedLoader}) · Left-drag orbit · Right-drag pan · WASD/QE fly`;
+      window.__SPZ_READY__ = { scanId, usedLoader, numPoints: currentMeta.num_points, spzVersion: currentMeta.spz_version };
+    }
+
+    // Keyboard WASD/QE fly navigation
+    const keys = new Set();
+    window.addEventListener('keydown', e => { if (['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE'].includes(e.code)) keys.add(e.code); });
+    window.addEventListener('keyup', e => keys.delete(e.code));
+
+    document.querySelectorAll('button[data-up]').forEach(btn => {
+      btn.addEventListener('click', () => applyOrientation(btn.dataset.up));
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    let lastFrameMs = performance.now();
+    function animate(nowMs = performance.now()) {
+      requestAnimationFrame(animate);
+      const dt = Math.min((nowMs - lastFrameMs) / 1000, 0.1);
+      lastFrameMs = nowMs;
+      if (keys.size > 0) {
+        const span = (currentMeta && currentMeta.framing && currentMeta.framing.robust_span) || 12;
+        const speed = span * 0.35 * dt;
+        const fwd = new THREE.Vector3();
+        camera.getWorldDirection(fwd);
+        const right = new THREE.Vector3().crossVectors(fwd, camera.up).normalize();
+        const move = new THREE.Vector3();
+        if (keys.has('KeyW')) move.addScaledVector(fwd, speed);
+        if (keys.has('KeyS')) move.addScaledVector(fwd, -speed);
+        if (keys.has('KeyD')) move.addScaledVector(right, speed);
+        if (keys.has('KeyA')) move.addScaledVector(right, -speed);
+        if (keys.has('KeyE')) move.addScaledVector(camera.up, speed);
+        if (keys.has('KeyQ')) move.addScaledVector(camera.up, -speed);
+        camera.position.add(move);
+        controls.target.add(move);
+      }
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    // Boot: discover local gitignored scans
+    try {
+      const resp = await fetch('/api/local-scans');
+      const data = await resp.json();
+      const scans = data.scans || [];
+      if (!scans.length) {
+        loaderEl.textContent = 'No local .spz drills found in data/raw/drills/';
+      } else {
+        scanSelect.innerHTML = scans.map(s => `<option value="${s.scan_id}">${s.scan_id} (${s.size_mb} MB)</option>`).join('');
+        const wanted = new URLSearchParams(window.location.search).get('scan');
+        const initial = scans.some(s => s.scan_id === wanted) ? wanted : scans[0].scan_id;
+        scanSelect.value = initial;
+        scanSelect.addEventListener('change', () => loadScan(scanSelect.value).catch(e => { loaderEl.textContent = String(e); loaderEl.classList.remove('hidden'); }));
+        await loadScan(initial);
+      }
+    } catch (err) {
+      console.error(err);
+      loaderEl.textContent = `Error: ${err.message || err}`;
+    }
+  </script>
+</body>
+</html>

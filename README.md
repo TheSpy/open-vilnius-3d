@@ -1,0 +1,44 @@
+# Open Vilnius 3D (2.1 km² Pilot)
+
+An open-source pilot for central Vilnius (`EPSG:3346`: `E 581800..583200, N 6061500..6063000` — Cathedral Sq, Neris riverfront, wooden Šnipiškės, Konstitucijos pr.) separating **open, AI-queryable urban datasets** from **contributor-processed street-level 3D Gaussian Splat scans**.
+
+## Implementation Status (Honest Boundaries)
+
+| Component | Status | Notes |
+| :--- | :--- | :--- |
+| **Open-data GeoParquet fetcher** (`pipeline/fetch_open_data.py`) | **Built & live-verified** | Pulls 2D GRPK building footprints (no heights yet), RC uses, GTFS stops, and Panoramax metadata into GeoParquet 1.1 + SHA-256 manifest. |
+| **JSON Schemas & validator** (`schemas/`, `pipeline/validate_schemas.py`) | **Built & unit-tested** | Draft 2020-12 with real `date`/`date-time`/`uri` format checks, strict JSON (`NaN`/`Inf` rejected), mandatory GDPR + human sign-off on merged scans. |
+| **Geoid-corrected ECEF & Sim(3) ICP gate** (`pipeline/review_scan.py`) | **Built & synthetically tested** | Tested on non-metric tilted synthetic clouds + negative rejection tests; **not yet run on real `Lidar_DR_LT` LAZ sheets.** |
+| **Contributor Colab notebook** (`colab/phone_to_spz_contributor.ipynb`) | **Verified end-to-end on Colab T4 GPU** | Verified on Python `3.13.18` + Torch `2.14.1+cu130` (`pycolmap 4.2.1`, mask-aware `gsplat 1.5.3` with `packed=False`, pure-C++ `nianticlabs/spz` `ply_to_spz`). Real 4K Lukiškės drill: `60/60` frames, `241,022` Gaussians, `23.64 dB` mean masked PSNR, `4.09 MB` `.spz` (`82.6 s` training / `8.0 min` cached total; `848 s` one-time CUDA JIT compile on T4). |
+| **3D Pilot Viewer + Local `.spz` Preview** (`viewer/index.html`, `viewer/spz.html`, `pipeline/serve_viewer.py`) | **Built & live-verified locally** | MapLibre GL JS 3D viewer (995 GRPK buildings, 34 GTFS stops, live transit GPS, 152 Panoramax photos, Žaliasis tiltas proposal) + Three.js / SparkJS `/spz.html` preview route for gitignored local `.spz` drills. |
+| **Maintainer headless `.spz` decoder & preview renderer** (`pipeline/spz_preview.py`, `pipeline/review_scan.py`) | **Built & verified on real SPZ v4** | Pure-Python SPZ v2/v3/v4 decoder + `.spz`-vs-`align_pts.npy` spoof check + headless CPU multi-angle preview PNG renderer (`2.9 s` for 4 views + 2×2 sheet). |
+| **Real `Lidar_DR_LT` alignment & CityJSON LoD2 (`roofer`)** | **Pending LiDAR download** | Required alongside human GDPR sign-off before opening external contributor intake. |
+
+## Quickstart
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e ".[dev]"
+
+# 1. Run unit & synthetic Sim(3) tests (works on a clean clone without live data)
+.venv/bin/pytest -v
+
+# 2. Fetch live unauthenticated Vilnius pilot datasets -> DuckDB-ready GeoParquet
+.venv/bin/python -m pipeline.fetch_open_data --config config/pilot_tile.json --out data/parquet
+
+# 3. Validate JSON Schemas & generated manifest
+.venv/bin/python -m pipeline.validate_schemas --all-examples --manifest data/parquet/manifest.json
+```
+
+## Licensing, Privacy & Contributing
+
+- **Code license:** MIT ([`LICENSE`](LICENSE)). Contributed scan data carries explicit per-scan licenses (`CC0-1.0` / `CC-BY-4.0`); see [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full Colab T4/L4 workflow, capture rules, and PR bundle checklist.
+- **Share-alike isolation:** Panoramax-derived metadata is `CC-BY-SA-4.0`; keep CC-BY-SA facade outputs in separate files from `CC-BY-4.0` / `CC0-1.0` releases. Confirm exact JUDU/stops.lt GTFS reuse terms before commercial redistribution.
+- **GDPR & Freedom of Panorama:** Pre-training YOLO masking (`ultralytics`, AGPL-3.0) reduces risk but does not guarantee GDPR compliance (reflections, distant faces). External publication requires maintainer-rendered previews from the hashed `.spz`, human privacy sign-off, a takedown path, and legal review of Lithuanian freedom-of-panorama limits for commercial licenses (`CC-BY-4.0` / `CC0-1.0`) when protected architecture/sculptures are the main subject.
+- **Wall IDs:** `wall_id` (`grpk:<localid>:e<sha1[:8]>`) is scoped to `base_release`; cross-release persistence requires geometric edge matching and a published migration map.
+
+## Next Milestone (Maintainer Proof-of-Concept Before Opening to Contributors)
+
+1. Log into free [geoportal.lt](https://www.geoportal.lt/geoportal/), search **`Lidar_DR_LT`**, and download the **6 one-km² M 1:2000 `.laz` sheets** covering `E 581000..584000, N 6061000..6063000` into `data/raw/lidar/` *(never commit personal download URLs)*.
+2. Install optional LiDAR + VLM extras: `uv pip install --python .venv/bin/python -e ".[lidar,ai-review]"`.
+3. Run `colab/phone_to_spz_contributor.ipynb` on 1–3 of your own Vilnius street walks and verify `review_scan.py` accepts an accurately located walk and rejects a deliberately misplaced one.

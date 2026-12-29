@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://open-vilnius-3d.example/schemas/submission_draft.schema.json",
+  "title": "Open Vilnius 3D Contributor Submission Draft",
+  "description": "Restricted pre-review schema validated before any filesystem path creation or network fetch. Contributor drafts may NEVER carry qa_audit or human_privacy_signoff.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scan_id",
+    "tile_id",
+    "base_release",
+    "asset_url",
+    "asset_sha256",
+    "asset_format",
+    "asset_size_bytes",
+    "license",
+    "captured_at",
+    "contributor",
+    "capture_method",
+    "source_frame",
+    "axis_convention",
+    "gps_prior_wgs84"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.1.0" },
+    "scan_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{3,63}$" },
+    "tile_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{2,63}$" },
+    "base_release": { "type": "string", "pattern": "^v[0-9]{4}\\.[0-9]+$" },
+    "asset_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+    "asset_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "asset_format": { "type": "string", "enum": ["glb_khr_gs_spz", "spz", "sog"] },
+    "asset_size_bytes": { "type": "integer", "minimum": 1024, "maximum": 20971520 },
+    "license": { "type": "string", "enum": ["CC0-1.0", "CC-BY-4.0"] },
+    "captured_at": { "type": "string", "format": "date" },
+    "weather": { "type": "string", "enum": ["sunny", "overcast", "rain", "snow", "dusk_night", "unknown"] },
+    "contributor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["github_handle"],
+      "properties": {
+        "github_handle": { "type": "string", "pattern": "^[A-Za-z0-9-]{1,39}$" },
+        "device": { "type": "string", "maxLength": 80 }
+      }
+    },
+    "capture_method": { "type": "string", "enum": ["colab_pycolmap_gsplat"] },
+    "source_frame": { "type": "string", "enum": ["colmap_unnormalized_local"] },
+    "axis_convention": { "type": "string", "enum": ["colmap_arbitrary_unaligned", "right_handed_z_up", "right_handed_y_up_gltf"] },
+    "gps_prior_wgs84": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "number" }
+    },
+    "priority": { "type": "integer", "minimum": 0, "maximum": 100 }
+  }
+}

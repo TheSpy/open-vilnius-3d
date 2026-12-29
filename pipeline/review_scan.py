@@ -1,0 +1,972 @@
+#!/usr/bin/env python3
+"""Maintainer-side DIAGNOSTIC scan reviewer for phone-scan bundles (v1.2).
+
+IMPORTANT TRUST BOUNDARY (enforced in code):
+  This tool operates in DIAGNOSTIC-ONLY HOLD mode until real Lidar_DR_LT alignment
+  receipts and human privacy sign-off workflow are finalized:
+    - Always exits HOLD (never auto-emits a publishable scan_record.json).
+    - Decodes the contributor-hashed `.spz` directly, verifies `.spz` geometry matches
+      `align_pts.npy` (blocking spoofed bundles), and renders headless multi-angle
+      maintainer preview PNGs directly from the hashed `.spz` (never trusting
+      contributor-supplied preview images).
+    - Validates submission_draft.json against submission_draft.schema.json BEFORE any
+      filesystem output path creation or remote network request.
+    - Performs metric-scaled crop sizing, gravity alignment, bounded Sim(3) ICP with
+      pose-ambiguity rejection, convex-hull GRPK linkage, and manifest hash verification.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import math
+import os
+import shutil
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import numpy as np
+from scipy.spatial import cKDTree
+from shapely import from_wkb
+from shapely.geometry import MultiPoint, Polygon
+
+from pipeline.geo import (
+    lks94_to_ecef,
+    lks94_to_wgs84,
+    sha256_file,
+    wgs84_to_lks94,
+)
+from pipeline.spz_preview import render_spz_previews
+from pipeline.validate_schemas import load_validator, strict_json_loads
+
+ROOT = Path(__file__).resolve().parent.parent
+ASPRS_GROUND = 2
+ASPRS_BUILDING = 6
+TARGET_PHONE_EYE_HEIGHT_M = 1.55
+ALLOWED_REMOTE_HOSTS = frozenset({"cdn.open-vilnius-3d.example"})
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError(f"Redirects are disallowed during remote asset verification ({code} -> {newurl}).")
+
+
+# ─────────────────────────── 1. Pre-validation & safe extraction ───────────────────────────
+def validate_submission_draft(draft: dict[str, Any]) -> None:
+    """Validate contributor submission_draft.json against restricted schema before any side effects."""
+    errors = [e.message for e in load_validator("submission_draft.schema.json").iter_errors(draft)]
+    if errors:
+        raise ValueError("Invalid submission_draft.json: " + "; ".join(errors[:5]))
+
+
+def safe_extract_bundle(
+    zip_path: Path,
+    dest_dir: Path,
+    max_entries: int = 64,
+    max_uncompressed_bytes: int = 100 * 1024 * 1024,
+) -> Path:
+    """Safely extract a zip bundle into a clean directory with zip-slip and size caps."""
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest_dir.resolve()
+
+    with zipfile.ZipFile(zip_path) as zf:
+        infos = zf.infolist()
+        if len(infos) > max_entries:
+            raise ValueError(f"Bundle exceeds max zip entries ({len(infos)} > {max_entries}).")
+        total_bytes = 0
+        for info in infos:
+            if info.is_dir():
+                continue
+            member_path = (dest_resolved / info.filename).resolve()
+            if not str(member_path).startswith(str(dest_resolved) + os.sep):
+                raise ValueError(f"Zip-slip path traversal detected in bundle entry: {info.filename}")
+            total_bytes += info.file_size
+            if total_bytes > max_uncompressed_bytes:
+                raise ValueError(f"Bundle exceeds max uncompressed size ({total_bytes} > {max_uncompressed_bytes}).")
+            member_path.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, member_path.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+    return dest_dir
+
+
+def resolve_confined_output_dir(review_root: Path, scan_id: str) -> Path:
+    """Ensure scan output path stays strictly confined inside review_root."""
+    root_res = review_root.resolve()
+    cand = (root_res / scan_id).resolve()
+    if cand.parent != root_res:
+        raise ValueError(f"Unsafe scan_id escapes review root: {scan_id!r}")
+    return cand
+
+
+def load_strict_points_npy(path: Path, min_points: int = 30, max_points: int = 500_000) -> np.ndarray:
+    """Load an (N, 3) finite numeric array with allow_pickle=False and point count caps."""
+    arr = np.load(path, allow_pickle=False)
+    if not isinstance(arr, np.ndarray) or arr.ndim != 2 or arr.shape[1] != 3:
+        raise ValueError(f"{path.name}: expected 2D (N, 3) numeric array, got shape {getattr(arr, 'shape', None)}")
+    if not np.issubdtype(arr.dtype, np.floating) and not np.issubdtype(arr.dtype, np.integer):
+        raise ValueError(f"{path.name}: unsupported dtype {arr.dtype}")
+    if len(arr) < min_points or len(arr) > max_points:
+        raise ValueError(f"{path.name}: point count {len(arr)} outside allowed [{min_points}, {max_points}].")
+    pts = arr.astype(np.float64)
+    if not np.all(np.isfinite(pts)):
+        raise ValueError(f"{path.name}: contains NaN or Inf values.")
+    return pts
+
+
+def verify_remote_asset_sha256(
+    url: str,
+    expected_sha256: str,
+    allowed_hosts: frozenset[str] = ALLOWED_REMOTE_HOSTS,
+    max_bytes: int = 25 * 1024 * 1024,
+) -> bool:
+    """Download asset_url ONLY from allowlisted HTTPS hosts (no redirects) and compare SHA-256."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError(f"Disallowed remote asset URL scheme: {url}")
+    if parsed.hostname.lower() not in allowed_hosts:
+        raise ValueError(f"Remote host '{parsed.hostname}' is not in allowed asset hosts {sorted(allowed_hosts)}.")
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+    req = urllib.request.Request(url, headers={"User-Agent": "open-vilnius-3d-reviewer/0.2"})
+    h = hashlib.sha256()
+    total = 0
+    with opener.open(req, timeout=60) as resp:
+        while True:
+            chunk = resp.read(1 << 16)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"Remote asset exceeds max size ({total} > {max_bytes}).")
+            h.update(chunk)
+    return h.hexdigest() == expected_sha256
+
+
+# ─────────────────────────── 2. Target clouds & manifest integrity ───────────────────────────
+def verify_release_parquet_hashes(
+    manifest_path: Path,
+    expected_release: str,
+    expected_tile_id: str,
+    parquet_files: dict[str, Path],
+) -> None:
+    """Verify buildings/walls GeoParquet artifacts match the pinned release manifest SHA-256."""
+    manifest = strict_json_loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("release_id") != expected_release:
+        raise ValueError(f"Manifest release '{manifest.get('release_id')}' != draft base_release '{expected_release}'.")
+    if manifest.get("tile_id") != expected_tile_id:
+        raise ValueError(f"Manifest tile_id '{manifest.get('tile_id')}' != draft tile_id '{expected_tile_id}'.")
+    by_name = {a["name"]: a["sha256"] for a in manifest.get("artifacts", [])}
+    for name, fpath in parquet_files.items():
+        if name not in by_name:
+            raise ValueError(f"Artifact '{name}' missing from release manifest {manifest_path}.")
+        actual = sha256_file(fpath)
+        if actual != by_name[name]:
+            raise ValueError(f"SHA-256 mismatch for {name}: file={actual[:12]} != manifest={by_name[name][:12]}.")
+
+
+def load_lidar_crop(
+    lidar_dir: Path,
+    center_e: float,
+    center_n: float,
+    radius_m: float = 80.0,
+    max_points: int = 120_000,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Load ASPRS ground (2) and building (6) points separately within radius_m of (center_e, center_n)."""
+    try:
+        import laspy
+    except ImportError as exc:
+        raise RuntimeError(
+            "laspy[lazrs] is required to read Lidar_DR_LT .laz sheets. "
+            "Install with: uv pip install --python .venv/bin/python -e '.[lidar]'"
+        ) from exc
+
+    laz_files = sorted(list(lidar_dir.glob("*.laz")) + list(lidar_dir.glob("*.las")))
+    if not laz_files:
+        raise FileNotFoundError(
+            f"No .laz/.las files found in {lidar_dir}. "
+            "Download the 6 M 1:2000 Lidar_DR_LT sheets for E 581..584 km, N 6061..6063 km from geoportal.lt."
+        )
+
+    xmin, xmax = center_e - radius_m, center_e + radius_m
+    ymin, ymax = center_n - radius_m, center_n + radius_m
+    ground_chunks: list[np.ndarray] = []
+    bldg_chunks: list[np.ndarray] = []
+
+    for fp in laz_files:
+        with laspy.open(fp) as reader:
+            hdr = reader.header
+            if hdr.x_max < xmin or hdr.x_min > xmax or hdr.y_max < ymin or hdr.y_min > ymax:
+                continue
+            las = reader.read()
+        x = np.asarray(las.x, dtype=np.float64)
+        y = np.asarray(las.y, dtype=np.float64)
+        z = np.asarray(las.z, dtype=np.float64)
+        cls = np.asarray(las.classification, dtype=np.uint8)
+        in_box = (x >= xmin) & (x <= xmax) & (y >= ymin) & (y <= ymax)
+        g_mask = in_box & (cls == ASPRS_GROUND)
+        b_mask = in_box & (cls == ASPRS_BUILDING)
+        if np.any(g_mask):
+            ground_chunks.append(np.column_stack([x[g_mask], y[g_mask], z[g_mask]]))
+        if np.any(b_mask):
+            bldg_chunks.append(np.column_stack([x[b_mask], y[b_mask], z[b_mask]]))
+
+    if not ground_chunks:
+        raise ValueError(f"No ground LiDAR points within {radius_m} m of EPSG:3346 ({center_e:.1f}, {center_n:.1f}).")
+    ground_pts = np.vstack(ground_chunks)
+    bldg_pts = np.vstack(bldg_chunks) if bldg_chunks else np.empty((0, 3), dtype=np.float64)
+
+    rng = np.random.default_rng(42)
+    if len(ground_pts) > max_points // 2:
+        ground_pts = ground_pts[rng.choice(len(ground_pts), size=max_points // 2, replace=False)]
+    if len(bldg_pts) > max_points // 2:
+        bldg_pts = bldg_pts[rng.choice(len(bldg_pts), size=max_points // 2, replace=False)]
+    return ground_pts, bldg_pts
+
+
+def sample_extruded_grpk_walls(
+    walls_parquet: Path,
+    center_e: float,
+    center_n: float,
+    radius_m: float,
+    ground_z_m: float,
+    extrude_height_m: float = 12.0,
+    spacing_m: float = 1.0,
+) -> np.ndarray:
+    """Sample vertical wall plane points from GRPK building_walls.parquet to supplement airborne LiDAR."""
+    if not walls_parquet.exists():
+        return np.empty((0, 3), dtype=np.float64)
+    con = duckdb.connect()
+    rows = con.execute("SELECT geometry FROM read_parquet(?)", [str(walls_parquet)]).fetchall()
+    pts: list[np.ndarray] = []
+    zs = np.arange(ground_z_m + 0.8, ground_z_m + extrude_height_m + 0.01, spacing_m)
+    xmin, xmax = center_e - radius_m, center_e + radius_m
+    ymin, ymax = center_n - radius_m, center_n + radius_m
+    for (wkb,) in rows:
+        if wkb is None:
+            continue
+        line = from_wkb(bytes(wkb))
+        bx0, by0, bx1, by1 = line.bounds
+        if bx1 < xmin or bx0 > xmax or by1 < ymin or by0 > ymax:
+            continue
+        coords = list(line.coords)
+        if len(coords) < 2:
+            continue
+        (x1, y1), (x2, y2) = coords[0][:2], coords[-1][:2]
+        length = math.hypot(x2 - x1, y2 - y1)
+        n_steps = max(2, int(math.ceil(length / spacing_m)) + 1)
+        ts = np.linspace(0.0, 1.0, n_steps)
+        xs = x1 + ts * (x2 - x1)
+        ys = y1 + ts * (y2 - y1)
+        xx, zz = np.meshgrid(xs, zs)
+        yy, _ = np.meshgrid(ys, zs)
+        pts.append(np.column_stack([xx.ravel(), yy.ravel(), zz.ravel()]))
+    return np.vstack(pts) if pts else np.empty((0, 3), dtype=np.float64)
+
+
+# ─────────────────────────── 3. Gravity alignment + bounded Sim(3) ICP + ambiguity check ───────────────────────────
+def _rotation_between_vectors(v_from: np.ndarray, v_to: np.ndarray) -> np.ndarray:
+    a = v_from / (np.linalg.norm(v_from) + 1e-12)
+    b = v_to / (np.linalg.norm(v_to) + 1e-12)
+    dot = float(np.clip(np.dot(a, b), -1.0, 1.0))
+    if dot > 1.0 - 1e-8:
+        return np.eye(3, dtype=np.float64)
+    if dot < -1.0 + 1e-8:
+        ortho = np.array([1.0, 0.0, 0.0]) if abs(a[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+        axis = np.cross(a, ortho)
+        axis /= np.linalg.norm(axis) + 1e-12
+        return 2.0 * np.outer(axis, axis) - np.eye(3, dtype=np.float64)
+    axis = np.cross(a, b)
+    s = np.linalg.norm(axis)
+    K = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]], dtype=np.float64)
+    return np.eye(3, dtype=np.float64) + K + K @ K * ((1.0 - dot) / (s * s + 1e-12))
+
+
+def estimate_gravity_and_scale(
+    scan_pts: np.ndarray,
+    camera_centers: np.ndarray,
+) -> tuple[np.ndarray, float, float, float]:
+    """Fit ground plane via RANSAC using camera trajectory constraints, align +Z, estimate metric scale.
+
+    Rejects planes that are vertical walls parallel to the walking trajectory by requiring:
+      1. All cameras sit on the +normal side with low height variance (walking at roughly eye level).
+      2. The plane is a LOWER boundary of the scene (<= 8% of scene points lie significantly below it).
+    Returns (R_grav, init_scale, ground_z_scaled, metric_xy_span_m).
+    """
+    if camera_centers is None or len(camera_centers) < 2:
+        raise ValueError("camera_centers.npy (>= 2 camera positions) is required for non-metric scan alignment.")
+
+    rng = np.random.default_rng(17)
+    n = len(scan_pts)
+    sample = scan_pts[rng.choice(n, size=min(n, 3000), replace=False)]
+    span = float(np.linalg.norm(np.percentile(sample, 95, axis=0) - np.percentile(sample, 5, axis=0)))
+    inlier_tol = max(0.02, 0.012 * span)
+
+    best_normal: np.ndarray | None = None
+    best_d = 0.0
+    best_count = -1
+
+    for _ in range(240):
+        i0, i1, i2 = rng.choice(len(sample), size=3, replace=False)
+        p0, p1, p2 = sample[i0], sample[i1], sample[i2]
+        normal = np.cross(p1 - p0, p2 - p0)
+        norm_len = float(np.linalg.norm(normal))
+        if norm_len < 1e-9:
+            continue
+        normal /= norm_len
+        d = -float(np.dot(normal, p0))
+
+        # Orient normal so cameras sit on +normal side
+        cam_signed = camera_centers @ normal + d
+        if float(np.median(cam_signed)) < 0:
+            normal = -normal
+            d = -d
+            cam_signed = -cam_signed
+
+        med_cam_h = float(np.median(cam_signed))
+        if med_cam_h <= inlier_tol or float(np.percentile(cam_signed, 5)) <= 0:
+            continue
+        # Walking cameras stay roughly constant height above ground
+        if float(np.std(cam_signed)) > 0.25 * med_cam_h:
+            continue
+
+        signed = sample @ normal + d
+        # Ground plane must be a lower boundary: reject vertical walls with points on both sides
+        below_frac = float((signed < -2.0 * inlier_tol).mean())
+        if below_frac > 0.08:
+            continue
+
+        cnt = int((np.abs(signed) <= inlier_tol).sum())
+        if cnt > best_count:
+            best_count = cnt
+            best_normal = normal
+            best_d = d
+
+    if best_normal is None or best_count < 20:
+        raise ValueError("Failed to find a valid ground plane supporting the camera trajectory.")
+
+    # Refine normal via SVD on ground inliers
+    signed = sample @ best_normal + best_d
+    inliers = np.abs(signed) <= inlier_tol
+    if int(inliers.sum()) >= 20:
+        inlier_pts = sample[inliers]
+        centered = inlier_pts - inlier_pts.mean(axis=0)
+        _, _, vt = np.linalg.svd(centered, full_matrices=False)
+        refined_n = vt[-1]
+        if float(np.dot(refined_n, best_normal)) < 0:
+            refined_n = -refined_n
+        best_normal = refined_n / (np.linalg.norm(refined_n) + 1e-12)
+        best_d = -float(np.dot(best_normal, inlier_pts.mean(axis=0)))
+
+    R_grav = _rotation_between_vectors(best_normal, np.array([0.0, 0.0, 1.0], dtype=np.float64))
+    pts_g = scan_pts @ R_grav.T
+    all_signed = scan_pts @ best_normal + best_d
+    g_in = np.abs(all_signed) <= inlier_tol
+    ground_z_raw = float(np.median(pts_g[g_in, 2])) if int(g_in.sum()) >= 10 else float(np.percentile(pts_g[:, 2], 10))
+
+    cams_g = camera_centers @ R_grav.T
+    med_h = float(np.median(cams_g[:, 2] - ground_z_raw))
+    if med_h <= 1e-4:
+        raise ValueError("Invalid camera height above ground plane; cannot estimate metric scale.")
+    init_scale = TARGET_PHONE_EYE_HEIGHT_M / med_h
+    pts_scaled = pts_g * init_scale
+    metric_xy_span = float(
+        math.hypot(
+            float(np.percentile(pts_scaled[:, 0], 95) - np.percentile(pts_scaled[:, 0], 5)),
+            float(np.percentile(pts_scaled[:, 1], 95) - np.percentile(pts_scaled[:, 1], 5)),
+        )
+    )
+    return R_grav, float(init_scale), ground_z_raw * init_scale, metric_xy_span
+
+
+def _umeyama_sim3(src: np.ndarray, dst: np.ndarray, scale_bounds: tuple[float, float]) -> tuple[np.ndarray, float, np.ndarray]:
+    cs = src.mean(axis=0)
+    cd = dst.mean(axis=0)
+    P = src - cs
+    Q = dst - cd
+    var_p = float(np.mean(np.sum(P * P, axis=1)))
+    cov = (Q.T @ P) / max(len(src), 1)
+    U, D, Vt = np.linalg.svd(cov)
+    S = np.eye(3, dtype=np.float64)
+    if np.linalg.det(U) * np.linalg.det(Vt) < 0:
+        S[2, 2] = -1.0
+    R = U @ S @ Vt
+    raw_scale = float(np.sum(D * np.diag(S)) / max(var_p, 1e-12))
+    scale = float(np.clip(raw_scale, scale_bounds[0], scale_bounds[1]))
+    t = cd - scale * (R @ cs)
+    return R, scale, t
+
+
+def evaluate_alignment_gates(align_res: dict[str, Any], gates: dict[str, Any], ecef_delta_m: float = 0.0) -> tuple[bool, list[str]]:
+    """Shared production acceptance predicate for alignment & geodesy metrics."""
+    reasons: list[str] = []
+    if align_res.get("reject_reason"):
+        reasons.append(str(align_res["reject_reason"]))
+    if align_res["icp_rmse_m"] > gates["max_icp_rmse_m"]:
+        reasons.append(f"icp_rmse_m {align_res['icp_rmse_m']} > {gates['max_icp_rmse_m']}")
+    if align_res["p90_error_m"] > gates["max_p90_error_m"]:
+        reasons.append(f"p90_error_m {align_res['p90_error_m']} > {gates['max_p90_error_m']}")
+    if align_res["ground_fitness"] < gates["min_ground_fitness"]:
+        reasons.append(f"ground_fitness {align_res['ground_fitness']} < {gates['min_ground_fitness']}")
+    if align_res["facade_fitness"] < gates["min_facade_fitness"]:
+        reasons.append(f"facade_fitness {align_res['facade_fitness']} < {gates['min_facade_fitness']}")
+    if align_res["gps_displacement_m"] > gates["max_gps_displacement_m"]:
+        reasons.append(f"gps_displacement_m {align_res['gps_displacement_m']} > {gates['max_gps_displacement_m']}")
+    if align_res.get("pose_ambiguity_margin", 1.0) < gates.get("min_pose_ambiguity_margin", 0.05):
+        reasons.append(
+            f"ambiguous competing pose (margin {align_res.get('pose_ambiguity_margin')} < {gates.get('min_pose_ambiguity_margin', 0.05)})"
+        )
+    if ecef_delta_m > gates["max_ecef_gps_delta_m"]:
+        reasons.append(f"ecef_delta_m {ecef_delta_m:.1f} > {gates['max_ecef_gps_delta_m']}")
+    return len(reasons) == 0, reasons
+
+
+def align_scan_to_lidar(
+    scan_pts: np.ndarray,
+    lidar_ground_3346: np.ndarray,
+    lidar_facade_3346: np.ndarray,
+    gps_prior_3346: tuple[float, float],
+    camera_centers: np.ndarray,
+    yaw_steps: int = 16,
+    scale_tolerance: tuple[float, float] = (0.65, 1.50),
+) -> dict[str, Any]:
+    """Gravity-align and register scan via 2-phase rigid SE(3) -> bounded Sim(3) ICP with pose ambiguity check."""
+    if scan_pts.ndim != 2 or scan_pts.shape[1] != 3 or len(scan_pts) < 30:
+        raise ValueError(f"Expected (N>=30, 3) scan point array, got shape {scan_pts.shape}")
+    if len(lidar_ground_3346) < 20 or len(lidar_facade_3346) < 20:
+        raise ValueError("Both ground and building/facade target clouds (>=20 pts each) are required.")
+
+    rng = np.random.default_rng(7)
+    src_raw = scan_pts.astype(np.float64)
+    if len(src_raw) > 5000:
+        src_raw = src_raw[rng.choice(len(src_raw), size=5000, replace=False)]
+
+    R_grav, s0, gz_scaled, _ = estimate_gravity_and_scale(src_raw, camera_centers)
+    src_grav = (src_raw @ R_grav.T) * s0
+
+    src_h = src_grav[:, 2] - gz_scaled
+    is_src_ground = src_h <= 1.0
+    is_src_facade = src_h >= 1.5
+    if int(is_src_facade.sum()) < 25:
+        return {
+            "backend": "scipy_bounded_sim3_split",
+            "scale_factor": round(s0, 5),
+            "icp_rmse_m": 99.0,
+            "p90_error_m": 99.0,
+            "ground_fitness": 0.0,
+            "facade_fitness": 0.0,
+            "gps_displacement_m": 999.0,
+            "pose_ambiguity_margin": 0.0,
+            "vertical_datum": "LAS07_approx_EGM2008_diagnostic",
+            "matrix_3346_row_major": [float(v) for v in np.eye(4).ravel()],
+            "matrix_ecef_row_major": [float(v) for v in np.eye(4).ravel()],
+            "aligned_centroid_3346": [0.0, 0.0, 0.0],
+            "aligned_bbox_3346": [0.0, 0.0, 0.0, 0.0],
+            "vertical_bounds_m": [0.0, 0.0],
+            "clip_polygon_3346": [],
+            "clip_polygon_wgs84": [],
+            "reject_reason": f"Insufficient vertical facade points in scan ({int(is_src_facade.sum())} < 25).",
+        }
+
+    target_gz = float(np.median(lidar_ground_3346[:, 2]))
+    origin_3346 = np.array([gps_prior_3346[0], gps_prior_3346[1], target_gz], dtype=np.float64)
+    dst_g = lidar_ground_3346 - origin_3346
+    dst_f = lidar_facade_3346 - origin_3346
+    dst_all = np.vstack([dst_g, dst_f])
+
+    tree_g = cKDTree(dst_g)
+    tree_f = cKDTree(dst_f)
+    tree_all = cKDTree(dst_all)
+
+    xy_offsets = [(ox, oy) for ox in (-12.0, -4.0, 4.0, 12.0) for oy in (-12.0, -4.0, 4.0, 12.0)]
+    min_s, max_s = scale_tolerance
+
+    candidates: list[tuple[float, np.ndarray, float, np.ndarray, np.ndarray]] = []
+    for k in range(yaw_steps):
+        yaw = 2.0 * math.pi * k / yaw_steps
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        R_yaw = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        rot_xy = (src_grav[:, :2] @ R_yaw[:2, :2].T).mean(axis=0)
+        sub_f = src_grav[is_src_facade][:: max(1, int(is_src_facade.sum()) // 180)] @ R_yaw.T
+
+        best_off = (0.0, 0.0)
+        best_off_d = float("inf")
+        for ox, oy in xy_offsets:
+            t0 = np.array([ox - rot_xy[0], oy - rot_xy[1], -gz_scaled], dtype=np.float64)
+            df, _ = tree_f.query(sub_f + t0, workers=-1)
+            med = float(np.median(df))
+            if med < best_off_d:
+                best_off_d = med
+                best_off = (ox, oy)
+
+        R_cur = R_yaw.copy()
+        s_cur = 1.0
+        t_cur = np.array([best_off[0] - rot_xy[0], best_off[1] - rot_xy[1], -gz_scaled], dtype=np.float64)
+
+        # Phase A: Rigid SE(3) coarse lock (scale locked = 1.0)
+        for it in range(18):
+            pts_cur = (src_grav @ R_cur.T) + t_cur
+            dg, ig = tree_g.query(pts_cur[is_src_ground], workers=-1)
+            df, if_ = tree_f.query(pts_cur[is_src_facade], workers=-1)
+            thresh = 8.0 if it < 6 else (3.0 if it < 12 else 1.2)
+            mg, mf = dg <= thresh, df <= thresh
+            if int(mg.sum()) + int(mf.sum()) < 30 or int(mf.sum()) < 15:
+                break
+            src_m = np.vstack([src_grav[is_src_ground][mg], src_grav[is_src_facade][mf]])
+            dst_m = np.vstack([dst_g[ig[mg]], dst_f[if_[mf]]])
+            R_cur, _, t_cur = _umeyama_sim3(src_m, dst_m, scale_bounds=(1.0, 1.0))
+
+        # Phase B: Bounded Sim(3) refinement
+        for it in range(12):
+            pts_cur = s_cur * (src_grav @ R_cur.T) + t_cur
+            dg, ig = tree_g.query(pts_cur[is_src_ground], workers=-1)
+            df, if_ = tree_f.query(pts_cur[is_src_facade], workers=-1)
+            thresh = 1.0 if it < 6 else 0.5
+            mg, mf = dg <= thresh, df <= thresh
+            if int(mg.sum()) + int(mf.sum()) < 30 or int(mf.sum()) < 20:
+                break
+            src_m = np.vstack([src_grav[is_src_ground][mg], src_grav[is_src_facade][mf]])
+            dst_m = np.vstack([dst_g[ig[mg]], dst_f[if_[mf]]])
+            R_cur, s_cur, t_cur = _umeyama_sim3(src_m, dst_m, scale_bounds=(min_s, max_s))
+
+        pts_final = s_cur * (src_grav @ R_cur.T) + t_cur
+        dg, _ = tree_g.query(pts_final[is_src_ground], workers=-1)
+        df, _ = tree_f.query(pts_final[is_src_facade], workers=-1)
+        g_fit = float((dg <= 0.75).mean()) if len(dg) else 0.0
+        f_fit = float((df <= 0.75).mean()) if len(df) else 0.0
+        p90 = float(np.percentile(np.concatenate([dg, df]), 90))
+        score = 0.4 * g_fit + 0.6 * f_fit - 0.25 * min(p90, 5.0)
+        candidates.append((score, R_cur, s_cur, t_cur, pts_final.mean(axis=0)))
+
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    best_score, R_rel, s_rel, t_rel, best_centroid = candidates[0]
+
+    # Pose ambiguity check: compare best score against best spatially/angularly distinct competitor
+    ambiguity_margin = 1.0
+    for sc, Rc, _, _, cen in candidates[1:]:
+        rot_diff_deg = math.degrees(math.acos(float(np.clip((np.trace(R_rel.T @ Rc) - 1.0) / 2.0, -1.0, 1.0))))
+        xy_diff_m = float(np.linalg.norm(best_centroid[:2] - cen[:2]))
+        if rot_diff_deg > 25.0 or xy_diff_m > 3.0:
+            ambiguity_margin = max(0.0, best_score - sc)
+            break
+
+    total_scale = float(s_rel * s0)
+    R_total = R_rel @ R_grav
+    t_total = t_rel + origin_3346
+
+    T_3346 = np.eye(4, dtype=np.float64)
+    T_3346[:3, :3] = total_scale * R_total
+    T_3346[:3, 3] = t_total
+
+    aligned_3346 = (src_raw @ T_3346[:3, :3].T) + T_3346[:3, 3]
+    aligned_local = aligned_3346 - origin_3346
+    aligned_centroid_3346 = aligned_3346.mean(axis=0)
+
+    dg, _ = tree_g.query(aligned_local[is_src_ground], workers=-1)
+    df, _ = tree_f.query(aligned_local[is_src_facade], workers=-1)
+    da, _ = tree_all.query(aligned_local, workers=-1)
+
+    ground_fitness = float((dg <= 0.75).mean()) if len(dg) else 0.0
+    facade_fitness = float((df <= 0.75).mean()) if len(df) else 0.0
+    inliers = da <= 0.75
+    icp_rmse = float(np.sqrt(np.mean(da[inliers] ** 2))) if np.any(inliers) else 99.0
+    p90_error = float(np.percentile(da, 90))
+    gps_disp = float(math.hypot(aligned_centroid_3346[0] - gps_prior_3346[0], aligned_centroid_3346[1] - gps_prior_3346[1]))
+
+    # Local -> geoid-corrected EPSG:4978 ECEF via 4 orthogonal basis points in raw frame
+    basis_raw = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
+    basis_3346 = (basis_raw @ T_3346[:3, :3].T) + T_3346[:3, 3]
+    ecef_pts = []
+    datum_label = ""
+    for p in basis_3346:
+        ex, ey, ez, datum_label = lks94_to_ecef(float(p[0]), float(p[1]), float(p[2]))
+        ecef_pts.append([ex, ey, ez])
+    basis_ecef = np.array(ecef_pts, dtype=np.float64)
+    t_ecef = basis_ecef[0]
+    M_ecef = np.column_stack([basis_ecef[1] - t_ecef, basis_ecef[2] - t_ecef, basis_ecef[3] - t_ecef])
+    T_ecef = np.eye(4, dtype=np.float64)
+    T_ecef[:3, :3] = M_ecef
+    T_ecef[:3, 3] = t_ecef
+
+    hull = MultiPoint(aligned_3346[:, :2]).convex_hull.buffer(1.0, join_style="mitre").simplify(0.5)
+    ring_3346 = [[round(float(x), 2), round(float(y), 2)] for x, y in hull.exterior.coords] if hasattr(hull, "exterior") else []
+    ring_wgs84 = [[round(lon, 6), round(lat, 6)] for x, y in ring_3346 for lon, lat in [lks94_to_wgs84(x, y)]]
+
+    return {
+        "backend": "scipy_bounded_sim3_split",
+        "scale_factor": round(total_scale, 5),
+        "icp_rmse_m": round(icp_rmse, 4),
+        "p90_error_m": round(p90_error, 4),
+        "ground_fitness": round(ground_fitness, 4),
+        "facade_fitness": round(facade_fitness, 4),
+        "gps_displacement_m": round(gps_disp, 2),
+        "pose_ambiguity_margin": round(ambiguity_margin, 4),
+        "vertical_datum": datum_label,
+        "matrix_3346_row_major": [round(float(v), 6) for v in T_3346.ravel()],
+        "matrix_ecef_row_major": [round(float(v), 6) for v in T_ecef.ravel()],
+        "aligned_centroid_3346": [round(float(v), 2) for v in aligned_centroid_3346],
+        "aligned_bbox_3346": [
+            round(float(aligned_3346[:, 0].min()), 2),
+            round(float(aligned_3346[:, 1].min()), 2),
+            round(float(aligned_3346[:, 0].max()), 2),
+            round(float(aligned_3346[:, 1].max()), 2),
+        ],
+        "vertical_bounds_m": [
+            round(float(np.percentile(aligned_3346[:, 2], 1)), 2),
+            round(float(np.percentile(aligned_3346[:, 2], 99)), 2),
+        ],
+        "clip_polygon_3346": ring_3346,
+        "clip_polygon_wgs84": ring_wgs84,
+    }
+
+
+def check_ecef_vs_gps_plausibility(
+    matrix_ecef_row_major: list[float],
+    gps_prior_wgs84: list[float],
+    z_las07_approx_m: float,
+    anchor_local: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> float:
+    """Measure ECEF distance between transformed physical anchor point and geoid-corrected GPS prior."""
+    e, n = wgs84_to_lks94(gps_prior_wgs84[0], gps_prior_wgs84[1])
+    gx, gy, gz, _ = lks94_to_ecef(e, n, z_las07_approx_m)
+    M = np.array(matrix_ecef_row_major, dtype=np.float64).reshape(4, 4)
+    p_ecef = M @ np.array([anchor_local[0], anchor_local[1], anchor_local[2], 1.0], dtype=np.float64)
+    return float(math.sqrt((p_ecef[0] - gx) ** 2 + (p_ecef[1] - gy) ** 2 + (p_ecef[2] - gz) ** 2))
+
+
+def find_linked_buildings_and_walls(
+    buildings_parquet: Path,
+    walls_parquet: Path,
+    clip_polygon_3346: list[list[float]],
+    pad_m: float = 2.0,
+) -> tuple[list[str], list[str]]:
+    """Intersect actual aligned convex-hull footprint with GRPK building polygons & wall segments.
+
+    Guarantees wall-parent consistency: every returned wall's parent building_id is included in
+    linked_buildings, and conservative envelope filtering avoids dropping large buildings.
+    """
+    if len(clip_polygon_3346) < 4:
+        return [], []
+    scan_poly = Polygon(clip_polygon_3346).buffer(pad_m)
+    sxmin, symin, sxmax, symax = scan_poly.bounds
+    linked_buildings: set[str] = set()
+    linked_walls: set[str] = set()
+    con = duckdb.connect()
+
+    if buildings_parquet.exists():
+        rows = con.execute("SELECT building_id, geometry FROM read_parquet(?)", [str(buildings_parquet)]).fetchall()
+        for bid, wkb in rows:
+            if wkb is None:
+                continue
+            g = from_wkb(bytes(wkb))
+            bx0, by0, bx1, by1 = g.bounds
+            if bx1 < sxmin or bx0 > sxmax or by1 < symin or by0 > symax:
+                continue
+            if g.intersects(scan_poly):
+                linked_buildings.add(str(bid))
+
+    if walls_parquet.exists():
+        rows = con.execute("SELECT wall_id, building_id, geometry FROM read_parquet(?)", [str(walls_parquet)]).fetchall()
+        for wid, bid, wkb in rows:
+            if wkb is None:
+                continue
+            g = from_wkb(bytes(wkb))
+            bx0, by0, bx1, by1 = g.bounds
+            if bx1 < sxmin or bx0 > sxmax or by1 < symin or by0 > symax:
+                continue
+            if g.intersects(scan_poly):
+                linked_walls.add(str(wid))
+                linked_buildings.add(str(bid))
+
+    return sorted(linked_buildings), sorted(linked_walls)
+
+
+# ─────────────────────────── 4. Strict VLM parser (used only on maintainer-rendered previews) ───────────────────────────
+def parse_strict_vlm_verdict(raw: dict[str, Any], auditor: str) -> dict[str, Any]:
+    """Fail-closed parser ensuring booleans are real JSON bools (rejects string 'false')."""
+    out: dict[str, Any] = {
+        "gdpr_clear": False,
+        "geometry_ok": False,
+        "location_match": False,
+        "weather": "unknown",
+        "auditor": auditor,
+        "audited_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "notes": str(raw.get("notes", "")),
+        "observed_street_attributes": raw.get("observed_street_attributes") if isinstance(raw.get("observed_street_attributes"), dict) else None,
+    }
+    for k in ("gdpr_clear", "geometry_ok", "location_match"):
+        val = raw.get(k)
+        if not isinstance(val, bool):
+            out["notes"] = f"Fail-closed: VLM field '{k}' was non-boolean ({type(val).__name__}: {val!r}). " + out["notes"]
+            out[k] = False
+        else:
+            out[k] = val
+    w = raw.get("weather")
+    if w in {"sunny", "overcast", "rain", "snow", "dusk_night", "unknown"}:
+        out["weather"] = w
+    return out
+
+
+# ─────────────────────────── 5. Non-circular synthetic Sim(3) self-test ───────────────────────────
+def run_synthetic_self_test() -> int:
+    """Verify non-metric tilted Sim(3) true recovery + flat-ground rejection using production gate predicate."""
+    rng = np.random.default_rng(123)
+    cx, cy, cz = 582305.0, 6062936.0, 118.0
+    gates = strict_json_loads((ROOT / "config" / "pilot_tile.json").read_text(encoding="utf-8"))["review_gates"]
+
+    gx = rng.uniform(-22, 22, 18000)
+    gy = rng.uniform(-18, 18, 18000)
+    gz = np.zeros_like(gx) + rng.normal(0, 0.02, len(gx))
+    lidar_g = np.column_stack([gx, gy, gz]) + np.array([cx, cy, cz])
+
+    w1x = rng.uniform(-16, 16, 4500)
+    w1y = np.full(4500, 10.0) + rng.normal(0, 0.02, 4500)
+    w1z = rng.uniform(0.5, 14.0, 4500)
+    w2x = np.full(3500, -16.0) + rng.normal(0, 0.02, 3500)
+    w2y = rng.uniform(-12, 10, 3500)
+    w2z = rng.uniform(0.5, 14.0, 3500)
+    lidar_f = np.vstack([np.column_stack([w1x, w1y, w1z]), np.column_stack([w2x, w2y, w2z])]) + np.array([cx, cy, cz])
+
+    true_scale = 0.37
+    ay, ap_, ar = map(math.radians, (58.0, 18.0, -12.0))
+    Rz = np.array([[math.cos(ay), -math.sin(ay), 0], [math.sin(ay), math.cos(ay), 0], [0, 0, 1]])
+    Ry = np.array([[math.cos(ap_), 0, math.sin(ap_)], [0, 1, 0], [-math.sin(ap_), 0, math.cos(ap_)]])
+    Rx = np.array([[1, 0, 0], [0, math.cos(ar), -math.sin(ar)], [0, math.sin(ar), math.cos(ar)]])
+    R_true_to_raw = (Rx @ Ry @ Rz).T
+
+    sg = np.column_stack([rng.uniform(-14, 14, 700), rng.uniform(-10, 9.5, 700), rng.normal(0, 0.03, 700)])
+    sf1 = np.column_stack([rng.uniform(-14, 14, 600), np.full(600, 10.0) + rng.normal(0, 0.03, 600), rng.uniform(1.0, 11.0, 600)])
+    sf2 = np.column_stack([np.full(500, -16.0) + rng.normal(0, 0.03, 500), rng.uniform(-10, 9.5, 500), rng.uniform(1.0, 11.0, 500)])
+    true_world_local = np.vstack([sg, sf1, sf2])
+    cams_world_local = np.column_stack([np.linspace(-10, 10, 40), np.full(40, 2.0), np.full(40, 1.55)])
+
+    raw_offset = np.array([1.7, -2.3, 0.9])
+    scan_raw = (true_world_local @ R_true_to_raw.T) * true_scale + raw_offset
+    cams_raw = (cams_world_local @ R_true_to_raw.T) * true_scale + raw_offset
+
+    res = align_scan_to_lidar(scan_raw, lidar_g, lidar_f, (cx + 4.5, cy - 3.8), camera_centers=cams_raw)
+    T_rec = np.array(res["matrix_3346_row_major"]).reshape(4, 4)
+    recovered_world = (scan_raw @ T_rec[:3, :3].T) + T_rec[:3, 3]
+    true_world = true_world_local + np.array([cx, cy, cz])
+    true_err_m = float(np.sqrt(np.mean(np.sum((recovered_world - true_world) ** 2, axis=1))))
+
+    passed, reasons = evaluate_alignment_gates(res, gates)
+    print(json.dumps({"synthetic_sim3_recovery": res, "true_3d_error_m": round(true_err_m, 4), "gate_passed": passed}, indent=2))
+    if not passed or true_err_m > 0.25:
+        print(f"FAIL: Sim(3) recovery error={true_err_m:.3f} m, reasons={reasons}", file=sys.stderr)
+        return 1
+
+    # Flat ground-only scan MUST be rejected by shared production gate
+    flat_raw = (sg @ R_true_to_raw.T) * true_scale + raw_offset
+    res_flat = align_scan_to_lidar(flat_raw, lidar_g, lidar_f, (cx, cy), camera_centers=cams_raw)
+    flat_passed, _ = evaluate_alignment_gates(res_flat, gates)
+    if flat_passed:
+        print("FAIL: flat ground-only scan should have been rejected!", file=sys.stderr)
+        return 1
+
+    print(f"PASS: Sim(3) true-transform error={true_err_m:.3f} m; flat-ground scan cleanly rejected.")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Diagnostic LiDAR Sim(3) alignment reviewer (never auto-approves).")
+    ap.add_argument("--bundle", type=Path, help="Path to contributor scan_bundle.zip (or trusted local dir).")
+    ap.add_argument("--trust-local-dir", action="store_true", help="Required to pass an already-extracted directory.")
+    ap.add_argument("--lidar-dir", type=Path, default=ROOT / "data" / "raw" / "lidar")
+    ap.add_argument("--config", type=Path, default=ROOT / "config" / "pilot_tile.json")
+    ap.add_argument("--parquet-dir", type=Path, default=ROOT / "data" / "parquet")
+    ap.add_argument("--review-root", type=Path, default=ROOT / "data" / "review_out")
+    ap.add_argument("--verify-remote-url", action="store_true", help="Verify asset_url SHA-256 on allowlisted HTTPS CDN.")
+    ap.add_argument(
+        "--render-previews-only",
+        action="store_true",
+        help="Decode .spz, verify SHA-256 + align_pts consistency, and render headless maintainer previews without LiDAR alignment (always exits HOLD).",
+    )
+    ap.add_argument("--self-test-synthetic", action="store_true", help="Run non-circular Sim(3) self-test.")
+    args = ap.parse_args()
+
+    if args.self_test_synthetic:
+        return run_synthetic_self_test()
+    if not args.bundle:
+        ap.error("--bundle is required unless --self-test-synthetic is set.")
+
+    cfg = strict_json_loads(args.config.read_text(encoding="utf-8"))
+    gates = cfg["review_gates"]
+
+    # Extract into an isolated temp dir first so untrusted scan_id NEVER controls paths before validation
+    with tempfile.TemporaryDirectory(prefix="ov3d_review_") as tmp:
+        tmp_path = Path(tmp)
+        if args.bundle.is_dir():
+            if not args.trust_local_dir:
+                raise ValueError("Directory input requires --trust-local-dir; zip bundles are recommended.")
+            work_dir = args.bundle
+        else:
+            work_dir = safe_extract_bundle(
+                args.bundle,
+                tmp_path / "extracted",
+                max_entries=int(gates["max_bundle_zip_entries"]),
+                max_uncompressed_bytes=int(gates["max_bundle_uncompressed_mb"] * 1024 * 1024),
+            )
+
+        draft = strict_json_loads((work_dir / "submission_draft.json").read_text(encoding="utf-8"))
+        validate_submission_draft(draft)
+
+        # Now scan_id is schema-validated; confine output strictly inside review_root
+        out_dir = resolve_confined_output_dir(args.review_root, draft["scan_id"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        splat_candidates = sorted(list(work_dir.glob("*.spz")) + list(work_dir.glob("*.glb")))
+        if len(splat_candidates) != 1:
+            raise ValueError(f"Expected exactly 1 .spz/.glb asset in bundle, found {len(splat_candidates)}.")
+        asset_path = splat_candidates[0]
+        asset_bytes = asset_path.read_bytes()
+        size_mb = len(asset_bytes) / (1024 * 1024)
+        if size_mb > gates["max_spz_mb"]:
+            raise ValueError(f"Splat asset exceeds max_spz_mb ({size_mb:.2f} > {gates['max_spz_mb']}).")
+        asset_sha = hashlib.sha256(asset_bytes).hexdigest()
+        if asset_sha != draft["asset_sha256"]:
+            raise ValueError(
+                f"Bundle asset SHA-256 mismatch: actual {asset_sha[:16]}... != draft {draft['asset_sha256'][:16]}..."
+            )
+
+        align_pts = load_strict_points_npy(work_dir / "align_pts.npy", min_points=30)
+        cam_pts = load_strict_points_npy(work_dir / "camera_centers.npy", min_points=2)
+
+        # Decode the actual hashed .spz, verify geometry consistency vs align_pts.npy, and render maintainer previews
+        spz_audit: dict[str, Any] | None = None
+        if asset_path.suffix.lower() == ".spz":
+            spz_audit = render_spz_previews(
+                asset_path,
+                out_dir / "previews",
+                camera_centers=cam_pts,
+                align_pts=align_pts,
+            )
+            consistency = spz_audit.get("alignment_consistency") or {}
+            if not consistency.get("consistent", False):
+                raise ValueError(
+                    "SPZ-to-align_pts consistency check failed: " + str(consistency.get("reason", "mismatch"))
+                )
+
+        if args.render_previews_only:
+            diagnostic = {
+                "mode": "diagnostic_previews_only_cannot_approve",
+                "verdict": "HOLD",
+                "hold_reason": (
+                    "Preview-only run: LiDAR Sim(3) alignment and human GDPR sign-off have not been completed."
+                ),
+                "scan_id": draft["scan_id"],
+                "tile_id": draft["tile_id"],
+                "base_release": draft["base_release"],
+                "asset_sha256": asset_sha,
+                "asset_size_bytes": len(asset_bytes),
+                "spz_audit": spz_audit,
+            }
+            (out_dir / "diagnostic_report.json").write_text(json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8")
+            sheet_name = ((spz_audit or {}).get("contact_sheet") or {}).get("file", "none")
+            report = "\n".join(
+                [
+                    f"# Maintainer SPZ Preview Report: `{draft['scan_id']}`",
+                    "",
+                    "- **Verdict:** `HOLD (PREVIEWS RENDERED FROM HASHED .SPZ — LIDAR ALIGNMENT & HUMAN GDPR SIGNOFF PENDING)`",
+                    f"- **Decoded SPZ:** v`{(spz_audit or {}).get('spz_version')}`, `{(spz_audit or {}).get('spz_num_points')}` Gaussians, SHA-256 `{asset_sha[:16]}...`",
+                    f"- **SPZ vs align_pts consistency:** `PASS` (norm_median_nn=`{((spz_audit or {}).get('alignment_consistency') or {}).get('normalized_median_nn_error')}`)",
+                    f"- **Maintainer contact sheet:** `{out_dir / 'previews' / sheet_name}`",
+                ]
+            )
+            (out_dir / "REVIEW_REPORT.md").write_text(report + "\n", encoding="utf-8")
+            print(report)
+            return 2
+
+        # Verify release manifest hashes before spatial linkage
+        buildings_pq = args.parquet_dir / "buildings.parquet"
+        walls_pq = args.parquet_dir / "building_walls.parquet"
+        manifest_path = args.parquet_dir / "manifest.json"
+        if manifest_path.exists():
+            verify_release_parquet_hashes(
+                manifest_path,
+                draft["base_release"],
+                draft["tile_id"],
+                {"buildings.parquet": buildings_pq, "building_walls.parquet": walls_pq},
+            )
+
+        # Estimate metric span FIRST (in meters, not arbitrary COLMAP units) to size LiDAR crop safely
+        _, _, _, metric_span_m = estimate_gravity_and_scale(align_pts, cam_pts)
+        crop_radius_m = max(65.0, min(220.0, metric_span_m + 45.0))
+
+        lon, lat = draft["gps_prior_wgs84"]
+        ce, cn = wgs84_to_lks94(lon, lat)
+        lidar_g, lidar_b = load_lidar_crop(args.lidar_dir, ce, cn, radius_m=crop_radius_m)
+        grpk_walls_pts = sample_extruded_grpk_walls(
+            walls_pq, ce, cn, radius_m=crop_radius_m, ground_z_m=float(np.median(lidar_g[:, 2]))
+        )
+        lidar_f = np.vstack([lidar_b, grpk_walls_pts]) if len(grpk_walls_pts) else lidar_b
+
+        align_res = align_scan_to_lidar(align_pts, lidar_g, lidar_f, (ce, cn), camera_centers=cam_pts)
+        raw_centroid = tuple(float(v) for v in align_pts.mean(axis=0))
+        ecef_delta = check_ecef_vs_gps_plausibility(
+            align_res["matrix_ecef_row_major"],
+            draft["gps_prior_wgs84"],
+            float(np.median(lidar_g[:, 2])),
+            anchor_local=raw_centroid,
+        )
+        geom_pass, geom_reasons = evaluate_alignment_gates(align_res, gates, ecef_delta_m=ecef_delta)
+        linked_buildings, linked_walls = find_linked_buildings_and_walls(
+            buildings_pq, walls_pq, align_res["clip_polygon_3346"]
+        )
+
+        remote_verified = False
+        if args.verify_remote_url:
+            remote_verified = verify_remote_asset_sha256(draft["asset_url"], asset_sha)
+
+        # DIAGNOSTIC-ONLY: Previews are rendered directly from the hashed .spz; never emit publishable scan_record.json automatically
+        diagnostic = {
+            "mode": "diagnostic_only_cannot_approve",
+            "verdict": "HOLD",
+            "hold_reason": (
+                "Maintainer headless .spz previews rendered; human GDPR sign-off and real Lidar_DR_LT calibration "
+                "are required before enabling publishable scan_record.json emission."
+            ),
+            "scan_id": draft["scan_id"],
+            "tile_id": draft["tile_id"],
+            "base_release": draft["base_release"],
+            "asset_sha256": asset_sha,
+            "asset_size_bytes": len(asset_bytes),
+            "remote_hash_verified": remote_verified,
+            "spz_audit": spz_audit,
+            "metric_span_m": round(metric_span_m, 2),
+            "crop_radius_m": round(crop_radius_m, 2),
+            "geometry_gates_passed": geom_pass,
+            "geometry_gate_failures": geom_reasons,
+            "ecef_centroid_delta_m": round(ecef_delta, 2),
+            "alignment": align_res,
+            "linked_building_ids": linked_buildings,
+            "replaced_wall_ids": linked_walls,
+        }
+        (out_dir / "diagnostic_report.json").write_text(json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8")
+        report = "\n".join(
+            [
+                f"# Diagnostic Review Report: `{draft['scan_id']}`",
+                "",
+                "- **Verdict:** `HOLD (DIAGNOSTIC-ONLY — HUMAN GDPR SIGNOFF REQUIRED)`",
+                f"- **SPZ Audit & Previews:** v`{(spz_audit or {}).get('spz_version')}` (`{(spz_audit or {}).get('spz_num_points')}` Gaussians), contact sheet=`{out_dir / 'previews' / 'maintainer_preview_sheet.png'}`",
+                f"- **Geometry Gates:** `{'PASS' if geom_pass else 'FAIL'}`" + (f" ({'; '.join(geom_reasons)})" if geom_reasons else ""),
+                f"- **Sim(3) Alignment:** scale=`{align_res['scale_factor']}`, RMSE=`{align_res['icp_rmse_m']} m`, p90=`{align_res['p90_error_m']} m`, ground_fit=`{align_res['ground_fitness']}`, facade_fit=`{align_res['facade_fitness']}`, ambiguity_margin=`{align_res['pose_ambiguity_margin']}`",
+                f"- **Geodesy:** datum=`{align_res['vertical_datum']}`, GPS disp=`{align_res['gps_displacement_m']} m`, ECEF centroid delta=`{ecef_delta:.1f} m`",
+                f"- **Linked GRPK buildings / walls (hull intersection):** {len(linked_buildings)} buildings, {len(linked_walls)} walls",
+            ]
+        )
+        (out_dir / "REVIEW_REPORT.md").write_text(report + "\n", encoding="utf-8")
+        print(report)
+        # Always exit 2 (HOLD) in diagnostic-only mode
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

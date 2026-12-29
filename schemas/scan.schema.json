@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://open-vilnius-3d.example/schemas/scan.schema.json",
+  "title": "Open Vilnius 3D Phone Scan Record",
+  "description": "Merged metadata PR entry linking an audited SPZ / KHR_gaussian_splatting 3D Tile asset to canonical Vilnius coordinates, Sim(3) LiDAR alignment metrics, and mandatory GDPR + human sign-off.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scan_id",
+    "tile_id",
+    "base_release",
+    "asset_url",
+    "asset_sha256",
+    "asset_format",
+    "asset_size_bytes",
+    "license",
+    "captured_at",
+    "contributor",
+    "capture_method",
+    "source_frame",
+    "axis_convention",
+    "gps_prior_wgs84",
+    "clip_polygon_wgs84",
+    "vertical_bounds_m",
+    "priority",
+    "alignment",
+    "qa_audit",
+    "human_privacy_signoff"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.1.0" },
+    "scan_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{3,63}$"
+    },
+    "tile_id": { "type": "string", "minLength": 3 },
+    "base_release": {
+      "type": "string",
+      "pattern": "^v[0-9]{4}\\.[0-9]+$"
+    },
+    "asset_url": { "type": "string", "format": "uri", "pattern": "^https://" },
+    "asset_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "asset_format": {
+      "type": "string",
+      "enum": ["glb_khr_gs_spz", "spz", "sog"]
+    },
+    "asset_size_bytes": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 20971520
+    },
+    "gaussian_count": { "type": "integer", "minimum": 1000, "maximum": 2000000 },
+    "license": { "type": "string", "enum": ["CC0-1.0", "CC-BY-4.0"] },
+    "captured_at": {
+      "type": "string",
+      "format": "date",
+      "description": "Date-only (YYYY-MM-DD) for privacy minimization."
+    },
+    "weather": {
+      "type": "string",
+      "enum": ["sunny", "overcast", "rain", "snow", "dusk_night", "unknown"]
+    },
+    "contributor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["github_handle"],
+      "properties": {
+        "github_handle": { "type": "string", "minLength": 1 },
+        "device": { "type": "string" }
+      }
+    },
+    "capture_method": {
+      "type": "string",
+      "enum": ["colab_pycolmap_gsplat"]
+    },
+    "source_frame": {
+      "type": "string",
+      "enum": ["gravity_aligned_local_metric", "colmap_unnormalized_local"]
+    },
+    "axis_convention": {
+      "type": "string",
+      "enum": ["colmap_arbitrary_unaligned", "right_handed_z_up", "right_handed_y_up_gltf"]
+    },
+    "gps_prior_wgs84": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "items": { "type": "number" },
+      "description": "Coarsened [lon, lat] (4 decimal places ~10 m) for contributor privacy."
+    },
+    "clip_polygon_wgs84": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": { "type": "number" }
+      },
+      "description": "Closed GeoJSON linear ring computed from the aligned scan convex hull."
+    },
+    "vertical_bounds_m": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "number" },
+      "description": "[z_min_m, z_max_m] in LAS07 orthometric height."
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Tie-breaker when overlapping scans exist (higher wins; newer verified scans override older)."
+    },
+    "alignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "target_crs",
+        "vertical_datum",
+        "matrix_4x4_row_major",
+        "scale_factor",
+        "icp_rmse_m",
+        "p90_error_m",
+        "ground_fitness",
+        "facade_fitness",
+        "gps_displacement_m"
+      ],
+      "properties": {
+        "method": { "type": "string", "enum": ["lidar_sim3_icp", "manual_gcp_verified"] },
+        "target_crs": { "type": "string", "enum": ["EPSG:4978"] },
+        "vertical_datum": {
+          "type": "string",
+          "enum": ["LAS07_LIT20G_to_WGS84_ellipsoidal", "LAS07_approx_EGM2008_diagnostic"]
+        },
+        "matrix_4x4_row_major": {
+          "type": "array",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": { "type": "number" }
+        },
+        "scale_factor": { "type": "number", "exclusiveMinimum": 0 },
+        "icp_rmse_m": { "type": "number", "minimum": 0, "maximum": 0.35 },
+        "p90_error_m": { "type": "number", "minimum": 0, "maximum": 1.0 },
+        "ground_fitness": { "type": "number", "minimum": 0.4, "maximum": 1.0 },
+        "facade_fitness": { "type": "number", "minimum": 0.4, "maximum": 1.0 },
+        "gps_displacement_m": { "type": "number", "minimum": 0, "maximum": 35.0 }
+      }
+    },
+    "qa_audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gdpr_clear",
+        "geometry_ok",
+        "location_match",
+        "preview_source",
+        "remote_hash_verified",
+        "auditor",
+        "audited_at"
+      ],
+      "properties": {
+        "gdpr_clear": { "const": true },
+        "geometry_ok": { "const": true },
+        "location_match": { "const": true },
+        "preview_source": { "const": "maintainer_rendered" },
+        "remote_hash_verified": { "const": true },
+        "auditor": { "type": "string", "minLength": 3 },
+        "audited_at": { "type": "string", "format": "date-time" },
+        "notes": { "type": "string" },
+        "observed_street_attributes": { "type": ["object", "null"] }
+      }
+    },
+    "human_privacy_signoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reviewer_handle", "signed_at"],
+      "properties": {
+        "reviewer_handle": { "type": "string", "minLength": 1 },
+        "signed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "linked_building_ids": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^grpk:[A-Za-z0-9_-]+$" }
+    },
+    "replaced_wall_ids": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^grpk:[A-Za-z0-9_-]+:e[a-f0-9]{8}$" }
+    }
+  }
+}

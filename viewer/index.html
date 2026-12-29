@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Open Vilnius 3D — 2.1 km² Pilot Viewer</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230c1118'/%3E%3Cpath d='M16 5 27 11v10l-11 6-11-6V11z' fill='%2338bdf8' fill-opacity='.25' stroke='%2338bdf8' stroke-width='2'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <style>
+    :root {
+      --bg: #0c1118;
+      --panel: rgba(15, 22, 33, 0.88);
+      --border: rgba(148, 163, 184, 0.22);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --emerald: #10b981;
+      --purple: #a855f7;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
+    .hud {
+      position: fixed; top: 14px; left: 14px; width: 310px; max-height: calc(100vh - 28px);
+      overflow-y: auto; background: var(--panel); backdrop-filter: blur(12px);
+      border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); z-index: 10;
+    }
+    .hud h1 { margin: 0 0 2px; font-size: 15px; font-weight: 700; letter-spacing: 0.01em; display: flex; align-items: center; gap: 8px; }
+    .badge { font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 999px; background: rgba(56, 189, 248, 0.15); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
+    .sub { font-size: 11.5px; color: var(--muted); margin: 0 0 10px; line-height: 1.35; }
+    .notice {
+      font-size: 11px; line-height: 1.35; color: #cbd5e1;
+      background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3);
+      border-radius: 8px; padding: 7px 9px; margin-bottom: 12px;
+    }
+    .sec { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 12px 0 6px; }
+    .toggle {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 5px 0; font-size: 12.5px; cursor: pointer; user-select: none;
+    }
+    .toggle left { display: flex; align-items: center; gap: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex-shrink: 0; }
+    .dot.round { border-radius: 50%; }
+    .count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .cam-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
+    button.cam {
+      background: rgba(30, 41, 59, 0.85); color: var(--text); border: 1px solid var(--border);
+      border-radius: 7px; padding: 6px 8px; font-size: 11.5px; font-weight: 500; cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button.cam:hover { background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.5); }
+    .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .legend span { display: flex; align-items: center; gap: 6px; }
+    .status-bar {
+      position: fixed; bottom: 12px; left: 14px; background: var(--panel); backdrop-filter: blur(10px);
+      border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 11px; color: var(--muted); z-index: 10;
+    }
+    .maplibregl-popup-content {
+      background: #0f172a !important; color: #e2e8f0 !important;
+      border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 10px !important;
+      padding: 10px 12px !important; font-size: 12px; max-width: 280px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.55) !important;
+    }
+    .maplibregl-popup-tip { border-top-color: #0f172a !important; border-bottom-color: #0f172a !important; }
+    .maplibregl-popup-close-button { color: #94a3b8 !important; font-size: 16px; padding: 4px 8px; }
+    .pop-title { font-weight: 700; font-size: 13px; margin-bottom: 4px; color: #f8fafc; }
+    .pop-kv { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; border-bottom: 1px solid rgba(148,163,184,0.12); }
+    .pop-kv b { color: #94a3b8; font-weight: 500; }
+    .pop-kv span { text-align: right; color: #e2e8f0; word-break: break-all; }
+    .pop-img { width: 100%; max-height: 150px; object-fit: cover; border-radius: 6px; margin-top: 6px; border: 1px solid rgba(148,163,184,0.2); }
+    a.pop-link { color: #38bdf8; text-decoration: none; display: inline-block; margin-top: 6px; font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="hud">
+    <h1>Open Vilnius 3D <span class="badge">v2026.1 pilot</span></h1>
+    <p class="sub">2.1 km² tile · Cathedral Sq → Neris → Šnipiškės → Konstitucijos pr. · Live open GeoParquet</p>
+    <div class="notice">
+      <strong>3D heights:</strong> Currently use-estimated from Registry Centre classes until the 6 <code>Lidar_DR_LT</code> LAZ sheets are dropped into <code>data/raw/lidar/</code>.
+    </div>
+
+    <div class="sec">Layers</div>
+    <label class="toggle">
+      <span><span class="dot" style="background:#60a5fa"></span> GRPK 3D Buildings</span>
+      <span class="count" id="cnt-buildings">…</span>
+      <input type="checkbox" id="lyr-buildings" checked />
+    </label>
+    <label class="toggle">
+      <span><span class="dot round" style="background:#22d3ee"></span> GTFS Transit Stops</span>
+      <span class="count" id="cnt-stops">…</span>
+      <input type="checkbox" id="lyr-stops" checked />
+    </label>
+    <label class="toggle">
+      <span><span class="dot round" style="background:#ef4444"></span> Live Vilnius Buses/Trolleys</span>
+      <span class="count" id="cnt-live">…</span>
+      <input type="checkbox" id="lyr-live" checked />
+    </label>
+    <label class="toggle">
+      <span><span class="dot round" style="background:#f59e0b"></span> Panoramax Street Photos</span>
+      <span class="count" id="cnt-pano">…</span>
+      <input type="checkbox" id="lyr-pano" checked />
+    </label>
+    <label class="toggle">
+      <span><span class="dot" style="background:#10b981"></span> Proposal: Žaliasis tiltas Tram</span>
+      <span class="count">sample PR</span>
+      <input type="checkbox" id="lyr-proposal" checked />
+    </label>
+    <label class="toggle">
+      <span><span class="dot" style="background:#a855f7"></span> Scan Slot: Municipality (.spz)</span>
+      <span class="count">placeholder</span>
+      <input type="checkbox" id="lyr-scan" checked />
+    </label>
+
+    <div class="sec">Building Uses (RC Registry)</div>
+    <div class="legend">
+      <span><i class="dot" style="background:#60a5fa"></i>Multi-apartment</span>
+      <span><i class="dot" style="background:#818cf8"></i>Administrative</span>
+      <span><i class="dot" style="background:#f472b6"></i>Culture</span>
+      <span><i class="dot" style="background:#fb923c"></i>Trade / Hotels</span>
+      <span><i class="dot" style="background:#34d399"></i>Science</span>
+      <span><i class="dot" style="background:#64748b"></i>Other / Unmapped</span>
+    </div>
+
+    <div class="sec">Camera Views</div>
+    <div class="cam-grid">
+      <button class="cam" data-view="overview">Overview 3D</button>
+      <button class="cam" data-view="zaliasis">Žaliasis tiltas</button>
+      <button class="cam" data-view="cbd">Konstitucijos CBD</button>
+      <button class="cam" data-view="cathedral">Cathedral Sq</button>
+      <button class="cam" data-view="lukiskes">Lukiškės (4K test)</button>
+      <button class="cam" data-view="top2d">Top-Down 2D</button>
+    </div>
+
+    <div class="sec">Local 3DGS .spz Preview</div>
+    <div id="local-spz-box" style="font-size:11.5px;color:#94a3b8;">Checking local drills…</div>
+  </div>
+
+  <div class="status-bar" id="status">Loading live GeoParquet exports…</div>
+
+  <script>
+    const VIEWS = {
+      overview:  { center: [25.2796, 54.6904], zoom: 15.1, pitch: 54, bearing: -18 },
+      zaliasis:  { center: [25.2803, 54.6922], zoom: 16.6, pitch: 60, bearing: 14 },
+      cbd:       { center: [25.2768, 54.6948], zoom: 16.5, pitch: 58, bearing: -28 },
+      cathedral: { center: [25.2868, 54.6860], zoom: 16.4, pitch: 55, bearing: 20 },
+      lukiskes:  { center: [25.2718, 54.6913], zoom: 16.8, pitch: 60, bearing: 145 },
+      top2d:     { center: [25.2796, 54.6900], zoom: 14.8, pitch: 0, bearing: 0 }
+    };
+
+    const map = new maplibregl.Map({
+      container: 'map',
+      style: 'https://tiles.openfreemap.org/styles/dark',
+      ...VIEWS.overview,
+      antialias: true,
+      maxPitch: 75
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+    map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
+
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+    async function loadLiveTransit() {
+      try {
+        const gj = await (await fetch('/api/live-transit.geojson')).json();
+        const src = map.getSource('live-transit');
+        if (src) src.setData(gj);
+        document.getElementById('cnt-live').textContent = gj.features.length;
+      } catch (e) {
+        document.getElementById('cnt-live').textContent = 'off';
+      }
+    }
+
+    map.on('load', async () => {
+      const [buildings, stops, pano, overlays] = await Promise.all([
+        fetch('data/buildings.geojson').then(r => r.json()),
+        fetch('data/transit_stops.geojson').then(r => r.json()),
+        fetch('data/panoramax.geojson').then(r => r.json()),
+        fetch('data/overlays.json').then(r => r.json())
+      ]);
+
+      document.getElementById('cnt-buildings').textContent = buildings.features.length;
+      document.getElementById('cnt-stops').textContent = stops.features.length;
+      document.getElementById('cnt-pano').textContent = pano.features.length;
+
+      // Pilot tile boundary
+      map.addSource('pilot-tile', { type: 'geojson', data: overlays.pilot_tile });
+      map.addLayer({
+        id: 'pilot-tile-line', type: 'line', source: 'pilot-tile',
+        paint: { 'line-color': '#38bdf8', 'line-width': 2, 'line-dasharray': [4, 3], 'line-opacity': 0.85 }
+      });
+
+      // GRPK 3D buildings
+      map.addSource('buildings', { type: 'geojson', data: buildings });
+      map.addLayer({
+        id: 'buildings-3d', type: 'fill-extrusion', source: 'buildings',
+        paint: {
+          'fill-extrusion-color': [
+            'match', ['get', 'rc_use_title'],
+            'Multi-apartment', '#60a5fa',
+            'Administrative', '#818cf8',
+            'Culture', '#f472b6',
+            'Culture and education', '#f472b6',
+            'Trade', '#fb923c',
+            'Hotels', '#fbbf24',
+            'Science', '#34d399',
+            'Religious', '#c084fc',
+            '#475569'
+          ],
+          'fill-extrusion-height': ['get', 'est_height_m'],
+          'fill-extrusion-base': 0,
+          'fill-extrusion-opacity': 0.84
+        }
+      });
+
+      // Sample scan footprint placeholder
+      map.addSource('sample-scan', { type: 'geojson', data: overlays.sample_scan });
+      map.addLayer({
+        id: 'sample-scan-fill', type: 'fill', source: 'sample-scan',
+        paint: { 'fill-color': '#a855f7', 'fill-opacity': 0.22 }
+      });
+      map.addLayer({
+        id: 'sample-scan-line', type: 'line', source: 'sample-scan',
+        paint: { 'line-color': '#c084fc', 'line-width': 2.5, 'line-dasharray': [3, 2] }
+      });
+
+      // Sample proposal PR overlay (Žaliasis tiltas tram interchange)
+      map.addSource('proposal', { type: 'geojson', data: overlays.proposal });
+      map.addLayer({
+        id: 'proposal-volume', type: 'fill-extrusion', source: 'proposal',
+        filter: ['==', ['get', 'kind'], 'clip_volume'],
+        paint: { 'fill-extrusion-color': '#10b981', 'fill-extrusion-height': ['get', 'height_m'], 'fill-extrusion-opacity': 0.42 }
+      });
+      map.addLayer({
+        id: 'proposal-corridor', type: 'line', source: 'proposal',
+        filter: ['==', ['get', 'kind'], 'corridor'],
+        paint: { 'line-color': '#10b981', 'line-width': 5, 'line-opacity': 0.9 }
+      });
+
+      // Panoramax street imagery points
+      map.addSource('panoramax', { type: 'geojson', data: pano });
+      map.addLayer({
+        id: 'pano-pts', type: 'circle', source: 'panoramax',
+        paint: {
+          'circle-color': '#f59e0b',
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 3, 17, 6],
+          'circle-stroke-color': '#0f172a',
+          'circle-stroke-width': 1.2,
+          'circle-opacity': 0.92
+        }
+      });
+
+      // GTFS transit stops
+      map.addSource('stops', { type: 'geojson', data: stops });
+      map.addLayer({
+        id: 'stops-pts', type: 'circle', source: 'stops',
+        paint: {
+          'circle-color': '#22d3ee',
+          'circle-radius': ['interpolate', ['linear'], ['get', 'route_count'], 1, 5, 25, 11],
+          'circle-stroke-color': '#083344',
+          'circle-stroke-width': 2,
+          'circle-opacity': 0.95
+        }
+      });
+
+      // Live Vilnius buses/trolleybuses
+      map.addSource('live-transit', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'live-pts', type: 'circle', source: 'live-transit',
+        paint: {
+          'circle-color': ['match', ['get', 'kind'], 'trolleybus', '#ef4444', '#22c55e'],
+          'circle-radius': 6.5,
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 1.5
+        }
+      });
+      await loadLiveTransit();
+      setInterval(loadLiveTransit, 10000);
+
+      // Click popups
+      const bindPopup = (layerId, renderHtml) => {
+        map.on('click', layerId, (e) => {
+          const f = e.features && e.features[0];
+          if (!f) return;
+          new maplibregl.Popup({ offset: 12 }).setLngLat(e.lngLat).setHTML(renderHtml(f.properties)).addTo(map);
+        });
+        map.on('mouseenter', layerId, () => { map.getCanvas().style.cursor = 'pointer'; });
+        map.on('mouseleave', layerId, () => { map.getCanvas().style.cursor = ''; });
+      };
+
+      bindPopup('buildings-3d', p => `
+        <div class="pop-title">${esc(p.rc_use_title)}</div>
+        <div class="pop-kv"><b>Building ID</b><span>${esc(p.building_id)}</span></div>
+        <div class="pop-kv"><b>Footprint</b><span>${esc(p.footprint_area_m2)} m²</span></div>
+        <div class="pop-kv"><b>Exterior Walls</b><span>${esc(p.wall_count)}</span></div>
+        <div class="pop-kv"><b>Dwellings</b><span>${esc(p.number_of_dwellings ?? '—')}</span></div>
+        <div class="pop-kv"><b>Height</b><span>~${esc(p.est_height_m)} m (est. pending LiDAR)</span></div>
+      `);
+
+      bindPopup('stops-pts', p => `
+        <div class="pop-title">🚏 ${esc(p.stop_name)}</div>
+        <div class="pop-kv"><b>Stop ID</b><span>${esc(p.stop_id)}</span></div>
+        <div class="pop-kv"><b>Routes (${esc(p.route_count)})</b><span>${esc(p.routes_csv)}</span></div>
+        <div class="pop-kv"><b>Scheduled events</b><span>${esc(p.scheduled_stop_events)}</span></div>
+      `);
+
+      bindPopup('live-pts', p => `
+        <div class="pop-title">${p.kind === 'trolleybus' ? '🚎 Trolleybus' : '🚌 Bus'} ${esc(p.route)}</div>
+        <div class="pop-kv"><b>Destination</b><span>${esc(p.destination)}</span></div>
+        <div class="pop-kv"><b>Speed</b><span>${esc(p.speed_kmh)} km/h</span></div>
+        <div class="pop-kv"><b>Vehicle #</b><span>${esc(p.vehicle_no)}</span></div>
+      `);
+
+      bindPopup('pano-pts', p => `
+        <div class="pop-title">📷 Panoramax Photo</div>
+        <div class="pop-kv"><b>Captured</b><span>${esc(p.captured_at)}</span></div>
+        <div class="pop-kv"><b>Producer</b><span>${esc(p.producer)}</span></div>
+        <div class="pop-kv"><b>License</b><span>${esc(p.license)}</span></div>
+        <div class="pop-kv"><b>Azimuth</b><span>${esc(p.azimuth_deg ?? '—')}°</span></div>
+        ${p.asset_hd_url ? `<img class="pop-img" src="${esc(p.asset_hd_url)}" alt="Panoramax street view" /><a class="pop-link" href="${esc(p.asset_hd_url)}" target="_blank" rel="noopener">Open full HD image ↗</a>` : ''}
+      `);
+
+      bindPopup('proposal-volume', p => `
+        <div class="pop-title">✨ ${esc(p.title)}</div>
+        <p style="margin:4px 0;color:#cbd5e1;line-height:1.35">${esc(p.summary)}</p>
+        <div class="pop-kv"><b>Clip Z (LAS07)</b><span>${esc(p.z_min_m)}–${esc(p.z_max_m)} m</span></div>
+      `);
+
+      bindPopup('sample-scan-fill', p => `
+        <div class="pop-title">📦 Sample Scan Slot</div>
+        <div class="pop-kv"><b>Scan ID</b><span>${esc(p.scan_id)}</span></div>
+        <div class="pop-kv"><b>Method</b><span>${esc(p.capture_method)}</span></div>
+        <div class="pop-kv"><b>Status</b><span>Placeholder until real .spz + LiDAR</span></div>
+      `);
+
+      // Layer toggles
+      const toggleMap = {
+        'lyr-buildings': ['buildings-3d'],
+        'lyr-stops': ['stops-pts'],
+        'lyr-live': ['live-pts'],
+        'lyr-pano': ['pano-pts'],
+        'lyr-proposal': ['proposal-volume', 'proposal-corridor'],
+        'lyr-scan': ['sample-scan-fill', 'sample-scan-line']
+      };
+      for (const [id, layers] of Object.entries(toggleMap)) {
+        document.getElementById(id).addEventListener('change', (e) => {
+          const vis = e.target.checked ? 'visible' : 'none';
+          for (const lid of layers) map.setLayoutProperty(lid, 'visibility', vis);
+        });
+      }
+
+      // Camera preset buttons
+      document.querySelectorAll('button.cam').forEach(btn => {
+        btn.addEventListener('click', () => map.flyTo({ ...VIEWS[btn.dataset.view], duration: 1100 }));
+      });
+
+      document.getElementById('status').textContent =
+        `Loaded ${buildings.features.length} GRPK buildings · ${stops.features.length} GTFS stops · ${pano.features.length} Panoramax · Right-drag to pitch/orbit`;
+
+      try {
+        const sc = await (await fetch('/api/local-scans')).json();
+        const box = document.getElementById('local-spz-box');
+        if (sc.scans && sc.scans.length) {
+          box.innerHTML = sc.scans.map(s => `
+            <a href="${esc(s.viewer_url)}" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">
+              Inspect ${esc(s.scan_id)} (${esc(s.size_mb)} MB .spz) ↗
+            </a>`).join('');
+        } else {
+          box.textContent = 'No local .spz drills in data/raw/drills/';
+        }
+      } catch (e) {
+        document.getElementById('local-spz-box').textContent = 'Local scan API unavailable';
+      }
+    });
+  </script>
+</body>
+</html>

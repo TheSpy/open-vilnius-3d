@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0.0",
+  "release_id": "v2026.1",
+  "tile_id": "vilnius_582_6062",
+  "created_at": "2026-12-29T14:30:00Z",
+  "bbox_epsg3346_en": [581800, 6061500, 583200, 6063000],
+  "bbox_wgs84": [25.26856, 54.683285, 25.290693, 54.69653],
+  "attributions": [
+    {
+      "dataset": "GRPK Building Polygons",
+      "provider": "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt",
+      "license": "CC-BY-4.0",
+      "version_date": "2026-11-29Z"
+    }
+  ],
+  "artifacts": [
+    {
+      "name": "buildings.parquet",
+      "format": "geoparquet",
+      "url": "https://cdn.open-vilnius-3d.example/releases/v2026.1/buildings.parquet",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size_bytes": 230090,
+      "feature_count": 995
+    }
+  ]
+}

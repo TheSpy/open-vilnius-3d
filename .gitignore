@@ -1,0 +1,30 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# Large geospatial / media binaries (never commit raw scans, LAZ, or videos to Git)
+data/raw/
+data/parquet/
+data/build/
+data/review_out/
+viewer/data/
+*.laz
+*.las
+*.mp4
+*.mov
+*.MOV
+*.ply
+*.spz
+*.glb
+*.tif
+*.pmtiles
+*.zip
+
+# Personal geoportal.lt order links (never commit!)
+*nuorodos*.csv
+*lapai*.zip
+.env
+.DS_Store

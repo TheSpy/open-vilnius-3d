@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://open-vilnius-3d.example/schemas/proposal.schema.json",
+  "title": "Open Vilnius 3D Urban Proposal PR",
+  "description": "Git-based urban design / infrastructure proposal overlaid onto a pinned canonical Vilnius 3D base release.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "slug",
+    "title",
+    "summary",
+    "base_release",
+    "tile_id",
+    "bbox_wgs84",
+    "author",
+    "license"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.1.0" },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{2,63}$"
+    },
+    "title": { "type": "string", "minLength": 4, "maxLength": 120 },
+    "summary": { "type": "string", "minLength": 10, "maxLength": 1000 },
+    "category": {
+      "type": "string",
+      "enum": ["transit_metro_tram", "building_architecture", "public_space", "bike_pedestrian", "stadium_civic", "zoning_analysis", "other"]
+    },
+    "base_release": { "type": "string", "pattern": "^v[0-9]{4}\\.[0-9]+$" },
+    "tile_id": { "type": "string", "minLength": 3 },
+    "bbox_wgs84": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "type": "number" },
+      "description": "[west, south, east, north]"
+    },
+    "clip_volume_wgs84": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["polygon_wgs84", "z_min_m", "z_max_m"],
+      "description": "Optional 3D clip volume applied to both base LoD2 buildings and overlapping phone scans when toggling this proposal.",
+      "properties": {
+        "polygon_wgs84": {
+          "type": "array",
+          "minItems": 4,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "number" }
+          }
+        },
+        "z_min_m": { "type": "number" },
+        "z_max_m": { "type": "number" }
+      }
+    },
+    "author": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["github_handle"],
+      "properties": {
+        "github_handle": { "type": "string", "minLength": 1 },
+        "ai_assisted": { "type": "boolean" }
+      }
+    },
+    "license": { "type": "string", "enum": ["CC0-1.0", "CC-BY-4.0"] },
+    "hide_building_ids": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^grpk:[A-Za-z0-9_-]+$" },
+      "default": []
+    },
+    "linked_scan_ids": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{3,63}$" },
+      "default": [],
+      "description": "References to already-audited scan_id entries (proposals may never link raw unreviewed splat URLs)."
+    },
+    "models": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "origin_wgs84", "heading_deg"],
+        "properties": {
+          "path": { "type": "string", "pattern": "^models/[A-Za-z0-9_-]+\\.glb$" },
+          "origin_wgs84": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": { "type": "number" },
+            "description": "[lon, lat, elevation_m_wgs84_ellipsoidal]"
+          },
+          "heading_deg": { "type": "number", "minimum": -360, "maximum": 360 },
+          "scale": { "type": "number", "exclusiveMinimum": 0, "default": 1.0 }
+        }
+      }
+    },
+    "overlays": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string",
+        "pattern": "^(?!.*\\.\\.)[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\\.geojson$"
+      }
+    },
+    "analysis_script": {
+      "type": ["string", "null"],
+      "pattern": "^(?!.*\\.\\.)[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\\.(py|sql|ipynb)$"
+    }
+  }
+}
