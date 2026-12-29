@@ -80,14 +80,20 @@
   <div class="loader-overlay"><div class="loader-pill" id="loader">Loading local .spz Gaussian Splat…</div></div>
 
   <div class="hud">
-    <a class="top-link" href="/">← Back to 2.1 km² Pilot Map</a>
+    <a class="top-link" href="./">← Back to 2.1 km² Pilot Map</a>
     <h1>3DGS .spz Preview <span class="badge" id="loader-badge">SparkJS</span></h1>
     <div class="notice">
-      <strong>Local verification only:</strong> Serves gitignored <code>.spz</code> drill outputs from <code>data/raw/drills/</code>. Never committed to Git or published.
+      <strong>Local &amp; client-side only:</strong> Inspect gitignored local drills (on <code>localhost</code>) or drag-and-drop any <code>.spz</code> / <code>.ply</code> file directly in your browser — nothing is uploaded.
     </div>
 
-    <div class="sec">Local Scan</div>
-    <select id="scan-select"></select>
+    <div id="local-scan-wrap">
+      <div class="sec">Local Server Scan</div>
+      <select id="scan-select"></select>
+    </div>
+
+    <div class="sec">Open Local File (.spz / .ply)</div>
+    <input type="file" id="file-input" accept=".spz,.ply" style="display:none" />
+    <button class="btn" id="file-pick-btn">Choose .spz / .ply or Drop Anywhere</button>
 
     <div class="sec">Camera Viewpoints (from COLMAP)</div>
     <div class="grid2" id="view-buttons"></div>
@@ -122,6 +128,11 @@
     const loaderBadge = document.getElementById('loader-badge');
     const statusEl = document.getElementById('status');
     const scanSelect = document.getElementById('scan-select');
+    const localScanWrap = document.getElementById('local-scan-wrap');
+    const fileInput = document.getElementById('file-input');
+    const filePickBtn = document.getElementById('file-pick-btn');
+    const IS_LOCAL_SERVER = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
+    let currentObjectUrl = null;
     const viewButtons = document.getElementById('view-buttons');
     const statsEl = document.getElementById('stats');
     const previewsSec = document.getElementById('previews-section');
@@ -318,24 +329,81 @@
     }
     animate();
 
-    // Boot: discover local gitignored scans
-    try {
-      const resp = await fetch('/api/local-scans');
-      const data = await resp.json();
-      const scans = data.scans || [];
-      if (!scans.length) {
-        loaderEl.textContent = 'No local .spz drills found in data/raw/drills/';
-      } else {
-        scanSelect.innerHTML = scans.map(s => `<option value="${s.scan_id}">${s.scan_id} (${s.size_mb} MB)</option>`).join('');
-        const wanted = new URLSearchParams(window.location.search).get('scan');
-        const initial = scans.some(s => s.scan_id === wanted) ? wanted : scans[0].scan_id;
-        scanSelect.value = initial;
-        scanSelect.addEventListener('change', () => loadScan(scanSelect.value).catch(e => { loaderEl.textContent = String(e); loaderEl.classList.remove('hidden'); }));
-        await loadScan(initial);
+    async function loadLocalFile(file) {
+      if (!file) return;
+      loaderEl.textContent = `Loading ${file.name} (${(file.size / 1e6).toFixed(2)} MB)…`;
+      loaderEl.classList.remove('hidden');
+      if (currentMesh) {
+        splatGroup.remove(currentMesh);
+        if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
+        currentMesh = null;
       }
-    } catch (err) {
-      console.error(err);
-      loaderEl.textContent = `Error: ${err.message || err}`;
+      if (currentObjectUrl) {
+        URL.revokeObjectURL(currentObjectUrl);
+        currentObjectUrl = null;
+      }
+      currentObjectUrl = URL.createObjectURL(file);
+      const isPly = file.name.toLowerCase().endsWith('.ply');
+      const ft = isPly ? SplatFileType.PLY : SplatFileType.SPZ;
+      currentMesh = await mountSplatUrl(currentObjectUrl, ft);
+      splatGroup.add(currentMesh);
+      currentMeta = null;
+      previewsSec.style.display = 'none';
+      viewButtons.innerHTML = '';
+      applyOrientation('colmap');
+      camera.position.set(0, 2, 8);
+      controls.target.set(0, 0, 0);
+      controls.update();
+      loaderBadge.textContent = isPly ? 'SparkJS local PLY' : 'SparkJS local SPZ';
+      loaderBadge.classList.add('ok');
+      statsEl.innerHTML = [
+        ['File', file.name],
+        ['Size', `${(file.size / 1e6).toFixed(2)} MB`],
+        ['Mode', 'Client-side WebGL2 (zero upload)'],
+      ].map(([k, val]) => `<div class="kv"><b>${k}</b><span>${val}</span></div>`).join('');
+      loaderEl.classList.add('hidden');
+      statusEl.textContent = `Loaded ${file.name} locally · Left-drag orbit · Right-drag pan · WASD/QE fly`;
+      window.__SPZ_READY__ = { scanId: file.name, usedLoader: loaderBadge.textContent };
+    }
+
+    filePickBtn.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) loadLocalFile(f).catch(err => { loaderEl.textContent = `Error: ${err.message || err}`; loaderEl.classList.remove('hidden'); });
+    });
+    window.addEventListener('dragover', (e) => e.preventDefault());
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) loadLocalFile(f).catch(err => { loaderEl.textContent = `Error: ${err.message || err}`; loaderEl.classList.remove('hidden'); });
+    });
+
+    // Boot: discover local server scans on localhost; on static GitHub Pages wait for user drag-and-drop
+    if (IS_LOCAL_SERVER) {
+      try {
+        const resp = await fetch('/api/local-scans');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const data = await resp.json();
+        const scans = data.scans || [];
+        if (!scans.length) {
+          localScanWrap.style.display = 'none';
+          loaderEl.textContent = 'Drop a local .spz or .ply file anywhere to inspect';
+        } else {
+          scanSelect.innerHTML = scans.map(s => `<option value="${s.scan_id}">${s.scan_id} (${s.size_mb} MB)</option>`).join('');
+          const wanted = new URLSearchParams(window.location.search).get('scan');
+          const initial = scans.some(s => s.scan_id === wanted) ? wanted : scans[0].scan_id;
+          scanSelect.value = initial;
+          scanSelect.addEventListener('change', () => loadScan(scanSelect.value).catch(e => { loaderEl.textContent = String(e); loaderEl.classList.remove('hidden'); }));
+          await loadScan(initial);
+        }
+      } catch (err) {
+        localScanWrap.style.display = 'none';
+        loaderEl.textContent = 'Drop a local .spz or .ply file anywhere to inspect';
+      }
+    } else {
+      localScanWrap.style.display = 'none';
+      loaderEl.textContent = 'Drop any local .spz or .ply file anywhere (or click Choose File)';
+      window.__SPZ_READY__ = { mode: 'static_file_drop' };
     }
   </script>
 </body>

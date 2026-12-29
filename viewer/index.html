@@ -162,10 +162,26 @@
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    const IS_LOCAL_SERVER = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
+    const LIVE_API_PARAM = new URLSearchParams(window.location.search).get('liveApi');
+    const LIVE_TRANSIT_URL = (LIVE_API_PARAM && /^https:\/\//.test(LIVE_API_PARAM))
+      ? LIVE_API_PARAM
+      : (IS_LOCAL_SERVER ? '/api/live-transit.geojson' : null);
 
     async function loadLiveTransit() {
+      if (!LIVE_TRANSIT_URL) {
+        const cnt = document.getElementById('cnt-live');
+        const cb = document.getElementById('lyr-live');
+        cnt.textContent = 'local only';
+        cb.checked = false;
+        cb.disabled = true;
+        cb.closest('label').title = 'Live stops.lt GPS lacks browser CORS headers — run pipeline.serve_viewer locally or pass ?liveApi=https://<worker>';
+        return;
+      }
       try {
-        const gj = await (await fetch('/api/live-transit.geojson')).json();
+        const resp = await fetch(LIVE_TRANSIT_URL);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const gj = await resp.json();
         const src = map.getSource('live-transit');
         if (src) src.setData(gj);
         document.getElementById('cnt-live').textContent = gj.features.length;
@@ -278,7 +294,7 @@
         }
       });
       await loadLiveTransit();
-      setInterval(loadLiveTransit, 10000);
+      if (LIVE_TRANSIT_URL) setInterval(loadLiveTransit, 10000);
 
       // Click popups
       const bindPopup = (layerId, renderHtml) => {
@@ -360,19 +376,25 @@
       document.getElementById('status').textContent =
         `Loaded ${buildings.features.length} GRPK buildings · ${stops.features.length} GTFS stops · ${pano.features.length} Panoramax · Right-drag to pitch/orbit`;
 
-      try {
-        const sc = await (await fetch('/api/local-scans')).json();
-        const box = document.getElementById('local-spz-box');
-        if (sc.scans && sc.scans.length) {
-          box.innerHTML = sc.scans.map(s => `
-            <a href="${esc(s.viewer_url)}" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">
-              Inspect ${esc(s.scan_id)} (${esc(s.size_mb)} MB .spz) ↗
-            </a>`).join('');
-        } else {
-          box.textContent = 'No local .spz drills in data/raw/drills/';
+      const box = document.getElementById('local-spz-box');
+      if (IS_LOCAL_SERVER) {
+        try {
+          const resp = await fetch('/api/local-scans');
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          const sc = await resp.json();
+          if (sc.scans && sc.scans.length) {
+            box.innerHTML = sc.scans.map(s => `
+              <a href="${esc(String(s.viewer_url || '').replace(/^\//, ''))}" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">
+                Inspect ${esc(s.scan_id)} (${esc(s.size_mb)} MB .spz) ↗
+              </a>`).join('');
+          } else {
+            box.innerHTML = `<a href="spz.html" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.14);border:1px solid rgba(192,132,252,0.38);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">Open .spz Viewer (Drop Local File) ↗</a>`;
+          }
+        } catch (e) {
+          box.innerHTML = `<a href="spz.html" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.14);border:1px solid rgba(192,132,252,0.38);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">Open .spz Viewer (Drop Local File) ↗</a>`;
         }
-      } catch (e) {
-        document.getElementById('local-spz-box').textContent = 'Local scan API unavailable';
+      } else {
+        box.innerHTML = `<a href="spz.html" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">Open 3DGS .spz Viewer (Drop Local .spz) ↗</a>`;
       }
     });
   </script>

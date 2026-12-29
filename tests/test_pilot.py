@@ -420,3 +420,18 @@ def test_serve_viewer_spz_path_sanitization() -> None:
 
     for bad in ("../etc/passwd", "scan/../../secret", "BAD_UPPER", "a", "foo;rm -rf"):
         assert resolve_local_scan_paths(bad) is None
+
+
+def test_github_pages_static_safety_and_workflows() -> None:
+    ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    pages_yml = (ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+    assert "pytest -v" in ci_yml
+    assert "upload-pages-artifact" in pages_yml and "deploy-pages" in pages_yml
+    assert "--out viewer/data" in pages_yml
+
+    idx_html = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
+    spz_html = (ROOT / "viewer" / "spz.html").read_text(encoding="utf-8")
+    assert "IS_LOCAL_SERVER" in idx_html
+    assert "IS_LOCAL_SERVER" in spz_html
+    assert 'href="/"' not in spz_html
+    assert 'href="./"' in spz_html
