@@ -429,10 +429,12 @@ def test_github_pages_static_safety_and_workflows() -> None:
     assert "upload-pages-artifact" in pages_yml and "deploy-pages" in pages_yml
     assert "--out viewer/data" in pages_yml
     assert "--heights-csv data/derived/lidar_heights_2025.csv" in pages_yml
+    assert "--lod2-mesh data/derived/vilnius_lod2_2025.ovl2" in pages_yml
     assert "--manifest-in data/parquet/manifest.json" in pages_yml
     assert "--min-lidar-coverage 0.80" in pages_yml
 
-    # Committed CC-BY-4.0 derived heights CSV must stay compact, valid, and free of URLs/secrets
+    # Committed CC-BY-4.0 derived heights CSV + OVL2 LoD2.2 mesh must stay compact, valid, and free of URLs/secrets
+    from pipeline.build_lod2 import decode_ovl2_bytes
     from pipeline.export_viewer_data import load_derived_heights_csv
 
     heights_csv = ROOT / "data" / "derived" / "lidar_heights_2025.csv"
@@ -443,12 +445,31 @@ def test_github_pages_static_safety_and_workflows() -> None:
     assert len(lookup) >= 900
     # Verify exact Europa Tower GRPK building_id and 2025 LiDAR height
     assert lookup["grpk:d1866950-e94c-43c7-8d05-b9f6d9d5fe51"][2] == 123.36
+
+    lod2_mesh = ROOT / "data" / "derived" / "vilnius_lod2_2025.ovl2"
+    lod2_meta = ROOT / "data" / "derived" / "vilnius_lod2_2025.meta.json"
+    assert lod2_mesh.is_file() and lod2_mesh.stat().st_size <= 1_500_000
+    assert lod2_meta.is_file()
+    import hashlib
+
+    raw_ovl2 = lod2_mesh.read_bytes()
+    lmeta = json.loads(lod2_meta.read_text(encoding="utf-8"))
+    assert lmeta["mesh_sha256"] == hashlib.sha256(raw_ovl2).hexdigest()
+    assert len(lmeta["covered_building_ids"]) + len(lmeta["uncovered_building_ids"]) == lmeta["buildings_total"]
+    assert len(lmeta["covered_building_ids"]) >= 900
+    dec = decode_ovl2_bytes(raw_ovl2)
+    assert len(dec["vertices_m"]) >= 80_000 and len(dec["triangles"]) >= 120_000
+    assert 25.26 <= dec["origin_lon"] <= 25.30 and 54.68 <= dec["origin_lat"] <= 54.70
+
     attr_md = (ROOT / "data" / "derived" / "ATTRIBUTION.md").read_text(encoding="utf-8")
     assert "https://creativecommons.org/licenses/by/4.0/" in attr_md
+    assert "vilnius_lod2_2025.ovl2" in attr_md
 
     idx_html = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
     spz_html = (ROOT / "viewer" / "spz.html").read_text(encoding="utf-8")
     assert "https://creativecommons.org/licenses/by/4.0/" in idx_html
+    assert 'id="lyr-lod2" />' in idx_html and 'id="lyr-lod2" checked' not in idx_html
+    assert "buildings-3d-lod2-fallback" in idx_html and "onAfterRender" in idx_html and "handleDeckError" in idx_html
     assert "IS_LOCAL_SERVER" in idx_html
     assert "IS_LOCAL_SERVER" in spz_html
     assert 'href="/"' not in spz_html
@@ -1005,3 +1026,309 @@ def test_derived_heights_csv_roundtrip_precedence_manifest_and_fail_closed(tmp_p
         bad_csv.write_text(content, encoding="utf-8")
         with pytest.raises(ValueError, match=pattern):
             load_derived_heights_csv(bad_csv)
+
+
+def test_lod2_concave_hole_triangulation_ovl2_roundtrip_and_cityjson_pack(tmp_path: Path) -> None:
+    import struct
+    from pipeline.build_lod2 import (
+        MAT_ROOF_SLANTED,
+        OVL2_HEADER_FMT,
+        USE_TO_WALL_MAT,
+        decode_ovl2_bytes,
+        encode_ovl2_bytes,
+        pack_cityjson_dir_to_ovl2,
+        triangulate_cityjson_face,
+    )
+    from pipeline.export_viewer_data import export_all
+    from shapely.geometry import Point
+
+    # 1. Concave L-shaped face with interior hole on tilted roof plane (z = 10 + 0.5*x)
+    coords = np.array(
+        [
+            [0.0, 0.0, 10.0],
+            [6.0, 0.0, 13.0],
+            [6.0, 6.0, 13.0],
+            [3.0, 6.0, 11.5],
+            [3.0, 3.0, 11.5],
+            [0.0, 3.0, 10.0],
+            # Hole inside [3.5..5.5, 0.5..2.5]
+            [3.5, 0.5, 11.75],
+            [3.5, 2.5, 11.75],
+            [5.5, 2.5, 12.75],
+            [5.5, 0.5, 12.75],
+        ],
+        dtype=np.float64,
+    )
+    tris, normal = triangulate_cityjson_face([[0, 1, 2, 3, 4, 5], [6, 7, 8, 9]], coords)
+    assert len(tris) >= 8
+    tri_area_3d = sum(0.5 * float(np.linalg.norm(np.cross(coords[b] - coords[a], coords[c] - coords[a]))) for a, b, c in tris)
+    # 2D area = 6*6 - 3*3 - 2*2 = 23 m^2; plane slope dz/dx = 0.5 -> 3D area = 23 * sqrt(1 + 0.25)
+    expected_3d_area = 23.0 * math.sqrt(1.25)
+    assert abs(tri_area_3d - expected_3d_area) < 1e-4
+    assert normal[2] > 0.85
+
+    # 2. OVL2 encode/decode roundtrip with odd vertex count (exercises 4-byte alignment padding) + corruption rejection
+    odd_verts = np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 8.0, 0.0], [0.0, 8.0, 0.0], [5.0, 4.0, 12.5]], dtype=np.float32)
+    odd_tris = np.array([[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]], dtype=np.uint32)
+    odd_mats = np.array([0, 0, 0, 0], dtype=np.uint8)
+    blob = encode_ovl2_bytes(odd_verts, odd_tris, odd_mats, 25.28, 54.69)
+    dec = decode_ovl2_bytes(blob)
+    assert dec["vertices_m"].shape == (5, 3) and dec["triangles"].shape == (4, 3)
+    assert float(np.max(np.abs(dec["vertices_m"] - odd_verts))) < 0.03
+    assert np.array_equal(dec["triangles"], odd_tris) and np.array_equal(dec["materials"], odd_mats)
+    with pytest.raises(ValueError, match="Unsupported OVL2"):
+        decode_ovl2_bytes(b"BAD!" + b"\x00" * 64)
+    # Out-of-bounds triangle index & invalid material index must fail closed
+    oob_blob = encode_ovl2_bytes(odd_verts, np.array([[0, 1, 99]], dtype=np.uint32), np.array([0], dtype=np.uint8), 25.28, 54.69)
+    with pytest.raises(ValueError, match="out of bounds"):
+        decode_ovl2_bytes(oob_blob)
+    bad_mat_blob = encode_ovl2_bytes(odd_verts, np.array([[0, 1, 2]], dtype=np.uint32), np.array([42], dtype=np.uint8), 25.28, 54.69)
+    with pytest.raises(ValueError, match="material index"):
+        decode_ovl2_bytes(bad_mat_blob)
+
+    # Reject empty meshes, invalid origins, and zero/negative/non-finite scales
+    hdr_empty = struct.pack(OVL2_HEADER_FMT, b"OVL2", 1, 0, 0, 25.28, 54.69, 0.02, 0.01)
+    with pytest.raises(ValueError, match="non-empty"):
+        decode_ovl2_bytes(hdr_empty)
+    for bad_hdr, err_pat in [
+        (struct.pack(OVL2_HEADER_FMT, b"OVL2", 1, 3, 1, float("nan"), 54.69, 0.02, 0.01), "non-finite"),
+        (struct.pack(OVL2_HEADER_FMT, b"OVL2", 1, 3, 1, 25.28, 91.0, 0.02, 0.01), "bounds"),
+        (struct.pack(OVL2_HEADER_FMT, b"OVL2", 1, 3, 1, 25.28, 54.69, 0.0, 0.01), "positive"),
+        (struct.pack(OVL2_HEADER_FMT, b"OVL2", 1, 3, 1, 25.28, 54.69, 0.02, -0.01), "positive"),
+        (struct.pack(OVL2_HEADER_FMT, b"OVL2", 1, 3, 1, 25.28, 54.69, float("inf"), 0.01), "non-finite"),
+    ]:
+        payload = bad_hdr + b"\x00" * (3 * 6 + 2 + 12 + 1)
+        with pytest.raises(ValueError, match=err_pat):
+            decode_ovl2_bytes(payload)
+
+    # 3. Synthetic CityJSON 2.0 sequence with gable roof (skips GroundSurface, subtracts rf_h_ground, colors slanted roof + wall)
+    cj_dir = tmp_path / "cityjson"
+    cj_dir.mkdir()
+    cj_meta = {
+        "type": "CityJSON",
+        "version": "2.0",
+        "transform": {"scale": [0.001, 0.001, 0.001], "translate": [582500.0, 6062500.0, 100.0]},
+        "CityObjects": {},
+        "vertices": [],
+    }
+    # 10m x 8m house from z=100 (ground) to z=106 (eaves) to z=110 (ridge along x)
+    verts_int = [
+        [0, 0, 0], [10000, 0, 0], [10000, 8000, 0], [0, 8000, 0],
+        [0, 0, 6000], [10000, 0, 6000], [10000, 8000, 6000], [0, 8000, 6000],
+        [0, 4000, 10000], [10000, 4000, 10000],
+    ]
+    cj_feat = {
+        "type": "CityJSONFeature",
+        "id": "grpk:GABLE-1",
+        "vertices": verts_int,
+        "CityObjects": {
+            "grpk:GABLE-1": {
+                "type": "Building",
+                "attributes": {
+                    "building_id": "grpk:GABLE-1",
+                    "rc_use_title": "Culture",
+                    "rf_h_ground": 100.0,
+                    "rf_roof_type": "slanted",
+                    "rf_rmse_lod12": 1.4,
+                    "rf_rmse_lod22": 0.18,
+                },
+                "children": ["grpk:GABLE-1-0"],
+            },
+            "grpk:GABLE-1-0": {
+                "type": "BuildingPart",
+                "parents": ["grpk:GABLE-1"],
+                "geometry": [
+                    {
+                        "type": "Solid",
+                        "lod": "2.2",
+                        "boundaries": [[
+                            [[0, 3, 2, 1]],       # ground
+                            [[0, 1, 5, 4]],       # south wall
+                            [[2, 3, 7, 6]],       # north wall
+                            [[4, 5, 9, 8]],       # south pitched roof
+                            [[6, 7, 8, 9]],       # north pitched roof
+                        ]],
+                        "semantics": {
+                            "surfaces": [
+                                {"type": "GroundSurface"},
+                                {"type": "WallSurface"},
+                                {"type": "RoofSurface"},
+                            ],
+                            "values": [[0, 1, 1, 2, 2]],
+                        },
+                    }
+                ],
+            },
+        },
+    }
+    cj_uncovered = {
+        "type": "CityJSONFeature",
+        "id": "grpk:UNCOVERED-1",
+        "vertices": [[0, 0, 0]],
+        "CityObjects": {
+            "grpk:UNCOVERED-1": {
+                "type": "Building",
+                "attributes": {"building_id": "grpk:UNCOVERED-1", "rf_roof_type": "unknown"},
+                "children": ["grpk:UNCOVERED-1-0"],
+            },
+            "grpk:UNCOVERED-1-0": {"type": "BuildingPart", "parents": ["grpk:UNCOVERED-1"], "geometry": []},
+        },
+    }
+    cj_vertexless = {
+        "type": "CityJSONFeature",
+        "id": "grpk:UNCOVERED-EMPTY",
+        "vertices": [],
+        "CityObjects": {
+            "grpk:UNCOVERED-EMPTY": {
+                "type": "Building",
+                "attributes": {"building_id": "grpk:UNCOVERED-EMPTY", "rf_roof_type": "unknown"},
+                "children": [],
+            },
+        },
+    }
+    (cj_dir / "tile.city.jsonl").write_text(
+        json.dumps(cj_meta)
+        + "\n"
+        + json.dumps(cj_feat)
+        + "\n"
+        + json.dumps(cj_uncovered)
+        + "\n"
+        + json.dumps(cj_vertexless)
+        + "\n",
+        encoding="utf-8",
+    )
+    out_ovl2 = tmp_path / "test_lod2.ovl2"
+    # Anchor origin ~750m southwest of the building to assert exact deck.gl METER_OFFSETS placement
+    from pyproj import Transformer
+
+    tf_3346_4326 = Transformer.from_crs("EPSG:3346", "EPSG:4326", always_xy=True)
+    orig_lon, orig_lat = tf_3346_4326.transform(581750.0, 6061750.0)
+    summary = pack_cityjson_dir_to_ovl2(cj_dir, out_ovl2, origin_lon=orig_lon, origin_lat=orig_lat)
+    assert summary["buildings_total"] == 3 and summary["buildings_lod22"] == 1
+    assert summary["buildings_fallback_lod12"] == 0 and summary["buildings_uncovered"] == 2
+    assert summary["roof_triangles"] == 4 and summary["wall_triangles"] == 4
+    sidecar = json.loads(out_ovl2.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    assert sidecar["covered_building_ids"] == ["grpk:GABLE-1"]
+    assert sidecar["uncovered_building_ids"] == ["grpk:UNCOVERED-1", "grpk:UNCOVERED-EMPTY"]
+    assert set(sidecar["covered_building_ids"]).isdisjoint(sidecar["uncovered_building_ids"])
+    assert set(sidecar["covered_building_ids"]) | set(sidecar["uncovered_building_ids"]) == {
+        "grpk:GABLE-1",
+        "grpk:UNCOVERED-1",
+        "grpk:UNCOVERED-EMPTY",
+    }
+    dec_cj = decode_ovl2_bytes(out_ovl2.read_bytes())
+    assert float(dec_cj["vertices_m"][:, 2].min()) == 0.0 and abs(float(dec_cj["vertices_m"][:, 2].max()) - 10.0) < 0.05
+    assert set(dec_cj["materials"].tolist()) == {MAT_ROOF_SLANTED, USE_TO_WALL_MAT["Culture"]}
+
+    # Verify decoded corner [0] (~750m NE of origin) re-projects via deck.gl's 40.03e6 Web Mercator formula within 0.05m
+    c0_lon_true, c0_lat_true = tf_3346_4326.transform(582500.0, 6062500.0)
+    vx, vy = float(dec_cj["vertices_m"][0, 0]), float(dec_cj["vertices_m"][0, 1])
+    cos_lat0 = math.cos(math.radians(orig_lat))
+    units_per_m = 512.0 / (40_030_000.0 * cos_lat0)
+    orig_merc_x = (orig_lon + 180.0) / 360.0 * 512.0
+    orig_merc_y = (math.pi + math.log(math.tan(math.pi / 4.0 + math.radians(orig_lat) / 2.0))) / (2.0 * math.pi) * 512.0
+    pred_lon = ((orig_merc_x + vx * units_per_m) / 512.0) * 360.0 - 180.0
+    pred_lat = math.degrees(2.0 * math.atan(math.exp(((orig_merc_y + vy * units_per_m) / 512.0) * 2.0 * math.pi - math.pi)) - math.pi / 2.0)
+    err_e_m = abs(pred_lon - c0_lon_true) * (40_030_000.0 / 360.0) * cos_lat0
+    err_n_m = abs(pred_lat - c0_lat_true) * (40_030_000.0 / 360.0)
+    assert err_e_m < 0.05 and err_n_m < 0.05, f"deck.gl placement drift too high: E={err_e_m:.4f}m N={err_n_m:.4f}m"
+
+    # 4. export_all copies valid lod2_mesh, emits uncovered_building_ids + CC-BY-4.0 manifest entry, and fails on missing/corrupt mesh
+    pdir = tmp_path / "parquet"
+    vdir = tmp_path / "viewer_out"
+    pdir.mkdir()
+    write_geoparquet(
+        [
+            {"building_id": "grpk:GABLE-1", "rc_use_title": "Culture", "footprint_area_m2": 80.0, "wall_count": 4, "number_of_dwellings": None, "grpk_version": "2026-11-29Z", "geometry": Polygon([(582500, 6062500), (582510, 6062500), (582510, 6062508), (582500, 6062508)])},
+            {"building_id": "grpk:UNCOVERED-1", "rc_use_title": "Garages", "footprint_area_m2": 40.0, "wall_count": 4, "number_of_dwellings": None, "grpk_version": "2026-11-29Z", "geometry": Polygon([(582520, 6062500), (582528, 6062500), (582528, 6062505), (582520, 6062505)])},
+        ],
+        pdir / "buildings.parquet",
+        "EPSG:3346",
+    )
+    write_geoparquet(
+        [{"stop_id": "1", "stop_name": "T", "route_count": 1, "routes_csv": "1", "scheduled_stop_events": 1, "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
+        pdir / "transit_stops.parquet",
+        "EPSG:4326",
+    )
+    write_geoparquet(
+        [{"image_id": "1", "captured_at": "2026-01-01", "azimuth_deg": 0.0, "producer": "t", "license": "CC-BY-SA-4.0", "camera_model": "c", "asset_hd_url": "", "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
+        pdir / "panoramax_images.parquet",
+        "EPSG:4326",
+    )
+    man_in = pdir / "manifest.json"
+    man_in.write_text((ROOT / "examples" / "sample_manifest.json").read_text(encoding="utf-8"), encoding="utf-8")
+
+    counts = export_all(pdir, vdir, ROOT / "config" / "pilot_tile.json", manifest_in=man_in, lod2_mesh=out_ovl2)
+    assert counts["lod2_triangles"] == 8
+    assert (vdir / "test_lod2.ovl2").is_file()
+    ov = json.loads((vdir / "overlays.json").read_text(encoding="utf-8"))
+    assert ov["lod2_mesh"]["file"] == "data/test_lod2.ovl2" and ov["lod2_mesh"]["triangles"] == 8
+    assert ov["lod2_mesh"]["covered_buildings"] == 1
+    assert ov["lod2_mesh"]["uncovered_building_ids"] == ["grpk:UNCOVERED-1"]
+    man_out = json.loads((vdir / "manifest.json").read_text(encoding="utf-8"))
+    assert any("roofer" in a.get("dataset", "") and a.get("license") == "CC-BY-4.0" for a in man_out["attributions"])
+    assert validate_json_file(vdir / "manifest.json", "manifest.schema.json") == []
+
+    with pytest.raises(FileNotFoundError, match="lod2-mesh"):
+        export_all(pdir, vdir, ROOT / "config" / "pilot_tile.json", lod2_mesh=tmp_path / "missing.ovl2")
+    corrupt_ovl2 = tmp_path / "corrupt.ovl2"
+    corrupt_ovl2.write_bytes(b"NOT_A_VALID_OVL2_FILE_00000000000000000000")
+    with pytest.raises(ValueError, match="Unsupported OVL2"):
+        export_all(pdir, vdir, ROOT / "config" / "pilot_tile.json", lod2_mesh=corrupt_ovl2)
+
+    # 5. Stale / malformed sidecar rejections happen BEFORE writing any viewer output
+    for case_name, mutate, pat in [
+        ("stale_sha", lambda m: m.update({"mesh_sha256": "0" * 64}), "mesh_sha256"),
+        ("overlap", lambda m: m.update({"uncovered_building_ids": ["grpk:GABLE-1"], "buildings_uncovered": 1, "buildings_total": 2}), "overlap"),
+        ("bad_id", lambda m: m.update({"covered_building_ids": [123]}), "non-empty trimmed string"),
+        ("bad_counts", lambda m: m.update({"buildings_total": 999}), "buildings_total"),
+    ]:
+        bad_mesh = tmp_path / f"{case_name}.ovl2"
+        bad_mesh.write_bytes(out_ovl2.read_bytes())
+        bad_meta = json.loads(out_ovl2.with_suffix(".meta.json").read_text(encoding="utf-8"))
+        bad_meta["mesh_file"] = bad_mesh.name
+        mutate(bad_meta)
+        bad_mesh.with_suffix(".meta.json").write_text(json.dumps(bad_meta), encoding="utf-8")
+        vdir_bad = tmp_path / f"vdir_{case_name}"
+        with pytest.raises(ValueError, match=pat):
+            export_all(pdir, vdir_bad, ROOT / "config" / "pilot_tile.json", lod2_mesh=bad_mesh)
+        assert not (vdir_bad / "buildings.geojson").exists()
+
+    # 6. run_roofer isolates each generation and preserves pre-existing outputs on both failure and success
+    from pipeline.build_lod2 import run_roofer
+
+    roofer_out_root = tmp_path / "roofer_runs"
+    roofer_out_root.mkdir()
+    stale_file = roofer_out_root / "prior_run.city.jsonl"
+    stale_content = (
+        json.dumps(cj_meta)
+        + "\n"
+        + json.dumps({**cj_feat, "id": "grpk:STALE-OLD", "CityObjects": {"grpk:STALE-OLD": {"type": "Building", "attributes": {"building_id": "grpk:STALE-OLD"}, "children": []}}})
+        + "\n"
+    )
+    stale_file.write_text(stale_content, encoding="utf-8")
+    lidar_dir = tmp_path / "lidar_dummy"
+    lidar_dir.mkdir()
+    (lidar_dir / "tile.laz").write_bytes(b"LASF")
+
+    fail_roofer = tmp_path / "mock_roofer_fail.sh"
+    fail_roofer.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fail_roofer.chmod(0o755)
+    with pytest.raises(FileNotFoundError):
+        run_roofer(tmp_path / "missing.parquet", lidar_dir, roofer_out_root, fail_roofer)
+    assert stale_file.read_text(encoding="utf-8") == stale_content
+    with pytest.raises(Exception):
+        run_roofer(pdir / "buildings.parquet", lidar_dir, roofer_out_root, fail_roofer)
+    assert stale_file.read_text(encoding="utf-8") == stale_content
+
+    ok_roofer = tmp_path / "mock_roofer_ok.sh"
+    ok_roofer.write_text(
+        f"#!/bin/sh\nfor OUT in \"$@\"; do :; done\ncp \"{cj_dir / 'tile.city.jsonl'}\" \"$OUT/fresh.city.jsonl\"\n",
+        encoding="utf-8",
+    )
+    ok_roofer.chmod(0o755)
+    gen_dir = run_roofer(pdir / "buildings.parquet", lidar_dir, roofer_out_root, ok_roofer)
+    assert stale_file.is_file() and stale_file.read_text(encoding="utf-8") == stale_content
+    assert gen_dir.parent == roofer_out_root and (gen_dir / "fresh.city.jsonl").is_file()
+    gen_summary = pack_cityjson_dir_to_ovl2(gen_dir, tmp_path / "gen_only.ovl2")
+    assert gen_summary["buildings_total"] == 3  # excludes grpk:STALE-OLD from parent dir!

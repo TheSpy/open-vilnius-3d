@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 
 import duckdb
@@ -23,12 +25,20 @@ from pyproj import Transformer
 from shapely import from_wkb, transform as shapely_transform
 from shapely.geometry import mapping
 
+from pipeline.build_lod2 import decode_ovl2_bytes
 from pipeline.validate_schemas import strict_json_loads, validate_json_file
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_HEIGHTS_CSV = ROOT / "data" / "derived" / "lidar_heights_2025.csv"
+DEFAULT_LOD2_MESH = ROOT / "data" / "derived" / "vilnius_lod2_2025.ovl2"
 LIDAR_DERIVED_ATTRIBUTION = {
     "dataset": "Derived per-building LAS07 heights from Lidar_DR_LT (2025, sheet 76/32)",
+    "provider": "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt",
+    "license": "CC-BY-4.0",
+    "version_date": "2025",
+}
+LOD2_DERIVED_ATTRIBUTION = {
+    "dataset": "Derived CityJSON 2.0 / OVL2 LoD2.2 pitched-roof buildings (3DBAG roofer from Lidar_DR_LT 2025 + GRPK)",
     "provider": "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt",
     "license": "CC-BY-4.0",
     "version_date": "2025",
@@ -120,6 +130,85 @@ def load_derived_heights_csv(csv_path: Path) -> dict[str, tuple[float, float, fl
     return lookup
 
 
+def _is_exact_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _validate_id_list(val: object, field: str, path: Path) -> list[str]:
+    if not isinstance(val, list):
+        raise ValueError(f"{path}: {field} must be a JSON array")
+    seen: set[str] = set()
+    out: list[str] = []
+    for i, item in enumerate(val):
+        if not isinstance(item, str) or not item.strip() or item != item.strip():
+            raise ValueError(f"{path}: {field}[{i}] must be a non-empty trimmed string")
+        if item in seen:
+            raise ValueError(f"{path}: duplicate building_id {item!r} in {field}")
+        seen.add(item)
+        out.append(item)
+    return out
+
+
+def _validate_lod2_sidecar(
+    meta_path: Path,
+    mesh_path: Path,
+    mesh_sha256: str,
+    decoded: dict,
+) -> set[str]:
+    """Strictly validate the LoD2.2 coverage sidecar and verify its SHA-256 generation binding."""
+    meta = strict_json_loads(meta_path.read_text(encoding="utf-8"))
+    if not isinstance(meta, dict):
+        raise ValueError(f"{meta_path}: sidecar must be a JSON object")
+    if meta.get("schema_version") != "1.0.0":
+        raise ValueError(f"{meta_path}: unsupported schema_version={meta.get('schema_version')!r}")
+    if meta.get("mesh_file") != mesh_path.name:
+        raise ValueError(f"{meta_path}: mesh_file={meta.get('mesh_file')!r} != {mesh_path.name!r}")
+    if meta.get("mesh_sha256") != mesh_sha256:
+        raise ValueError(
+            f"{meta_path}: mesh_sha256 mismatch (stale sidecar? expected {mesh_sha256}, got {meta.get('mesh_sha256')!r})"
+        )
+    origin = meta.get("origin_wgs84")
+    if (
+        not isinstance(origin, list)
+        or len(origin) != 2
+        or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in origin)
+    ):
+        raise ValueError(f"{meta_path}: invalid origin_wgs84={origin!r}")
+    if (
+        abs(float(origin[0]) - float(decoded["origin_lon"])) > 1e-5
+        or abs(float(origin[1]) - float(decoded["origin_lat"])) > 1e-5
+    ):
+        raise ValueError(f"{meta_path}: origin_wgs84={origin!r} does not match mesh header")
+
+    for key, expected in (("vertices", len(decoded["vertices_m"])), ("triangles", len(decoded["triangles"]))):
+        val = meta.get(key)
+        if not _is_exact_int(val) or int(val) != int(expected):
+            raise ValueError(f"{meta_path}: {key}={val!r} != mesh header {expected}")
+
+    covered = _validate_id_list(meta.get("covered_building_ids"), "covered_building_ids", meta_path)
+    uncovered = _validate_id_list(meta.get("uncovered_building_ids"), "uncovered_building_ids", meta_path)
+    if not covered:
+        raise ValueError(f"{meta_path}: covered_building_ids must be non-empty")
+    cov_set = set(covered)
+    uncov_set = set(uncovered)
+    overlap = cov_set & uncov_set
+    if overlap:
+        raise ValueError(f"{meta_path}: covered and uncovered IDs overlap: {sorted(overlap)[:5]}")
+
+    for key in ("buildings_total", "buildings_lod22", "buildings_fallback_lod12", "buildings_uncovered"):
+        if not _is_exact_int(meta.get(key)) or int(meta[key]) < 0:
+            raise ValueError(f"{meta_path}: {key} must be a non-negative integer, got {meta.get(key)!r}")
+    if int(meta["buildings_lod22"]) + int(meta["buildings_fallback_lod12"]) != len(covered):
+        raise ValueError(
+            f"{meta_path}: buildings_lod22 + buildings_fallback_lod12 != len(covered_building_ids)"
+        )
+    if int(meta["buildings_uncovered"]) != len(uncovered):
+        raise ValueError(f"{meta_path}: buildings_uncovered != len(uncovered_building_ids)")
+    if int(meta["buildings_total"]) != len(covered) + len(uncovered):
+        raise ValueError(f"{meta_path}: buildings_total != len(covered) + len(uncovered)")
+    return cov_set
+
+
 def export_all(
     parquet_dir: Path,
     out_dir: Path,
@@ -127,6 +216,7 @@ def export_all(
     heights_csv: Path | None = None,
     manifest_in: Path | None = None,
     min_lidar_coverage: float = 0.0,
+    lod2_mesh: Path | None = None,
 ) -> dict[str, int]:
     if not (0.0 <= min_lidar_coverage <= 1.0):
         raise ValueError(f"min_lidar_coverage must be in [0.0, 1.0], got {min_lidar_coverage}")
@@ -135,6 +225,28 @@ def export_all(
         if not manifest_in.is_file():
             raise FileNotFoundError(f"Explicitly requested --manifest-in does not exist: {manifest_in}")
         manifest_data = strict_json_loads(manifest_in.read_text(encoding="utf-8"))
+
+    lod2_info: dict | None = None
+    lod2_covered_ids: set[str] | None = None
+    lod2_mesh_bytes: bytes | None = None
+    if lod2_mesh is not None:
+        if not lod2_mesh.is_file():
+            raise FileNotFoundError(f"Explicitly requested --lod2-mesh does not exist: {lod2_mesh}")
+        lod2_mesh_bytes = lod2_mesh.read_bytes()
+        decoded_lod2 = decode_ovl2_bytes(lod2_mesh_bytes)
+        lod2_sha256 = hashlib.sha256(lod2_mesh_bytes).hexdigest()
+        meta_sidecar = lod2_mesh.with_suffix(".meta.json")
+        if not meta_sidecar.is_file():
+            raise FileNotFoundError(f"Missing LoD2 coverage sidecar next to --lod2-mesh: {meta_sidecar}")
+        lod2_covered_ids = _validate_lod2_sidecar(meta_sidecar, lod2_mesh, lod2_sha256, decoded_lod2)
+        lod2_info = {
+            "file": f"data/{lod2_mesh.name}",
+            "sha256": lod2_sha256,
+            "origin_wgs84": [round(float(decoded_lod2["origin_lon"]), 6), round(float(decoded_lod2["origin_lat"]), 6)],
+            "vertices": int(len(decoded_lod2["vertices_m"])),
+            "triangles": int(len(decoded_lod2["triangles"])),
+            "size_bytes": int(len(lod2_mesh_bytes)),
+        }
 
     cfg = json.loads(config_path.read_text(encoding="utf-8"))
     derived_heights = load_derived_heights_csv(heights_csv) if heights_csv is not None else {}
@@ -240,6 +352,12 @@ def export_all(
                 f"LiDAR height coverage gate failed: {lidar_matched}/{len(b_feats)} ({coverage:.1%}) "
                 f"< required {min_lidar_coverage:.1%}."
             )
+
+    if lod2_info is not None and lod2_covered_ids is not None:
+        all_bids = [str(f["properties"]["building_id"]) for f in b_feats]
+        uncovered = sorted(bid for bid in all_bids if bid not in lod2_covered_ids)
+        lod2_info["covered_buildings"] = len(all_bids) - len(uncovered)
+        lod2_info["uncovered_building_ids"] = uncovered
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "buildings.geojson").write_text(
@@ -375,22 +493,37 @@ def export_all(
             ],
         },
         "config": cfg,
+        **({"lod2_mesh": lod2_info} if lod2_info is not None else {}),
     }
-    (out_dir / "overlays.json").write_text(json.dumps(overlays, separators=(",", ":")), encoding="utf-8")
+    (out_dir / "overlays.json").write_text(
+        json.dumps(overlays, separators=(",", ":"), allow_nan=False),
+        encoding="utf-8",
+    )
 
-    # 5. Optional viewer provenance manifest (semantically deduplicated CC-BY-4.0 Lidar_DR_LT attribution)
+    if lod2_mesh is not None and lod2_info is not None and lod2_mesh_bytes is not None:
+        dst_mesh = out_dir / lod2_mesh.name
+        tmp_mesh = dst_mesh.with_suffix(dst_mesh.suffix + ".tmp")
+        tmp_mesh.write_bytes(lod2_mesh_bytes)
+        os.replace(tmp_mesh, dst_mesh)
+
+    # 5. Optional viewer provenance manifest (semantically deduplicated CC-BY-4.0 Lidar_DR_LT & LoD2.2 attribution)
     if manifest_data is not None:
+        attrs = manifest_data.setdefault("attributions", [])
+        to_add: list[dict] = []
         if csv_matched > 0:
-            attrs = manifest_data.setdefault("attributions", [])
-            has_exact_derived = any(
-                a.get("dataset") == LIDAR_DERIVED_ATTRIBUTION["dataset"]
-                and a.get("provider") == LIDAR_DERIVED_ATTRIBUTION["provider"]
-                and a.get("license") == LIDAR_DERIVED_ATTRIBUTION["license"]
-                and a.get("version_date") == LIDAR_DERIVED_ATTRIBUTION["version_date"]
+            to_add.append(LIDAR_DERIVED_ATTRIBUTION)
+        if lod2_info is not None:
+            to_add.append(LOD2_DERIVED_ATTRIBUTION)
+        for entry in to_add:
+            has_exact = any(
+                a.get("dataset") == entry["dataset"]
+                and a.get("provider") == entry["provider"]
+                and a.get("license") == entry["license"]
+                and a.get("version_date") == entry["version_date"]
                 for a in attrs
             )
-            if not has_exact_derived:
-                attrs.append(dict(LIDAR_DERIVED_ATTRIBUTION))
+            if not has_exact:
+                attrs.append(dict(entry))
         out_manifest = out_dir / "manifest.json"
         tmp_manifest = out_manifest.with_suffix(".json.tmp")
         tmp_manifest.write_text(json.dumps(manifest_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -404,6 +537,7 @@ def export_all(
         "buildings": len(b_feats),
         "buildings_lidar_height": lidar_matched,
         "buildings_lidar_from_csv": csv_matched,
+        "lod2_triangles": int(lod2_info["triangles"]) if lod2_info else 0,
         "transit_stops": len(s_feats),
         "panoramax": len(p_feats),
     }
@@ -426,6 +560,17 @@ def main() -> None:
         help="Disable automatic fallback to data/derived/lidar_heights_2025.csv.",
     )
     ap.add_argument(
+        "--lod2-mesh",
+        type=Path,
+        default=DEFAULT_LOD2_MESH if DEFAULT_LOD2_MESH.exists() else None,
+        help="Optional derived CC-BY-4.0 OVL2 LoD2.2 pitched-roof mesh to bundle into --out.",
+    )
+    ap.add_argument(
+        "--no-lod2-mesh",
+        action="store_true",
+        help="Disable automatic bundling of data/derived/vilnius_lod2_2025.ovl2.",
+    )
+    ap.add_argument(
         "--manifest-in",
         type=Path,
         default=None,
@@ -439,6 +584,7 @@ def main() -> None:
     )
     args = ap.parse_args()
     hcsv = None if args.no_heights_csv else args.heights_csv
+    lmesh = None if args.no_lod2_mesh else args.lod2_mesh
     counts = export_all(
         args.parquet_dir,
         args.out,
@@ -446,6 +592,7 @@ def main() -> None:
         heights_csv=hcsv,
         manifest_in=args.manifest_in,
         min_lidar_coverage=args.min_lidar_coverage,
+        lod2_mesh=lmesh,
     )
     print(f"Exported viewer data -> {args.out}: {counts}")
 
