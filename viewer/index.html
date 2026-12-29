@@ -80,7 +80,7 @@
   <div class="hud">
     <h1>Open Vilnius 3D <span class="badge">v2026.1 pilot</span></h1>
     <p class="sub">2.1 km² tile · Cathedral Sq → Neris → Šnipiškės → Konstitucijos pr. · Live open GeoParquet</p>
-    <div class="notice">
+    <div class="notice" id="height-notice">
       <strong>3D heights:</strong> Currently use-estimated from Registry Centre classes until the 6 <code>Lidar_DR_LT</code> LAZ sheets are dropped into <code>data/raw/lidar/</code>.
     </div>
 
@@ -231,6 +231,14 @@
       document.getElementById('cnt-stops').textContent = stops.features.length;
       document.getElementById('cnt-pano').textContent = pano.features.length;
 
+      const lidarHeightCount = buildings.features.filter(f => f.properties && f.properties.height_source === 'lidar_dr_lt').length;
+      if (lidarHeightCount > 0) {
+        const noticeEl = document.getElementById('height-notice');
+        noticeEl.style.background = 'rgba(16, 185, 129, 0.14)';
+        noticeEl.style.borderColor = 'rgba(16, 185, 129, 0.38)';
+        noticeEl.innerHTML = `<strong>3D heights (Lidar_DR_LT):</strong> ${lidarHeightCount} / ${buildings.features.length} GRPK buildings extruded from real airborne LiDAR (LAS07 roof p90 − ground).`;
+      }
+
       // Pilot tile boundary
       map.addSource('pilot-tile', { type: 'geojson', data: overlays.pilot_tile });
       map.addLayer({
@@ -342,7 +350,11 @@
         <div class="pop-kv"><b>Footprint</b><span>${esc(p.footprint_area_m2)} m²</span></div>
         <div class="pop-kv"><b>Exterior Walls</b><span>${esc(p.wall_count)}</span></div>
         <div class="pop-kv"><b>Dwellings</b><span>${esc(p.number_of_dwellings ?? '—')}</span></div>
-        <div class="pop-kv"><b>Height</b><span>~${esc(p.est_height_m)} m (est. pending LiDAR)</span></div>
+        ${p.height_source === 'lidar_dr_lt'
+          ? `<div class="pop-kv"><b>Height (Lidar_DR_LT)</b><span>${esc(p.height_m)} m</span></div>
+             <div class="pop-kv"><b>Roof p90 / Ground</b><span>${esc(p.z_roof_p90_las07_m)} / ${esc(p.z_ground_las07_m)} m LAS07</span></div>
+             <div class="pop-kv"><b>LiDAR Roof Pts</b><span>${esc(p.lidar_point_count)}</span></div>`
+          : `<div class="pop-kv"><b>Height</b><span>~${esc(p.est_height_m)} m (${p.height_source === 'estimated_from_rc_use' ? 'est. · no LiDAR roof pts' : 'est. pending LiDAR'})</span></div>`}
       `);
 
       bindPopup('stops-pts', p => `

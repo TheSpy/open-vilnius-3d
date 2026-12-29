@@ -15,10 +15,10 @@ import json
 from pathlib import Path
 
 import duckdb
+import numpy as np
 from pyproj import Transformer
-from shapely import from_wkb
+from shapely import from_wkb, transform as shapely_transform
 from shapely.geometry import mapping
-from shapely.ops import transform
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,37 +56,86 @@ def est_height(use_title: str | None, area_m2: float) -> float:
 def export_all(parquet_dir: Path, out_dir: Path, config_path: Path) -> dict[str, int]:
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = json.loads(config_path.read_text(encoding="utf-8"))
-    tf = Transformer.from_crs("EPSG:3346", "EPSG:4326", always_xy=True).transform
+    tf_obj = Transformer.from_crs("EPSG:3346", "EPSG:4326", always_xy=True)
+
+    def _to_wgs84(coords: np.ndarray) -> np.ndarray:
+        lon, lat = tf_obj.transform(coords[:, 0], coords[:, 1])
+        return np.column_stack([lon, lat])
+
     con = duckdb.connect()
 
-    # 1. Buildings (reprojected EPSG:3346 -> WGS84)
-    b_rows = con.execute(
-        """
-        SELECT building_id, rc_use_title, footprint_area_m2, wall_count,
-               number_of_dwellings, grpk_version, geometry
-        FROM read_parquet(?)
-        """,
-        [str(parquet_dir / "buildings.parquet")],
-    ).fetchall()
+    # 1. Buildings (reprojected EPSG:3346 -> WGS84; uses real Lidar_DR_LT heights when enriched)
+    b_path = str(parquet_dir / "buildings.parquet")
+    b_cols = {r[0] for r in con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [b_path]).fetchall()}
+    has_lidar_cols = {"height_m", "z_ground_las07_m", "z_roof_p90_las07_m", "height_source"}.issubset(b_cols)
+    if has_lidar_cols:
+        lidar_pts_expr = "lidar_point_count" if "lidar_point_count" in b_cols else "0"
+        b_rows = con.execute(
+            f"""
+            SELECT building_id, rc_use_title, footprint_area_m2, wall_count,
+                   number_of_dwellings, grpk_version,
+                   height_m, z_ground_las07_m, z_roof_p90_las07_m, {lidar_pts_expr}, height_source,
+                   geometry
+            FROM read_parquet(?)
+            """,
+            [b_path],
+        ).fetchall()
+    else:
+        b_rows = [
+            (*row[:6], None, None, None, 0, None, row[6])
+            for row in con.execute(
+                """
+                SELECT building_id, rc_use_title, footprint_area_m2, wall_count,
+                       number_of_dwellings, grpk_version, geometry
+                FROM read_parquet(?)
+                """,
+                [b_path],
+            ).fetchall()
+        ]
+
     b_feats = []
-    for bid, use_title, area_m2, wall_cnt, dwellings, ver, wkb in b_rows:
+    for (
+        bid,
+        use_title,
+        area_m2,
+        wall_cnt,
+        dwellings,
+        ver,
+        lidar_h,
+        z_ground,
+        z_roof_p90,
+        lidar_pts,
+        h_src,
+        wkb,
+    ) in b_rows:
         if wkb is None:
             continue
-        geom_wgs = transform(tf, from_wkb(bytes(wkb)))
+        geom_wgs = shapely_transform(from_wkb(bytes(wkb)), _to_wgs84)
         area = float(area_m2 or 0.0)
+        use_lidar = h_src == "lidar_dr_lt" and lidar_h is not None
+        render_h = round(float(lidar_h), 2) if use_lidar else est_height(use_title, area)
+        props = {
+            "building_id": bid,
+            "rc_use_title": use_title or "Unmapped",
+            "footprint_area_m2": round(area, 1),
+            "wall_count": int(wall_cnt or 0),
+            "number_of_dwellings": dwellings,
+            "grpk_version": ver,
+            "est_height_m": render_h,
+            "height_m": round(float(lidar_h), 2) if use_lidar else None,
+            "z_ground_las07_m": round(float(z_ground), 2) if z_ground is not None else None,
+            "z_roof_p90_las07_m": round(float(z_roof_p90), 2) if z_roof_p90 is not None else None,
+            "lidar_point_count": int(lidar_pts or 0),
+            "height_source": (
+                "lidar_dr_lt"
+                if use_lidar
+                else ("estimated_from_rc_use" if has_lidar_cols else "estimated_from_rc_use_pending_lidar")
+            ),
+        }
         b_feats.append(
             {
                 "type": "Feature",
-                "properties": {
-                    "building_id": bid,
-                    "rc_use_title": use_title or "Unmapped",
-                    "footprint_area_m2": round(area, 1),
-                    "wall_count": int(wall_cnt or 0),
-                    "number_of_dwellings": dwellings,
-                    "grpk_version": ver,
-                    "est_height_m": est_height(use_title, area),
-                    "height_source": "estimated_from_rc_use_pending_lidar",
-                },
+                "properties": props,
                 "geometry": mapping(geom_wgs),
             }
         )

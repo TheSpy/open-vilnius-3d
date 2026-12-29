@@ -439,3 +439,296 @@ def test_github_pages_static_safety_and_workflows() -> None:
     for cid in ("lyr-i3s-pastatai", "lyr-i3s-bp2021", "lyr-i3s-projektiniai"):
         assert f'id="{cid}" />' in idx_html and f'id="{cid}" checked' not in idx_html
     assert "3d.vilnius.lt" in idx_html and "I3SLoader" in idx_html
+
+
+def _make_synthetic_shp_dbf_zip(zip_path: Path, entries: list[tuple[tuple[float, float, float, float], str, str]]) -> None:
+    """Build a minimal valid ESRI .shp + .dbf inside a .zip for offline unit tests."""
+    import struct
+
+    # Build .shp (Polygon shapeType = 5, 1 part, 5 vertices per rectangle)
+    records_bytes = bytearray()
+    all_x = [e[0][0] for e in entries] + [e[0][2] for e in entries]
+    all_y = [e[0][1] for e in entries] + [e[0][3] for e in entries]
+    for rec_no, ((x0, y0, x1, y1), _, _) in enumerate(entries, 1):
+        content = struct.pack("<I4dII", 5, x0, y0, x1, y1, 1, 5) + struct.pack("<I", 0)
+        for px, py in [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]:
+            content += struct.pack("<2d", px, py)
+        records_bytes += struct.pack(">II", rec_no, len(content) // 2) + content
+
+    file_len_words = (100 + len(records_bytes)) // 2
+    shp_hdr = struct.pack(">IIIIIII", 9994, 0, 0, 0, 0, 0, file_len_words)
+    shp_hdr += struct.pack("<II8d", 1000, 5, min(all_x), min(all_y), max(all_x), max(all_y), 0.0, 0.0, 0.0, 0.0)
+    shp_bytes = shp_hdr + bytes(records_bytes)
+
+    # Build .dbf with two C fields: LAPAS (16) and URL (96)
+    nrec = len(entries)
+    hdr_len = 32 + 2 * 32 + 1
+    rec_len = 1 + 16 + 96
+    dbf = bytearray(struct.pack("<BBBBIHH20x", 3, 26, 12, 29, nrec, hdr_len, rec_len))
+    dbf += struct.pack("<11sc4xBB14x", b"LAPAS".ljust(11, b"\x00"), b"C", 16, 0)
+    dbf += struct.pack("<11sc4xBB14x", b"URL".ljust(11, b"\x00"), b"C", 96, 0)
+    dbf += b"\x0d"
+    for _, lapas, url in entries:
+        dbf += b" " + lapas.encode("ascii").ljust(16, b" ")[:16] + url.encode("ascii").ljust(96, b" ")[:96]
+    dbf += b"\x1a"
+
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("lidar_index.shp", shp_bytes)
+        zf.writestr("lidar_index.dbf", bytes(dbf))
+
+
+def test_parse_geoportal_lidar_index_zip_filters_strict_overlap(tmp_path: Path) -> None:
+    from pipeline.enrich_lidar_heights import parse_geoportal_lidar_index_zip
+
+    zpath = tmp_path / "lidar_index.zip"
+    _make_synthetic_shp_dbf_zip(
+        zpath,
+        [
+            # Strictly overlapping pilot bbox [581800, 6061500, 583200, 6063000]
+            ((582000, 6062000, 583000, 6063000), "582_6062", "https://example.geoportal.lt/laz/582_6062.laz"),
+            # Boundary-touching north neighbor (ymin == 6063000) -> MUST NOT be selected
+            ((582000, 6063000, 583000, 6064000), "582_6063", "https://example.geoportal.lt/laz/582_6063.laz"),
+            # Far away tile -> MUST NOT be selected
+            ((580000, 6060000, 581000, 6061000), "580_6060", "https://example.geoportal.lt/laz/580_6060.laz"),
+        ],
+    )
+    selected = parse_geoportal_lidar_index_zip(zpath, [581800, 6061500, 583200, 6063000])
+    assert len(selected) == 1
+    assert selected[0]["filename"] == "582_6062.laz"
+    assert selected[0]["url"] == "https://example.geoportal.lt/laz/582_6062.laz"
+
+
+def test_select_m1_2000_subtiles_picks_exact_six_pilot_sheets() -> None:
+    from pipeline.enrich_lidar_heights import parse_zip64_central_directory, select_m1_2000_subtiles
+
+    # Verify M 1:10,000 sheet 76/32 (580..585 km, 6060..6065 km) selects exact 6 pilot 1 km² tiles
+    entries = [{"name": f"76_32/76_32-{i:02d}.laz"} for i in range(1, 26)]
+    chosen = select_m1_2000_subtiles(entries, [580000, 6060000, 585000, 6065000], [581800, 6061500, 583200, 6063000])
+    assert [e["name"] for e in chosen] == [
+        "76_32/76_32-12.laz",
+        "76_32/76_32-13.laz",
+        "76_32/76_32-14.laz",
+        "76_32/76_32-17.laz",
+        "76_32/76_32-18.laz",
+        "76_32/76_32-19.laz",
+    ]
+
+    # Verify Central Directory parser round-trips a real zip buffer AND a synthetic ZIP64 (>4 GB offset) buffer
+    import io
+    import struct
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("76_32/76_32-12.laz", b"LASF" + b"\x00" * 64)
+    raw = buf.getvalue()
+    parsed = parse_zip64_central_directory(raw, len(raw))
+    assert len(parsed) == 1 and parsed[0]["name"] == "76_32/76_32-12.laz" and parsed[0]["file_size"] == 68
+
+    # Synthetic ZIP64 EOCD + Locator + CD entry with >4 GB local header offset
+    fname = b"76_32/76_32-19.laz"
+    big_uncomp = 393_700_000
+    big_comp = 393_470_000
+    big_lh_off = 6_781_259_267
+    z64_extra = struct.pack("<HHQQQ", 0x0001, 24, big_uncomp, big_comp, big_lh_off)
+    cd = struct.pack(
+        "<IHHHHHHIIIHHHHHII",
+        0x02014B50, 45, 45, 0, 8, 0, 0, 0x12345678,
+        0xFFFFFFFF, 0xFFFFFFFF, len(fname), len(z64_extra), 0, 0, 0, 0, 0xFFFFFFFF,
+    ) + fname + z64_extra
+    cd_off_abs = 9_301_000_000
+    z64_eocd_off_abs = cd_off_abs + len(cd)
+    z64_eocd = struct.pack(
+        "<IQHHIIQQQQ",
+        0x06064B50, 44, 45, 45, 0, 0, 1, 1, len(cd), cd_off_abs,
+    )
+    z64_loc = struct.pack("<IIQI", 0x07064B50, 0, z64_eocd_off_abs, 1)
+    eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    tail_buf = cd + z64_eocd + z64_loc + eocd
+    total_archive_size = cd_off_abs + len(tail_buf)
+    z64_parsed = parse_zip64_central_directory(tail_buf, total_archive_size)
+    assert len(z64_parsed) == 1
+    assert z64_parsed[0]["name"] == "76_32/76_32-19.laz"
+    assert z64_parsed[0]["header_offset"] == big_lh_off
+    assert z64_parsed[0]["compress_size"] == big_comp
+    assert z64_parsed[0]["file_size"] == big_uncomp
+    assert z64_parsed[0]["crc32"] == 0x12345678
+
+
+def test_sim3_eye_height_scale_error_narrow_street_rejection_and_wall_z_range(tmp_path: Path) -> None:
+    from pipeline.review_scan import sample_extruded_grpk_walls
+
+    # 1. Per-building wall Z range: 60 m tower capped at +25 m, 8 m low-rise exact, unmatched ID falls back to 12 m
+    b_pq = tmp_path / "buildings.parquet"
+    w_pq = tmp_path / "walls.parquet"
+    write_geoparquet(
+        [
+            {
+                "building_id": "grpk:TOWER",
+                "z_ground_las07_m": 110.0,
+                "z_roof_p90_las07_m": 170.0,
+                "geometry": Polygon([(582000, 6062000), (582010, 6062000), (582010, 6062010), (582000, 6062010)]),
+            },
+            {
+                "building_id": "grpk:LOW",
+                "z_ground_las07_m": 100.0,
+                "z_roof_p90_las07_m": 108.0,
+                "geometry": Polygon([(582020, 6062000), (582030, 6062000), (582030, 6062010), (582020, 6062010)]),
+            },
+        ],
+        b_pq,
+        "EPSG:3346",
+    )
+    write_geoparquet(
+        [
+            {"wall_id": "grpk:TOWER:e1", "building_id": "grpk:TOWER", "geometry": LineString([(582000, 6062000), (582010, 6062000)])},
+            {"wall_id": "grpk:LOW:e1", "building_id": "grpk:LOW", "geometry": LineString([(582020, 6062000), (582030, 6062000)])},
+            {"wall_id": "grpk:UNMATCHED:e1", "building_id": "grpk:UNMATCHED", "geometry": LineString([(582040, 6062000), (582050, 6062000)])},
+        ],
+        w_pq,
+        "EPSG:3346",
+    )
+    wpts = sample_extruded_grpk_walls(w_pq, 582025.0, 6062005.0, radius_m=40.0, ground_z_m=95.0, buildings_parquet=b_pq)
+    tower_z = wpts[wpts[:, 0] <= 582011.0][:, 2]
+    low_z = wpts[(wpts[:, 0] >= 582019.0) & (wpts[:, 0] <= 582031.0)][:, 2]
+    unm_z = wpts[wpts[:, 0] >= 582039.0][:, 2]
+    assert abs(float(tower_z.min()) - 110.8) < 0.05 and abs(float(tower_z.max()) - 134.8) < 0.25  # +25 m cap
+    assert abs(float(low_z.min()) - 100.8) < 0.05 and abs(float(low_z.max()) - 107.8) < 0.25
+    assert abs(float(unm_z.min()) - 95.8) < 0.05 and abs(float(unm_z.max()) - 106.8) < 0.25
+
+    # 2. Recovery under both +24% (cam_h=1.25 m) and -20.5% (cam_h=1.95 m) initial eye-height scale errors
+    #    Uses an asymmetric U-shaped street block (y=10, x=-16, x=+12) so metric scale is geometrically observable
+    #    (an open 2-wall L-corner is scale-degenerate around its corner vertex).
+    rng = np.random.default_rng(77)
+    cx, cy, cz = 582305.0, 6062936.0, 118.0
+    lidar_g = np.column_stack([rng.uniform(-22, 22, 14000), rng.uniform(-18, 18, 14000), rng.normal(0, 0.02, 14000)]) + [cx, cy, cz]
+    lidar_f = np.vstack([
+        np.column_stack([rng.uniform(-16, 12, 3500), np.full(3500, 10.0) + rng.normal(0, 0.02, 3500), rng.uniform(0.5, 14.0, 3500)]),
+        np.column_stack([np.full(3000, -16.0) + rng.normal(0, 0.02, 3000), rng.uniform(-12, 10, 3000), rng.uniform(0.5, 14.0, 3000)]),
+        np.column_stack([np.full(2500, 12.0) + rng.normal(0, 0.02, 2500), rng.uniform(-6, 10, 2500), rng.uniform(0.5, 14.0, 2500)]),
+    ]) + [cx, cy, cz]
+    sg = np.column_stack([rng.uniform(-15, 11.5, 700), rng.uniform(-10, 9.5, 700), rng.normal(0, 0.02, 700)])
+    sf1 = np.column_stack([rng.uniform(-15, 11.5, 600), np.full(600, 10.0) + rng.normal(0, 0.02, 600), rng.uniform(1.0, 11.0, 600)])
+    sf2 = np.column_stack([np.full(500, -16.0) + rng.normal(0, 0.02, 500), rng.uniform(-10, 9.5, 500), rng.uniform(1.0, 11.0, 500)])
+    sf3 = np.column_stack([np.full(450, 12.0) + rng.normal(0, 0.02, 450), rng.uniform(-5, 9.5, 450), rng.uniform(1.0, 11.0, 450)])
+    true_local = np.vstack([sg, sf1, sf2, sf3])
+    true_world = true_local + [cx, cy, cz]
+
+    true_scale = 0.40
+    ay, ap_, ar = map(math.radians, (42.0, 12.0, -8.0))
+    Rz = np.array([[math.cos(ay), -math.sin(ay), 0], [math.sin(ay), math.cos(ay), 0], [0, 0, 1]])
+    Ry = np.array([[math.cos(ap_), 0, math.sin(ap_)], [0, 1, 0], [-math.sin(ap_), 0, math.cos(ap_)]])
+    Rx = np.array([[1, 0, 0], [0, math.cos(ar), -math.sin(ar)], [0, math.sin(ar), math.cos(ar)]])
+    R_w2c = (Rx @ Ry @ Rz).T
+
+    for cam_h_m in (1.25, 1.95):
+        cams_local = np.column_stack([np.linspace(-10, 10, 30), np.full(30, 2.0), np.full(30, cam_h_m)])
+        scan_raw = (true_local @ R_w2c.T) * true_scale + np.array([1.2, -0.9, 0.5])
+        cams_raw = (cams_local @ R_w2c.T) * true_scale + np.array([1.2, -0.9, 0.5])
+        res = align_scan_to_lidar(scan_raw, lidar_g, lidar_f, (cx + 4.0, cy - 3.0), camera_centers=cams_raw)
+        T_rec = np.array(res["matrix_3346_row_major"]).reshape(4, 4)
+        rec = (scan_raw @ T_rec[:3, :3].T) + T_rec[:3, 3]
+        true_err = float(np.sqrt(np.mean(np.sum((rec - true_world) ** 2, axis=1))))
+        ok, reasons = evaluate_alignment_gates(res, GATES)
+        assert ok, f"Failed recovery at cam_h={cam_h_m} m: reasons={reasons}, res={res}"
+        assert true_err < 0.35, f"High true 3D RMSE ({true_err:.3f} m) at cam_h={cam_h_m} m"
+
+    # 3. Narrow Old Town street near-miss: 12 m target street vs 5.5 m scan alley (4 m Phase B radius must NOT false-accept)
+    narrow_target_f = np.vstack([
+        np.column_stack([np.full(2500, -6.0), rng.uniform(-16, 16, 2500), rng.uniform(1, 11, 2500)]),
+        np.column_stack([np.full(2500, 6.0), rng.uniform(-16, 16, 2500), rng.uniform(1, 11, 2500)]),
+        np.column_stack([rng.uniform(-6.0, 6.0, 1200), np.full(1200, 16.0), rng.uniform(1, 11, 1200)]),
+    ]) + [cx, cy, cz]
+    wrong_alley_scan = np.vstack([
+        np.column_stack([rng.uniform(-2.6, 2.6, 600), rng.uniform(-10, 10, 600), np.zeros(600)]),
+        np.column_stack([np.full(500, -2.75), rng.uniform(-10, 10, 500), rng.uniform(1, 10, 500)]),
+        np.column_stack([np.full(500, 2.75), rng.uniform(-10, 10, 500), rng.uniform(1, 10, 500)]),
+        np.column_stack([rng.uniform(-2.75, 2.75, 300), np.full(300, 10.0), rng.uniform(1, 10, 300)]),
+    ])
+    cams_alley = np.column_stack([np.zeros(20), np.linspace(-8, 8, 20), np.full(20, 1.55)])
+    res_near = align_scan_to_lidar(wrong_alley_scan, lidar_g, narrow_target_f, (cx, cy), camera_centers=cams_alley)
+    ok_near, near_reasons = evaluate_alignment_gates(res_near, GATES)
+    assert not ok_near and near_reasons, f"Near-miss narrow alley unexpectedly accepted: {res_near}"
+
+
+def test_enrich_buildings_with_lidar_and_export_viewer(tmp_path: Path) -> None:
+    laspy = pytest.importorskip("laspy")
+    from pipeline.enrich_lidar_heights import enrich_buildings_with_lidar
+    from pipeline.export_viewer_data import export_all
+    from shapely.geometry import Point
+
+    pdir = tmp_path / "parquet"
+    ldir = tmp_path / "lidar"
+    vdir = tmp_path / "viewer_data"
+    pdir.mkdir()
+    ldir.mkdir()
+
+    # Two GRPK buildings: B1 has LiDAR roof points at 118.5 m above 100.0 m ground; B2 has no roof points
+    b1 = Polygon([(582100, 6062100), (582120, 6062100), (582120, 6062120), (582100, 6062120)])
+    b2 = Polygon([(582200, 6062200), (582210, 6062200), (582210, 6062210), (582200, 6062210)])
+    write_geoparquet(
+        [
+            {
+                "building_id": "grpk:B1",
+                "rc_use_title": "Administrative",
+                "footprint_area_m2": 400.0,
+                "wall_count": 4,
+                "number_of_dwellings": None,
+                "grpk_version": "2026-11-29Z",
+                "geometry": b1,
+            },
+            {
+                "building_id": "grpk:B2",
+                "rc_use_title": "Garages",
+                "footprint_area_m2": 100.0,
+                "wall_count": 4,
+                "number_of_dwellings": None,
+                "grpk_version": "2026-11-29Z",
+                "geometry": b2,
+            },
+        ],
+        pdir / "buildings.parquet",
+        "EPSG:3346",
+    )
+    write_geoparquet(
+        [{"stop_id": "1", "stop_name": "Test", "route_count": 1, "routes_csv": "1", "scheduled_stop_events": 10, "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
+        pdir / "transit_stops.parquet",
+        "EPSG:4326",
+    )
+    write_geoparquet(
+        [{"image_id": "1", "captured_at": "2026-01-01", "azimuth_deg": 0.0, "producer": "t", "license": "CC-BY-SA-4.0", "camera_model": "c", "asset_hd_url": "", "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
+        pdir / "panoramax_images.parquet",
+        "EPSG:4326",
+    )
+
+    # Create synthetic .las file with ground (class 2, z=100.0) and B1 roof (class 6, z=118.5)
+    rng = np.random.default_rng(11)
+    gx = rng.uniform(582090, 582220, 400)
+    gy = rng.uniform(6062090, 6062220, 400)
+    gz = np.full(400, 100.0)
+    rx = rng.uniform(582102, 582118, 80)
+    ry = rng.uniform(6062102, 6062118, 80)
+    rz = np.full(80, 118.5)
+
+    hdr = laspy.LasHeader(point_format=6, version="1.4")
+    hdr.offsets = np.array([582000.0, 6062000.0, 0.0])
+    hdr.scales = np.array([0.001, 0.001, 0.001])
+    las = laspy.LasData(hdr)
+    las.x = np.concatenate([gx, rx])
+    las.y = np.concatenate([gy, ry])
+    las.z = np.concatenate([gz, rz])
+    las.classification = np.concatenate([np.full(400, 2, dtype=np.uint8), np.full(80, 6, dtype=np.uint8)])
+    las.write(ldir / "synthetic_582_6062.las")
+
+    summary = enrich_buildings_with_lidar(pdir / "buildings.parquet", ldir)
+    assert summary["buildings_enriched_lidar"] == 1
+    assert summary["buildings_fallback_estimate"] == 1
+    assert summary["height_max_m"] == 18.5
+
+    export_all(pdir, vdir, ROOT / "config" / "pilot_tile.json")
+    gj = json.loads((vdir / "buildings.geojson").read_text(encoding="utf-8"))
+    by_id = {f["properties"]["building_id"]: f["properties"] for f in gj["features"]}
+    assert by_id["grpk:B1"]["height_source"] == "lidar_dr_lt"
+    assert by_id["grpk:B1"]["height_m"] == 18.5
+    assert by_id["grpk:B1"]["est_height_m"] == 18.5
+    assert by_id["grpk:B1"]["z_ground_las07_m"] == 100.0
+    assert by_id["grpk:B2"]["height_source"] == "estimated_from_rc_use"
+    assert by_id["grpk:B2"]["est_height_m"] == 3.5

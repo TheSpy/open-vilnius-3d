@@ -20,10 +20,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dev dependencies
+      - name: Install dev + lightweight laspy[lazrs] dependencies
         run: |
           uv venv --clear --python 3.12 .venv
-          uv pip install --python .venv/bin/python -e ".[dev]"
+          uv pip install --python .venv/bin/python -e ".[dev]" "laspy[lazrs]>=2.5.0"
 
       - name: Run unit, schema, geoid, Sim(3), and SPZ tests
         run: .venv/bin/pytest -v

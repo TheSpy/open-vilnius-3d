@@ -205,18 +205,20 @@ def load_lidar_crop(
             hdr = reader.header
             if hdr.x_max < xmin or hdr.x_min > xmax or hdr.y_max < ymin or hdr.y_min > ymax:
                 continue
-            las = reader.read()
-        x = np.asarray(las.x, dtype=np.float64)
-        y = np.asarray(las.y, dtype=np.float64)
-        z = np.asarray(las.z, dtype=np.float64)
-        cls = np.asarray(las.classification, dtype=np.uint8)
-        in_box = (x >= xmin) & (x <= xmax) & (y >= ymin) & (y <= ymax)
-        g_mask = in_box & (cls == ASPRS_GROUND)
-        b_mask = in_box & (cls == ASPRS_BUILDING)
-        if np.any(g_mask):
-            ground_chunks.append(np.column_stack([x[g_mask], y[g_mask], z[g_mask]]))
-        if np.any(b_mask):
-            bldg_chunks.append(np.column_stack([x[b_mask], y[b_mask], z[b_mask]]))
+            for chunk in reader.chunk_iterator(2_000_000):
+                x = np.asarray(chunk.x, dtype=np.float64)
+                y = np.asarray(chunk.y, dtype=np.float64)
+                z = np.asarray(chunk.z, dtype=np.float64)
+                cls = np.asarray(chunk.classification, dtype=np.uint8)
+                in_box = (x >= xmin) & (x <= xmax) & (y >= ymin) & (y <= ymax)
+                if not np.any(in_box):
+                    continue
+                g_mask = in_box & (cls == ASPRS_GROUND)
+                b_mask = in_box & (cls == ASPRS_BUILDING)
+                if np.any(g_mask):
+                    ground_chunks.append(np.column_stack([x[g_mask], y[g_mask], z[g_mask]]))
+                if np.any(b_mask):
+                    bldg_chunks.append(np.column_stack([x[b_mask], y[b_mask], z[b_mask]]))
 
     if not ground_chunks:
         raise ValueError(f"No ground LiDAR points within {radius_m} m of EPSG:3346 ({center_e:.1f}, {center_n:.1f}).")
@@ -239,17 +241,43 @@ def sample_extruded_grpk_walls(
     ground_z_m: float,
     extrude_height_m: float = 12.0,
     spacing_m: float = 1.0,
+    buildings_parquet: Path | None = None,
 ) -> np.ndarray:
-    """Sample vertical wall plane points from GRPK building_walls.parquet to supplement airborne LiDAR."""
+    """Sample vertical wall plane points from GRPK building_walls.parquet to supplement airborne LiDAR.
+
+    When buildings_parquet carries real Lidar_DR_LT `z_ground_las07_m` and `z_roof_p90_las07_m`,
+    each wall is extruded between its building's true LAS07 base and roof height (capped at 25 m
+    above base for street-level relevance).
+    """
     if not walls_parquet.exists():
         return np.empty((0, 3), dtype=np.float64)
     con = duckdb.connect()
-    rows = con.execute("SELECT geometry FROM read_parquet(?)", [str(walls_parquet)]).fetchall()
+
+    bldg_z: dict[str, tuple[float, float]] = {}
+    if buildings_parquet is not None and buildings_parquet.exists():
+        b_cols = {
+            r[0]
+            for r in con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [str(buildings_parquet)]).fetchall()
+        }
+        if {"building_id", "z_ground_las07_m", "z_roof_p90_las07_m"}.issubset(b_cols):
+            for bid, zg, zr in con.execute(
+                "SELECT building_id, z_ground_las07_m, z_roof_p90_las07_m FROM read_parquet(?)",
+                [str(buildings_parquet)],
+            ).fetchall():
+                if zg is not None and zr is not None and float(zr) > float(zg) + 1.5:
+                    bldg_z[str(bid)] = (float(zg), min(float(zr), float(zg) + 25.0))
+
+    w_cols = {r[0] for r in con.execute("DESCRIBE SELECT * FROM read_parquet(?)", [str(walls_parquet)]).fetchall()}
+    if "building_id" in w_cols:
+        rows = con.execute("SELECT building_id, geometry FROM read_parquet(?)", [str(walls_parquet)]).fetchall()
+    else:
+        rows = [(None, r[0]) for r in con.execute("SELECT geometry FROM read_parquet(?)", [str(walls_parquet)]).fetchall()]
+
     pts: list[np.ndarray] = []
-    zs = np.arange(ground_z_m + 0.8, ground_z_m + extrude_height_m + 0.01, spacing_m)
+    default_zs = np.arange(ground_z_m + 0.8, ground_z_m + extrude_height_m + 0.01, spacing_m)
     xmin, xmax = center_e - radius_m, center_e + radius_m
     ymin, ymax = center_n - radius_m, center_n + radius_m
-    for (wkb,) in rows:
+    for bid, wkb in rows:
         if wkb is None:
             continue
         line = from_wkb(bytes(wkb))
@@ -265,6 +293,11 @@ def sample_extruded_grpk_walls(
         ts = np.linspace(0.0, 1.0, n_steps)
         xs = x1 + ts * (x2 - x1)
         ys = y1 + ts * (y2 - y1)
+        if bid is not None and str(bid) in bldg_z:
+            zb, zt = bldg_z[str(bid)]
+            zs = np.arange(zb + 0.8, zt + 0.01, spacing_m)
+        else:
+            zs = default_zs
         xx, zz = np.meshgrid(xs, zs)
         yy, _ = np.meshgrid(ys, zs)
         pts.append(np.column_stack([xx.ravel(), yy.ravel(), zz.ravel()]))
@@ -434,7 +467,7 @@ def align_scan_to_lidar(
     lidar_facade_3346: np.ndarray,
     gps_prior_3346: tuple[float, float],
     camera_centers: np.ndarray,
-    yaw_steps: int = 16,
+    yaw_steps: int = 24,
     scale_tolerance: tuple[float, float] = (0.65, 1.50),
 ) -> dict[str, Any]:
     """Gravity-align and register scan via 2-phase rigid SE(3) -> bounded Sim(3) ICP with pose ambiguity check."""
@@ -487,6 +520,7 @@ def align_scan_to_lidar(
 
     xy_offsets = [(ox, oy) for ox in (-12.0, -4.0, 4.0, 12.0) for oy in (-12.0, -4.0, 4.0, 12.0)]
     min_s, max_s = scale_tolerance
+    coarse_scales = tuple(s for s in (0.82, 1.0, 1.22) if min_s <= s <= max_s) or (1.0,)
 
     candidates: list[tuple[float, np.ndarray, float, np.ndarray, np.ndarray]] = []
     for k in range(yaw_steps):
@@ -497,22 +531,29 @@ def align_scan_to_lidar(
         sub_f = src_grav[is_src_facade][:: max(1, int(is_src_facade.sum()) // 180)] @ R_yaw.T
 
         best_off = (0.0, 0.0)
+        best_s_init = 1.0
         best_off_d = float("inf")
-        for ox, oy in xy_offsets:
-            t0 = np.array([ox - rot_xy[0], oy - rot_xy[1], -gz_scaled], dtype=np.float64)
-            df, _ = tree_f.query(sub_f + t0, workers=-1)
-            med = float(np.median(df))
-            if med < best_off_d:
-                best_off_d = med
-                best_off = (ox, oy)
+        for s_init in coarse_scales:
+            scaled_sub_f = s_init * sub_f
+            for ox, oy in xy_offsets:
+                t0 = np.array([ox - s_init * rot_xy[0], oy - s_init * rot_xy[1], -s_init * gz_scaled], dtype=np.float64)
+                df, _ = tree_f.query(scaled_sub_f + t0, workers=-1)
+                cost = float(np.median(df)) + 1.5 * abs(s_init - 1.0)
+                if cost < best_off_d:
+                    best_off_d = cost
+                    best_off = (ox, oy)
+                    best_s_init = s_init
 
         R_cur = R_yaw.copy()
-        s_cur = 1.0
-        t_cur = np.array([best_off[0] - rot_xy[0], best_off[1] - rot_xy[1], -gz_scaled], dtype=np.float64)
+        s_cur = best_s_init
+        t_cur = np.array(
+            [best_off[0] - s_cur * rot_xy[0], best_off[1] - s_cur * rot_xy[1], -s_cur * gz_scaled],
+            dtype=np.float64,
+        )
 
-        # Phase A: Rigid SE(3) coarse lock (scale locked = 1.0)
+        # Phase A: Rigid SE(3) coarse lock (scale locked to coarse s_cur)
         for it in range(18):
-            pts_cur = (src_grav @ R_cur.T) + t_cur
+            pts_cur = s_cur * (src_grav @ R_cur.T) + t_cur
             dg, ig = tree_g.query(pts_cur[is_src_ground], workers=-1)
             df, if_ = tree_f.query(pts_cur[is_src_facade], workers=-1)
             thresh = 8.0 if it < 6 else (3.0 if it < 12 else 1.2)
@@ -521,14 +562,14 @@ def align_scan_to_lidar(
                 break
             src_m = np.vstack([src_grav[is_src_ground][mg], src_grav[is_src_facade][mf]])
             dst_m = np.vstack([dst_g[ig[mg]], dst_f[if_[mf]]])
-            R_cur, _, t_cur = _umeyama_sim3(src_m, dst_m, scale_bounds=(1.0, 1.0))
+            R_cur, s_cur, t_cur = _umeyama_sim3(src_m, dst_m, scale_bounds=(s_cur, s_cur))
 
-        # Phase B: Bounded Sim(3) refinement
-        for it in range(12):
+        # Phase B: Bounded Sim(3) refinement (2.0 -> 1.0 -> 0.5 m avoids narrow-street cross-wall grabs)
+        for it in range(16):
             pts_cur = s_cur * (src_grav @ R_cur.T) + t_cur
             dg, ig = tree_g.query(pts_cur[is_src_ground], workers=-1)
             df, if_ = tree_f.query(pts_cur[is_src_facade], workers=-1)
-            thresh = 1.0 if it < 6 else 0.5
+            thresh = 2.0 if it < 5 else (1.0 if it < 11 else 0.5)
             mg, mf = dg <= thresh, df <= thresh
             if int(mg.sum()) + int(mf.sum()) < 30 or int(mf.sum()) < 20:
                 break
@@ -904,7 +945,12 @@ def main() -> int:
         ce, cn = wgs84_to_lks94(lon, lat)
         lidar_g, lidar_b = load_lidar_crop(args.lidar_dir, ce, cn, radius_m=crop_radius_m)
         grpk_walls_pts = sample_extruded_grpk_walls(
-            walls_pq, ce, cn, radius_m=crop_radius_m, ground_z_m=float(np.median(lidar_g[:, 2]))
+            walls_pq,
+            ce,
+            cn,
+            radius_m=crop_radius_m,
+            ground_z_m=float(np.median(lidar_g[:, 2])),
+            buildings_parquet=buildings_pq,
         )
         lidar_f = np.vstack([lidar_b, grpk_walls_pts]) if len(grpk_walls_pts) else lidar_b
 

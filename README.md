@@ -8,13 +8,14 @@ An open-source pilot for central Vilnius (`EPSG:3346`: `E 581800..583200, N 6061
 
 | Component | Status | Notes |
 | :--- | :--- | :--- |
-| **Open-data GeoParquet fetcher** (`pipeline/fetch_open_data.py`) | **Built & live-verified** | Pulls 2D GRPK building footprints (no heights yet), RC uses, GTFS stops, and Panoramax metadata into GeoParquet 1.1 + SHA-256 manifest. |
+| **Open-data GeoParquet fetcher** (`pipeline/fetch_open_data.py`) | **Built & live-verified** | Pulls 2D GRPK building footprints, RC uses, GTFS stops, and Panoramax metadata into GeoParquet 1.1 + SHA-256 manifest. |
+| **Real `Lidar_DR_LT` height enrichment** (`pipeline/enrich_lidar_heights.py`) | **Built & verified on 2025 Vilnius LiDAR** | Parses geoportal.lt shapefile index `.zip`, selectively streams only the 6 pilot 1 km² `.laz` sheets via HTTP Range (`2.14 GB` vs `9.30 GB`), and enriches **972 / 995 (97.7%)** GRPK buildings with real LAS07 heights (`median 13.29 m`, `max 123.36 m` Europa Tower, `305.6M` points in `21 s`). |
 | **JSON Schemas & validator** (`schemas/`, `pipeline/validate_schemas.py`) | **Built & unit-tested** | Draft 2020-12 with real `date`/`date-time`/`uri` format checks, strict JSON (`NaN`/`Inf` rejected), mandatory GDPR + human sign-off on merged scans. |
-| **Geoid-corrected ECEF & Sim(3) ICP gate** (`pipeline/review_scan.py`) | **Built & synthetically tested** | Tested on non-metric tilted synthetic clouds + negative rejection tests; **not yet run on real `Lidar_DR_LT` LAZ sheets.** |
+| **Geoid-corrected ECEF & Sim(3) ICP gate** (`pipeline/review_scan.py`) | **Simulated-scan tested on real 2025 `Lidar_DR_LT`** | Chunk-streamed for 55M-point 2025 RIEGL tiles; tested against real Konstitucijos pr. 2025 `Lidar_DR_LT` + GRPK walls using a simulated street-walk point cloud sampled from that block (`0.42x` scale, 3D tilt, `0.04 m` noise, `8.3 m` GPS offset): **true 3D RMSE `0.97 m`**, **scale error `1.0%`**, gate residuals `0.28 m` ICP RMSE / `0.52 m` p90 / `97.3%` ground / `96.3%` facade fitness; cleanly rejects Cathedral Sq misplacement and elevated drone clips. **Not yet run on a real street-level phone walk.** |
 | **Contributor Colab notebook** (`colab/phone_to_spz_contributor.ipynb`) | **Verified end-to-end on Colab T4 GPU** | Verified on Python `3.13.18` + Torch `2.14.1+cu130` (`pycolmap 4.2.1`, mask-aware `gsplat 1.5.3` with `packed=False`, pure-C++ `nianticlabs/spz` `ply_to_spz`). Real 4K Lukiškės drill: `60/60` frames, `241,022` Gaussians, `23.64 dB` mean masked PSNR, `4.09 MB` `.spz` (`82.6 s` training / `8.0 min` cached total; `848 s` one-time CUDA JIT compile on T4). |
-| **3D Pilot Viewer + Local `.spz` Preview + Optional Live I3S** (`viewer/index.html`, `viewer/spz.html`, `pipeline/serve_viewer.py`) | **Built & live-verified** | MapLibre GL JS 3D viewer (995 GRPK buildings, 34 GTFS stops, live transit GPS on localhost, 152 Panoramax photos, Žaliasis tiltas proposal), optional read-only `deck.gl` + `@loaders.gl/i3s` live toggles for ID Vilnius `Pastatai_3D` / `BP_2021` / `Projektiniai_pasiulymai_3D` (off by default, never copied into `data/parquet/`), and Three.js / SparkJS `/spz.html` preview route. |
+| **3D Pilot Viewer + Local `.spz` Preview + Optional Live I3S** (`viewer/index.html`, `viewer/spz.html`, `pipeline/serve_viewer.py`) | **Built & live-verified** | MapLibre GL JS 3D viewer (995 GRPK buildings with real `Lidar_DR_LT` extrusion when enriched locally + fallback estimates on Pages, 34 GTFS stops, live transit GPS on localhost, 152 Panoramax photos, Žaliasis tiltas proposal), optional read-only `deck.gl` + `@loaders.gl/i3s` live toggles for ID Vilnius `Pastatai_3D` / `BP_2021` / `Projektiniai_pasiulymai_3D`, and Three.js / SparkJS `/spz.html` preview route. |
 | **Maintainer headless `.spz` decoder & preview renderer** (`pipeline/spz_preview.py`, `pipeline/review_scan.py`) | **Built & verified on real SPZ v4** | Pure-Python SPZ v2/v3/v4 decoder + `.spz`-vs-`align_pts.npy` spoof check + headless CPU multi-angle preview PNG renderer (`2.9 s` for 4 views + 2×2 sheet). |
-| **Real `Lidar_DR_LT` alignment & CityJSON LoD2 (`roofer`)** | **Pending LiDAR download** | Required alongside human GDPR sign-off before opening external contributor intake. |
+| **First real street-walk `.spz` + CityJSON LoD2 (`roofer`)** | **Pending 60 s phone walk** | One steady eye-level downtown phone walk + human GDPR sign-off remain before opening external contributor intake. |
 
 ## Quickstart
 
@@ -28,7 +29,12 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # 2. Fetch live unauthenticated Vilnius pilot datasets -> DuckDB-ready GeoParquet
 .venv/bin/python -m pipeline.fetch_open_data --config config/pilot_tile.json --out data/parquet
 
-# 3. Validate JSON Schemas & generated manifest
+# 3. Optional (after free geoportal.lt Lidar_DR_LT order for sheet 76/32):
+#    install .[lidar], stream only the 6 pilot 1 km² .laz sheets, and extract real LAS07 heights
+uv pip install --python .venv/bin/python -e ".[lidar]"
+.venv/bin/python -m pipeline.enrich_lidar_heights --index-zip ~/Downloads/LIDAR_DRLT_*.zip
+
+# 4. Validate JSON Schemas & generated manifest
 .venv/bin/python -m pipeline.validate_schemas --all-examples --manifest data/parquet/manifest.json
 ```
 
