@@ -2652,3 +2652,167 @@ def test_published_scans_catalog_and_sync_pipeline(tmp_path: Path, monkeypatch: 
         'id="row-live-transit"',
     ):
         assert removed not in idx_html, f"Legacy clutter {removed!r} must stay removed from viewer/index.html"
+
+
+def test_vendored_viewer_assets_lazy_loading_credit_line_and_resilient_deploy(tmp_path) -> None:
+    """Same-origin vendored libraries, lazy deck.gl, render-on-demand splats, visible credit, cached open data."""
+    from pipeline.vendor_viewer_assets import check_vendor_integrity
+
+    # 1. Vendored files + manifest are intact (offline size + SHA-256; no stray files, pins match ASSETS)
+    assert check_vendor_integrity() == []
+
+    idx_html = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
+    spz_html = (ROOT / "viewer" / "spz.html").read_text(encoding="utf-8")
+
+    # 2. No CDN at runtime; every vendored reference points at a manifest entry
+    for html_name, html in (("index.html", idx_html), ("spz.html", spz_html)):
+        for cdn_host in ("unpkg.com", "cdn.jsdelivr.net", "jsdelivr", "unpkg"):
+            assert cdn_host not in html, f"viewer/{html_name} must not reference {cdn_host}"
+    manifest = json.loads((ROOT / "viewer" / "vendor" / "manifest.json").read_text(encoding="utf-8"))
+    vendored_files = {entry["file"] for entry in manifest["assets"]}
+    import re
+
+    # (three.core.js and the three addons are resolved via relative imports / the import-map prefix)
+    for ref in set(re.findall(r"vendor/([A-Za-z0-9@._/-]+)", idx_html + spz_html)) - {"manifest.json", "README.md"}:
+        assert any(f == ref or f.startswith(ref) for f in vendored_files), f"viewer references unknown vendor path {ref!r}"
+    for direct in (
+        "maplibre-gl-4.7.1/maplibre-gl.css", "maplibre-gl-4.7.1/maplibre-gl.js", "deck-gl-9.1.14/dist.min.js",
+        "loaders-gl-i3s-4.3.4/dist.min.js", "three-0.188.0/three.module.js", "spark-2.5.0/spark.module.js",
+    ):
+        assert direct in vendored_files and (direct in idx_html or direct in spz_html), f"{direct} must be referenced by the viewer"
+    assert 'href="vendor/maplibre-gl-4.7.1/maplibre-gl.css"' in idx_html
+    assert '<script src="vendor/maplibre-gl-4.7.1/maplibre-gl.js"></script>' in idx_html
+    assert '"three": "./vendor/three-0.188.0/three.module.js"' in spz_html
+    assert '"three/addons/": "./vendor/three-0.188.0/addons/"' in spz_html
+    assert '"@sparkjsdev/spark": "./vendor/spark-2.5.0/spark.module.js"' in spz_html
+
+    # 3. deck.gl + @loaders.gl/i3s load lazily on the first LoD2 / I3S toggle, never at page load; the I3S loader
+    #    is a separate step so a failed loaders.gl download neither blocks the LoD2.2 layer nor prevents a retry
+    assert "<script src=\"vendor/deck-gl" not in idx_html and "<script src=\"vendor/loaders-gl" not in idx_html
+    assert "function ensureDeckLibs()" in idx_html and "function ensureI3sLibs()" in idx_html
+    assert idx_html.count("await ensureDeckLibs()") == 1, "the LoD2.2 toggle must await the lazy deck.gl load"
+    assert idx_html.count("await ensureI3sLibs()") == 1, "the I3S toggles must await the lazy deck.gl + loaders.gl load"
+    # 5. Always-visible one-line CC BY 4.0 credit (no click needed; no wrapping above phone width) carrying the mandatory NŽT credit
+    assert 'id="attr-strip"' in idx_html and "attr-popover-wrap" not in idx_html and "attr-chip" not in idx_html
+    strip = idx_html.split('id="attr-strip"', 1)[1].split("</div>", 1)[0]
+    assert "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025" in strip
+    assert "© Lietuvos Respublikos aplinkos ministerija" in strip
+    assert "https://creativecommons.org/licenses/by/4.0/" in strip
+    strip_css = idx_html.split(".attr-strip {", 1)[1].split("}", 1)[0]
+    assert "white-space: nowrap" in strip_css
+    assert '@media (max-width: 640px)' in idx_html  # the only breakpoint where the NŽT credit may wrap (phones)
+
+    # 4. spz.html renders on demand (no unconditional animation loop; SparkJS + OrbitControls request frames)
+    assert "requestAnimationFrame(animate)" not in spz_html and "function animate(" not in spz_html
+    assert "requestAnimationFrame(renderFrame)" in spz_html and "spark.onDirty = requestRender" in spz_html
+
+    # 6. Pages deploy survives a live WFS outage via the cached last-good open-data snapshot
+    pages_yml = (ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+    for needle in (
+        "actions/cache/restore@v4",
+        "actions/cache/save@v4",
+        "id: open-data-cache",
+        "id: fetch_open_data",
+        "continue-on-error: true",
+        "timeout-minutes:",
+        "if: steps.fetch_open_data.outcome == 'success'",
+        "pipeline.vendor_viewer_assets --check",
+    ):
+        assert needle in pages_yml, f"pages.yml must keep {needle!r}"
+    # The snapshot must be saved and restored under the SAME path (GitHub keys cache entries by key and path) and the
+    # save key must be the restore step's primary key, whose prefix is the widest restore-keys entry.
+    restore_block = pages_yml.split("actions/cache/restore@v4", 1)[1].split("- name:", 1)[0]
+    save_block = pages_yml.split("actions/cache/save@v4", 1)[1].split("- name:", 1)[0]
+
+    m_restore_path = re.search(r"^\s*path:\s*(\S+)\s*$", restore_block, re.M)
+    m_save_path = re.search(r"^\s*path:\s*(\S+)\s*$", save_block, re.M)
+    assert m_restore_path and m_save_path and m_restore_path.group(1) == m_save_path.group(1) == "data/parquet-last-good"
+    m_key = re.search(r"^\s*key:\s*(.+?)\s*$", restore_block, re.M)
+    restore_keys_block = restore_block.split("restore-keys:", 1)[1]
+    restore_keys = [ln.strip() for ln in restore_keys_block.splitlines() if ln.strip() and ln.strip() != "|"]
+    assert len(restore_keys) == 1, "no broader restore prefix: only the exact tile-config + fetcher snapshot may be reused"
+    first_restore_key = restore_keys[0]
+    assert m_key
+    key = m_key.group(1)
+    assert key.startswith(first_restore_key) and key.endswith("-${{ github.run_id }}-${{ github.run_attempt }}")
+    assert "hashFiles('config/pilot_tile.json', 'pipeline/fetch_open_data.py')" in first_restore_key
+    assert "key: ${{ steps.open-data-cache.outputs.cache-primary-key }}" in save_block
+    # A fresh fetch must never be deleted by the fallback, and an empty fetch must count as a failure.
+    assert re.search(r"rm -rf data/parquet\s*\n\s*cp -R data/parquet-last-good data/parquet", pages_yml)
+    # The zero-buildings guard embedded in pages.yml must fail on an empty fetch and pass on a non-empty one.
+    import subprocess
+    import sys
+    import textwrap
+
+    import pyarrow as pa
+
+    guard = textwrap.dedent(pages_yml.split("<<'PY'", 1)[1].split("PY", 1)[0])
+    assert "FROM 'data/parquet/buildings.parquet'" in guard
+    for rows, expected_code in ((0, 1), (3, 0)):
+        guard_dir = tmp_path / f"guard{rows}"
+        (guard_dir / "data" / "parquet").mkdir(parents=True)
+        pq.write_table(
+            pa.table({"building_id": ["b"] * rows, "height_m": [10.0] * rows}),
+            guard_dir / "data" / "parquet" / "buildings.parquet",
+        )
+        result = subprocess.run([sys.executable, "-c", guard], cwd=guard_dir, capture_output=True, text=True)
+        assert result.returncode == expected_code, result.stderr
+    ci_yml = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "concurrency:" in ci_yml and "group: ci-${{ github.ref }}" in ci_yml
+    assert "enable-cache: true" in ci_yml and "pipeline.vendor_viewer_assets --check" in ci_yml
+
+    # 7. LICENSE is the plain MIT text; the data-licensing scope note lives in the README next to the screenshot
+    license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert license_text.startswith("MIT License") and "Note on Data Licensing" not in license_text
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "## Licensing" in readme and "Data is not covered by the MIT license" in readme
+    assert "docs/pipeline-metrics.md" in readme and "docs/img/viewer-pilot.png" in readme
+    shot = ROOT / "docs" / "img" / "viewer-pilot.png"
+    assert shot.is_file() and shot.stat().st_size <= 2_500_000
+
+
+
+def test_vendor_integrity_check_rejects_corruption_missing_stray_and_pin_drift(tmp_path, monkeypatch) -> None:
+    """The offline vendored-asset check must fail closed on tampered, missing, stray, or re-pinned files."""
+    import shutil
+
+    from pipeline import vendor_viewer_assets as vva
+
+    src_vendor = vva.VENDOR_DIR.resolve()
+
+    def fresh_copy() -> Path:
+        dst = tmp_path / "vendor"
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(src_vendor, dst)
+        monkeypatch.setattr(vva, "VENDOR_DIR", dst)
+        return dst
+
+    fresh_copy()
+    assert vva.check_vendor_integrity() == []
+
+    root = fresh_copy()
+    tampered = root / "deck-gl-9.1.14" / "dist.min.js"
+    tampered.write_bytes(tampered.read_bytes()[:-1] + b"x")
+    assert any("SHA-256 mismatch" in p for p in vva.check_vendor_integrity())
+
+    root = fresh_copy()
+    (root / "spark-2.5.0" / "spark.module.js").unlink()
+    assert any("missing vendored file" in p for p in vva.check_vendor_integrity())
+
+    root = fresh_copy()
+    (root / "maplibre-gl-4.7.1" / "backdoor.js").write_text("fetch('https://evil.example')", encoding="utf-8")
+    assert any("untracked file" in p for p in vva.check_vendor_integrity())
+
+    root = fresh_copy()
+    manifest_path = root / vva.MANIFEST_NAME
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["assets"][0]["version"] = "0.0.0"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    assert any("does not match" in p for p in vva.check_vendor_integrity())
+
+    # Every redistributed package ships its upstream license text next to the library files.
+    manifest = json.loads((vva.VENDOR_DIR.resolve() / vva.MANIFEST_NAME).read_text(encoding="utf-8"))
+    packages = {e["package"] for e in manifest["assets"]}
+    licensed = {e["package"] for e in manifest["assets"] if e.get("kind") == "license"}
+    assert packages == licensed

@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Open Vilnius 3D — 2.1 km² Pilot Viewer</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230c1118'/%3E%3Cpath d='M16 5 27 11v10l-11 6-11-6V11z' fill='%2338bdf8' fill-opacity='.25' stroke='%2338bdf8' stroke-width='2'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
-  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/deck.gl@9.1.14/dist.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@loaders.gl/i3s@4.3.4/dist/dist.min.js"></script>
+  <!-- Same-origin vendored libraries (see viewer/vendor/manifest.json + pipeline/vendor_viewer_assets.py): no CDN at runtime. -->
+  <link rel="stylesheet" href="vendor/maplibre-gl-4.7.1/maplibre-gl.css" />
+  <script src="vendor/maplibre-gl-4.7.1/maplibre-gl.js"></script>
+  <!-- deck.gl + @loaders.gl/i3s are vendored too but lazy-loaded on the first LoD2.2 or I3S toggle (ensureDeckLibs). -->
   <style>
     :root {
       --bg: #0c1118;
@@ -476,10 +476,10 @@
     .attr-footer a { color: var(--accent); text-decoration: none; }
     .attr-footer a:hover { text-decoration: underline; }
 
-    /* 3. Floating Bottom-Center Camera View Dock */
+    /* 3. Floating Bottom-Center Camera View Dock (clears the two-row status + credit bar) */
     .cam-dock {
       position: fixed;
-      bottom: 52px;
+      bottom: 92px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 10;
@@ -542,16 +542,52 @@
       border-color: var(--lavender);
     }
 
-    /* 4. Bottom-Left Status Pill + Attribution Popover Trigger */
+    /* 4. Bottom-Left Status Pill + Always-Visible One-Line CC BY 4.0 Credit (full list also in the Layers panel) */
     .bottom-left-bar {
       position: fixed;
       bottom: 12px;
       left: 14px;
       z-index: 10;
       display: flex;
-      align-items: center;
-      gap: 8px;
-      max-width: calc(100vw - 260px);
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      max-width: calc(100vw - 390px); /* never runs under the bottom-right MapLibre/OpenStreetMap attribution */
+    }
+
+    .attr-strip {
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 10.5px;
+      line-height: 1.35;
+      color: var(--text-sec);
+      max-width: 100%;
+      white-space: nowrap; /* one line: narrower viewports hide secondary credits (kept in the Layers panel) instead of wrapping */
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .attr-strip a { color: var(--accent); text-decoration: none; font-weight: 600; white-space: nowrap; }
+    .attr-strip a:hover { text-decoration: underline; }
+
+    /* Below 1440 px the full credit list no longer fits on one line beside the map's own attribution. */
+    @media (max-width: 1439px) {
+      .attr-strip-secondary { display: none; }
+    }
+
+    /* Narrower than 1150 px the dataset label would push the line past the map attribution zone. */
+    @media (max-width: 1149px) {
+      .attr-strip-dataset { display: none; }
+    }
+
+    /* Narrower than 1100 px even the three source credits need the full width: the credit line moves above the
+       map's own attribution row and keeps the NŽT + GRPK credits only. */
+    @media (max-width: 1099px) {
+      .bottom-left-bar { bottom: 44px; max-width: calc(100vw - 20px); }
+    }
+
+    /* Below 700 px even NŽT + GRPK no longer fit on one line; GRPK stays in the Layers panel. */
+    @media (max-width: 700px) {
+      .attr-strip-grpk { display: none; }
     }
 
     .status-bar {
@@ -574,39 +610,6 @@
       background: var(--emerald);
       flex-shrink: 0;
     }
-
-    details.attr-chip {
-      position: relative;
-      flex-shrink: 0;
-    }
-    details.attr-chip summary {
-      list-style: none;
-      border-radius: 8px;
-      padding: 6px 10px;
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--accent);
-      cursor: pointer;
-      user-select: none;
-      white-space: nowrap;
-    }
-    details.attr-chip summary::-webkit-details-marker { display: none; }
-    details.attr-chip summary:hover { color: #7dd3fc; }
-
-    .attr-popover {
-      position: absolute;
-      bottom: 38px;
-      left: 0;
-      width: min(370px, calc(100vw - 28px));
-      border-radius: 10px;
-      padding: 10px 12px;
-      font-size: 10.5px;
-      line-height: 1.42;
-      color: var(--text-sec);
-      z-index: 12;
-    }
-    .attr-popover a { color: var(--accent); text-decoration: none; }
-    .attr-popover a:hover { text-decoration: underline; }
 
     /* Interactive Glowing 3DGS Pin Marker (inner button scales cleanly without fighting MapLibre transform) */
     .scan-map-pin-anchor {
@@ -724,14 +727,19 @@
         max-height: calc(100vh - 148px);
       }
       .hud-layers.is-collapsed { width: auto; padding: 8px 10px; }
-      .cam-dock { bottom: 48px; padding: 5px 7px; }
+      .cam-dock { bottom: 78px; padding: 5px 7px; } /* clears the one-line credit bar (bottom 44px) */
       .dock-label { display: none; }
-      .bottom-left-bar {
-        left: 10px;
-        bottom: 10px;
-        max-width: calc(100vw - 20px);
-      }
+      .bottom-left-bar { left: 10px; }
       .status-hint { display: none; }
+    }
+
+    @media (max-width: 640px) {
+      /* MapLibre collapses its own attribution to its info button here, so the credit line returns to the very
+         bottom. The NŽT credit cannot fit legibly on one line at this width and wraps onto two; GRPK + RC stay
+         in the Layers panel. */
+      .bottom-left-bar { bottom: 10px; max-width: calc(100vw - 80px); }
+      .attr-strip { font-size: 10px; white-space: normal; }
+      .cam-dock { bottom: 64px; }
     }
 
     @media (max-width: 560px) {
@@ -742,17 +750,21 @@
       }
       .hud-layers {
         top: auto;
-        bottom: 94px;
+        bottom: 106px;
         right: 10px;
         width: calc(100vw - 20px);
         max-height: 46vh;
       }
       .hud-layers.is-collapsed {
         top: auto;
-        bottom: 94px;
+        bottom: 106px;
         right: 10px;
         width: auto;
       }
+    }
+
+    /* Declared after the base .status-bar rule so it wins: below 1100 px only the credit line stays bottom-left. */
+    @media (max-width: 1099px) {
       .status-bar { display: none; }
     }
   </style>
@@ -921,19 +933,18 @@
     <button type="button" class="cam" data-view="top2d">Top-Down 2D</button>
   </nav>
 
-  <!-- 4. Bottom-Left Status Pill + Compact Provenance Popover Trigger (Zero Overlap) -->
+  <!-- 4. Bottom-Left Status Pill + Always-Visible One-Line CC BY 4.0 Credit (full text also in the Layers panel) -->
   <div class="bottom-left-bar">
     <div class="hud-glass status-bar tabular" id="status">
       <span class="status-dot" aria-hidden="true"></span>
       <span id="status-text">Loading live GeoParquet exports…</span>
     </div>
 
-    <details class="attr-chip" id="attr-popover-wrap">
-      <summary class="hud-glass">CC BY 4.0 · Provenance ↗</summary>
-      <div class="hud-glass attr-popover">
-        <strong>Open 3D Data (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>):</strong> Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025; GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA; RC VĮ Registrų centras; contributor 3DGS scans · <a href="data/manifest.json" target="_blank" rel="noopener">Provenance manifest&nbsp;↗</a>
-      </div>
-    </details>
+    <div class="hud-glass attr-strip" id="attr-strip" role="note" aria-label="Open data attribution, CC BY 4.0">
+      <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>
+      <span><span class="attr-strip-dataset">Lidar_DR_LT </span>© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025<span class="attr-strip-grpk"> · GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA</span><span class="attr-strip-secondary"> · RC VĮ Registrų centras · 3DGS scans</span></span>
+      <a class="attr-strip-secondary" href="data/manifest.json" target="_blank" rel="noopener">Manifest&nbsp;↗</a>
+    </div>
   </div>
 
   <script>
@@ -1040,13 +1051,6 @@
       setLayersCollapsed(true);
     }
 
-    const attrPopoverWrap = document.getElementById('attr-popover-wrap');
-    document.addEventListener('click', (ev) => {
-      if (attrPopoverWrap && attrPopoverWrap.open && !attrPopoverWrap.contains(ev.target)) {
-        attrPopoverWrap.open = false;
-      }
-    });
-
     const map = new maplibregl.Map({
       container: 'map',
       style: 'https://tiles.openfreemap.org/styles/dark',
@@ -1058,7 +1062,47 @@
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 
+    // On narrow maps MapLibre shows its own attribution expanded until the first drag. Also collapse it behind the
+    // info button shortly after load (hover/focus re-expands it) so it never sits under the CC BY credit line.
+    map.on('load', () => {
+      setTimeout(() => {
+        const attrib = document.querySelector('.maplibregl-ctrl-attrib.maplibregl-compact');
+        if (attrib) attrib.classList.remove('maplibregl-compact-show');
+      }, 1500);
+    });
+
     const IS_LOCAL_SERVER = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
+
+    // Vendored deck.gl + @loaders.gl/i3s (same-origin copies in viewer/vendor/) load on demand: the LoD2.2 and I3S
+    // layers are off by default, so ~1.8 MB of JS is only fetched on the first toggle of one of them.
+    const DECK_VENDOR_SCRIPT = 'vendor/deck-gl-9.1.14/dist.min.js';
+    const I3S_VENDOR_SCRIPT = 'vendor/loaders-gl-i3s-4.3.4/dist.min.js';
+    const vendorScriptPromises = new Map();
+    function loadVendorScript(src) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = () => resolve();
+        s.onerror = () => { s.remove(); reject(new Error('Failed to load ' + src)); };
+        document.head.appendChild(s);
+      });
+    }
+    function ensureVendorScript(src) {
+      let p = vendorScriptPromises.get(src);
+      if (!p) {
+        p = loadVendorScript(src).catch((err) => { vendorScriptPromises.delete(src); throw err; });  // allow a retry
+        vendorScriptPromises.set(src, p);
+      }
+      return p;
+    }
+    // LoD2.2 needs deck.gl only; I3S additionally needs @loaders.gl/i3s, loaded after deck.gl because it extends
+    // the same `loaders` global. A failed load of one script never blocks the other layer.
+    function ensureDeckLibs() {
+      return ensureVendorScript(DECK_VENDOR_SCRIPT);
+    }
+    function ensureI3sLibs() {
+      return ensureDeckLibs().then(() => ensureVendorScript(I3S_VENDOR_SCRIPT));
+    }
 
     map.on('load', async () => {
       try {
@@ -1554,11 +1598,23 @@
           } else if (lod2Decoded) {
             lod2CountEl.textContent = `${Math.round(lod2Decoded.nTris / 1000)}k tris`;
           }
+          if (lod2Enabled) {
+            // First enable fetches the vendored deck.gl bundle (~1.8 MB) before the mesh layer can mount.
+            const trisLabel = lod2Decoded ? `${Math.round(lod2Decoded.nTris / 1000)}k tris` : '';
+            lod2CountEl.textContent = 'loading…';
+            try {
+              await ensureDeckLibs();
+            } catch (err) {
+              console.error('[deck.gl] vendor library load failed', err);
+            }
+            if (!lod2Enabled) return;
+            if (trisLabel) lod2CountEl.textContent = trisLabel;
+          }
           rebuildDeckLayers();
         });
 
         for (const [key, def] of Object.entries(I3S_DEFS)) {
-          document.getElementById(def.checkboxId).addEventListener('change', (e) => {
+          document.getElementById(def.checkboxId).addEventListener('change', async (e) => {
             i3sEnabled[key] = e.target.checked;
             if (!e.target.checked) {
               i3sTileCounts[key] = 0;
@@ -1566,6 +1622,13 @@
             } else {
               i3sTileCounts[key] = 0;
               document.getElementById(def.countId).textContent = 'loading…';
+            }
+            if (Object.values(i3sEnabled).some(Boolean)) {
+              try {
+                await ensureI3sLibs();
+              } catch (err) {
+                console.error('[deck.gl] vendor library load failed', err);
+              }
             }
             rebuildDeckLayers();
           });

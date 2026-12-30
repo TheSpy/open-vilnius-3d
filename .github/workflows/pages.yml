@@ -22,20 +22,69 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: astral-sh/setup-uv@v5
+      - name: Install uv with a cached Python environment
+        uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            requirements*.txt
 
       - name: Install Python pipeline dependencies
         run: |
           uv venv --clear --python 3.12 .venv
           uv pip install --python .venv/bin/python -e ".[dev]"
 
+      # The live geoportal.lt / inspire-geoportal.lt WFS fetch runs on every deploy. When it fails (timeout, outage,
+      # upstream schema change, zero buildings), the deploy continues from the last validated snapshot instead of
+      # blocking viewer-only fixes. The snapshot lives at data/parquet-last-good in both the save and the restore step
+      # (GitHub keys cache entries by key *and* path), is keyed by the pilot tile config + fetcher, and is saved only
+      # after the fetched data passed validation and viewer export. GitHub drops cache entries unused for 7 days, so
+      # the first failed fetch after a quiet week fails the deploy until a successful fetch re-seeds the snapshot.
+      - name: Restore last-good open-data snapshot (used only if the live fetch fails)
+        id: open-data-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/parquet-last-good
+          key: open-data-parquet-${{ runner.os }}-${{ hashFiles('config/pilot_tile.json', 'pipeline/fetch_open_data.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            open-data-parquet-${{ runner.os }}-${{ hashFiles('config/pilot_tile.json', 'pipeline/fetch_open_data.py') }}-
+
       - name: Fetch live open Vilnius 3D building datasets (GRPK, RC)
+        id: fetch_open_data
+        continue-on-error: true
+        timeout-minutes: 15
         run: |
+          rm -rf data/parquet
           .venv/bin/python -m pipeline.fetch_open_data \
             --config config/pilot_tile.json \
             --out data/parquet
+          # An empty upstream response must count as a failure so the fallback (not an empty deploy) is used.
+          .venv/bin/python - <<'PY'
+          import sys
+          import duckdb
+          n = duckdb.sql("SELECT count(*) FROM 'data/parquet/buildings.parquet'").fetchall()[0][0]
+          print(f"fetched {n} buildings")
+          sys.exit(0 if n > 0 else 1)
+          PY
+
+      - name: Fall back to the last-good snapshot when the live fetch failed
+        env:
+          FETCH_OUTCOME: ${{ steps.fetch_open_data.outcome }}
+        run: |
+          if [ "$FETCH_OUTCOME" = "success" ]; then
+            echo "Live open-data fetch succeeded."
+            exit 0
+          fi
+          if [ -f data/parquet-last-good/manifest.json ]; then
+            rm -rf data/parquet
+            cp -R data/parquet-last-good data/parquet
+            echo "::warning::Live geoportal.lt open-data fetch failed; deploying the last validated open-data snapshot from cache (manifest created $(python3 -c 'import json; print(json.load(open("data/parquet-last-good/manifest.json")).get("created_at", "unknown"))'))."
+            exit 0
+          fi
+          echo "::error::Live open-data fetch failed and no cached snapshot exists; cannot deploy."
+          exit 1
 
       - name: Validate schemas and release manifest
         run: |
@@ -55,6 +104,22 @@ jobs:
             --min-lidar-coverage 0.80
           .venv/bin/python -m pipeline.validate_schemas \
             --manifest viewer/data/manifest.json
+
+      - name: Verify vendored viewer libraries (offline SHA-256 check)
+        run: .venv/bin/python -m pipeline.vendor_viewer_assets --check
+
+      - name: Store the freshly validated open data as the new last-good snapshot
+        if: steps.fetch_open_data.outcome == 'success'
+        run: |
+          rm -rf data/parquet-last-good
+          cp -R data/parquet data/parquet-last-good
+
+      - name: Save last-good snapshot to the Actions cache
+        if: steps.fetch_open_data.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: data/parquet-last-good
+          key: ${{ steps.open-data-cache.outputs.cache-primary-key }}
 
       - name: Sync SHA-256-verified published 3DGS release scans for Pages viewer
         run: |
