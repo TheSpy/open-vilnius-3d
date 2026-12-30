@@ -17,10 +17,7 @@
   "endpoints": {
     "inspire_wfs_base": "https://www.inspire-geoportal.lt/geoserver/bu/wfs",
     "grpk_building_polygon_typename": "bu:BU.Building_polygon",
-    "rc_building_point_typename": "bu:BU.Building_point",
-    "vilnius_gtfs_zip": "https://www.visimarsrutai.lt/gtfs/VilniausM.zip",
-    "vilnius_gtfs_rt_gps": "https://www.stops.lt/vilnius/gps_full.txt",
-    "panoramax_stac_search": "https://api.panoramax.xyz/api/search"
+    "rc_building_point_typename": "bu:BU.Building_point"
   },
   "review_gates": {
     "max_icp_rmse_m": 0.35,

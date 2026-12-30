@@ -31,7 +31,7 @@ jobs:
           uv venv --clear --python 3.12 .venv
           uv pip install --python .venv/bin/python -e ".[dev]"
 
-      - name: Fetch live open Vilnius pilot datasets (GRPK, RC, GTFS, Panoramax)
+      - name: Fetch live open Vilnius 3D building datasets (GRPK, RC)
         run: |
           .venv/bin/python -m pipeline.fetch_open_data \
             --config config/pilot_tile.json \

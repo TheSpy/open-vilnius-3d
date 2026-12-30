@@ -34,7 +34,7 @@ Contributors run GPU reconstruction themselves using our verified Google Colab n
   - **Google Street View / Google Earth / Google Maps:** Prohibited under Google Maps Platform Terms of Service (§3.2.3).
   - **YouTube videos:** Prohibited under YouTube Terms of Service unless you own the original footage or hold an explicit compatible license and download permission.
   - **Stock clips (e.g. Pexels / Pixabay):** Local technical testing only — never submit or commit stock-derived `.spz` assets.
-- **Share-alike isolation:** Panoramax-derived facade metadata (`CC-BY-SA-4.0`) must remain isolated in separate files from `CC0-1.0` / `CC-BY-4.0` releases.
+- **Pure `CC-BY-4.0` / `CC0-1.0` releases:** Do not bundle share-alike (`CC-BY-SA-4.0`) datasets into release manifests or contributor scan bundles.
 - **Lithuanian Freedom of Panorama:** Avoid making protected contemporary architecture or sculptures the sole commercial subject when publishing under `CC0-1.0` / `CC-BY-4.0`.
 
 ## 5. Bundle Format & What Never Goes Into Git

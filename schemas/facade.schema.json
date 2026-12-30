@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://open-vilnius-3d.example/schemas/facade.schema.json",
   "title": "Open Vilnius 3D Wall Facade Attribute Record",
-  "description": "Structured per-wall facade metadata keyed by release-scoped GRPK wall_id for procedural rendering and AI urban analytics. CC-BY-SA-4.0 records must be kept in separate share-alike artifacts.",
+  "description": "Structured per-wall facade metadata keyed by release-scoped GRPK wall_id for procedural rendering and AI urban analytics (CC0-1.0 / CC-BY-4.0 only).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -66,11 +66,11 @@
     "curb_ramp_accessible": { "type": ["boolean", "null"] },
     "source": {
       "type": "string",
-      "enum": ["panoramax_vlm", "mapillary_vlm", "phone_scan_vlm", "human_pr", "heuristic"]
+      "enum": ["phone_scan_vlm", "human_pr", "heuristic"]
     },
     "license": {
       "type": "string",
-      "enum": ["CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0"]
+      "enum": ["CC0-1.0", "CC-BY-4.0"]
     },
     "image_ref": { "type": ["string", "null"] },
     "captured_at": { "type": ["string", "null"], "format": "date" },

@@ -19,7 +19,7 @@ SCHEMAS_DIR = ROOT / "schemas"
 NZT_ATTRIBUTION_MARKER = "nacionalinė žemės tarnyba prie aplinkos ministerijos"
 AM_GRPK_ATTRIBUTION_MARKER = "lietuvos respublikos aplinkos ministerija"
 YEAR_RE = re.compile(r"\b20\d{2}\b")
-JUDU_RE = re.compile(r"\bjudu\b", re.IGNORECASE)
+JUDU_RE = re.compile(r"(?:^|[^a-z0-9])judu(?:$|[^a-z0-9])", re.IGNORECASE)
 
 
 def _reject_nonstandard_json_constant(token: str) -> None:
@@ -35,14 +35,36 @@ def load_validator(schema_name: str) -> Draft202012Validator:
     return Draft202012Validator(schema, format_checker=FormatChecker())
 
 
+def _has_share_alike_marker(*values: str) -> bool:
+    for val in values:
+        low = val.lower()
+        if "panoramax" in low or "cc-by-sa" in low:
+            return True
+    return False
+
+
+def _has_revocable_transit_marker(*values: str) -> bool:
+    for val in values:
+        if "stops.lt" in val.lower() or JUDU_RE.search(val):
+            return True
+    return False
+
+
+def _has_non_3d_transit_marker(*values: str) -> bool:
+    for val in values:
+        low = val.lower()
+        if "transit_stops" in low or "gtfs" in low or "visimarsrutai" in low:
+            return True
+    return False
+
+
 def validate_manifest_semantics(data: object, path: Path) -> list[str]:
-    """Enforce legal license-hygiene invariants on release manifests beyond JSON Schema structure."""
+    """Enforce pure CC-BY-4.0 legal license-hygiene invariants on release manifests."""
     if not isinstance(data, dict):
         return []
     errors: list[str] = []
 
     has_grpk_attr = False
-    has_ltsa_gtfs_attr = False
     core_attrs = data.get("attributions")
     if isinstance(core_attrs, list):
         for idx, attr in enumerate(core_attrs):
@@ -55,20 +77,19 @@ def validate_manifest_semantics(data: object, path: Path) -> list[str]:
             prov_low = prov.lower()
             if lic != "CC-BY-4.0":
                 errors.append(
-                    f"{path}: core attribution must be CC-BY-4.0, got {lic!r} (at attributions/{idx}/license)"
+                    f"{path}: attribution must be CC-BY-4.0, got {lic!r} (at attributions/{idx}/license)"
                 )
-            if (
-                "panoramax" in ds_low
-                or "panoramax" in prov_low
-                or "cc-by-sa" in ds_low
-                or "cc-by-sa" in prov_low
-            ):
+            if _has_share_alike_marker(ds, prov):
                 errors.append(
-                    f"{path}: share-alike/Panoramax dataset must be in companion_attributions, not core attributions (at attributions/{idx})"
+                    f"{path}: share-alike/Panoramax dataset is disallowed in pure CC-BY-4.0 release manifests (at attributions/{idx})"
                 )
-            if "stops.lt" in ds_low or "stops.lt" in prov_low or JUDU_RE.search(ds) or JUDU_RE.search(prov):
+            elif _has_revocable_transit_marker(ds, prov):
                 errors.append(
-                    f"{path}: static GTFS attribution must not use revocable JUDU/stops.lt terms; use LTSA CC-BY-4.0 (at attributions/{idx})"
+                    f"{path}: revocable JUDU/stops.lt dataset is disallowed in CC-BY-4.0 release manifests (at attributions/{idx})"
+                )
+            elif _has_non_3d_transit_marker(ds, prov):
+                errors.append(
+                    f"{path}: non-3D transit/GTFS dataset is disallowed in pure CC-BY-4.0 3D release manifests (at attributions/{idx})"
                 )
             if "lidar_dr_lt" in ds_low or "lidar dr lt" in ds_low:
                 if "©" not in prov or NZT_ATTRIBUTION_MARKER not in prov_low or not YEAR_RE.search(prov):
@@ -83,12 +104,6 @@ def validate_manifest_semantics(data: object, path: Path) -> list[str]:
                     errors.append(
                         f"{path}: GRPK attribution must credit '© Lietuvos Respublikos aplinkos ministerija' and SSVA (at attributions/{idx}/provider)"
                     )
-            if (
-                "gtfs" in ds_low
-                and ("ltsa" in prov_low or "lietuvos transporto saugos administracija" in prov_low)
-                and "data.gov.lt/datasets/1929" in prov_low
-            ):
-                has_ltsa_gtfs_attr = True
 
     core_names: set[str] = set()
     core_arts = data.get("artifacts")
@@ -99,68 +114,25 @@ def validate_manifest_semantics(data: object, path: Path) -> list[str]:
             name = str(art.get("name") or "")
             url = str(art.get("url") or "")
             if name in core_names:
-                errors.append(f"{path}: duplicate core artifact name {name!r} (at artifacts/{idx}/name)")
+                errors.append(f"{path}: duplicate artifact name {name!r} (at artifacts/{idx}/name)")
             core_names.add(name)
-            if "panoramax" in name.lower() or "panoramax" in url.lower():
+            if _has_share_alike_marker(name, url):
                 errors.append(
-                    f"{path}: share-alike Panoramax artifact {name!r} must be in companion_artifacts, not core artifacts (at artifacts/{idx})"
+                    f"{path}: share-alike Panoramax artifact {name!r} is disallowed in pure CC-BY-4.0 release manifests (at artifacts/{idx})"
+                )
+            elif _has_revocable_transit_marker(name, url):
+                errors.append(
+                    f"{path}: revocable JUDU/stops.lt artifact {name!r} is disallowed in pure CC-BY-4.0 release manifests (at artifacts/{idx})"
+                )
+            elif _has_non_3d_transit_marker(name, url):
+                errors.append(
+                    f"{path}: non-3D transit/GTFS artifact {name!r} is disallowed in pure CC-BY-4.0 3D release manifests (at artifacts/{idx})"
                 )
 
     if ("buildings.parquet" in core_names or "building_walls.parquet" in core_names) and not has_grpk_attr:
         errors.append(
             f"{path}: core buildings/walls artifact requires a matching GRPK CC-BY-4.0 attribution (at attributions)"
         )
-    if "transit_stops.parquet" in core_names and not has_ltsa_gtfs_attr:
-        errors.append(
-            f"{path}: core transit_stops.parquet artifact requires a matching LTSA GTFS CC-BY-4.0 attribution citing data.gov.lt/datasets/1929 (at attributions)"
-        )
-
-    comp_attrs = data.get("companion_attributions")
-    comp_arts = data.get("companion_artifacts")
-    comp_attr_list = comp_attrs if isinstance(comp_attrs, list) else []
-    comp_attr_licenses = {
-        str(a.get("license") or "")
-        for a in comp_attr_list
-        if isinstance(a, dict)
-    }
-    has_panoramax_comp_attr = any(
-        isinstance(a, dict)
-        and str(a.get("license") or "") == "CC-BY-SA-4.0"
-        and (
-            "panoramax" in str(a.get("dataset") or "").lower()
-            or "panoramax" in str(a.get("provider") or "").lower()
-        )
-        for a in comp_attr_list
-    )
-    comp_names: set[str] = set()
-    if isinstance(comp_arts, list) and comp_arts:
-        if not comp_attr_list:
-            errors.append(
-                f"{path}: companion_artifacts present without matching companion_attributions (at companion_attributions)"
-            )
-        for idx, art in enumerate(comp_arts):
-            if not isinstance(art, dict):
-                continue
-            name = str(art.get("name") or "")
-            url = str(art.get("url") or "")
-            lic = str(art.get("license") or "")
-            if name in core_names:
-                errors.append(
-                    f"{path}: companion artifact {name!r} must not also appear in core artifacts (at companion_artifacts/{idx}/name)"
-                )
-            if name in comp_names:
-                errors.append(
-                    f"{path}: duplicate companion artifact name {name!r} (at companion_artifacts/{idx}/name)"
-                )
-            comp_names.add(name)
-            if lic and comp_attr_licenses and lic not in comp_attr_licenses:
-                errors.append(
-                    f"{path}: companion artifact license {lic!r} has no matching companion_attributions entry (at companion_artifacts/{idx}/license)"
-                )
-            if ("panoramax" in name.lower() or "panoramax" in url.lower()) and comp_attr_list and not has_panoramax_comp_attr:
-                errors.append(
-                    f"{path}: Panoramax companion artifact {name!r} requires a matching Panoramax CC-BY-SA-4.0 entry in companion_attributions (at companion_attributions)"
-                )
 
     return errors
 

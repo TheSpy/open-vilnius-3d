@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Export live GeoParquet layers (EPSG:3346/4326) to compact WGS84 GeoJSON for viewer/.
+"""Export live CC-BY-4.0 GeoParquet 3D building layers (EPSG:3346) to compact WGS84 GeoJSON for viewer/.
 
-Reads data/parquet/{buildings,transit_stops,panoramax_images}.parquet plus
-config/pilot_tile.json and examples/sample_{proposal,scan}.json, writing
-viewer/data/*.geojson (gitignored).
+Reads data/parquet/buildings.parquet plus config/pilot_tile.json (and optional derived CC-BY-4.0
+LiDAR heights CSV / LoD2.2 OVL2 mesh), writing viewer/data/{buildings.geojson,overlays.json} (gitignored).
 
 Note: Building heights in viewer output are clearly marked `height_source: "estimated_from_rc_use"`
 until Lidar_DR_LT LAZ sheets are processed.
@@ -383,67 +382,8 @@ def export_all(
         encoding="utf-8",
     )
 
-    # 2. GTFS transit stops
-    s_rows = con.execute(
-        """
-        SELECT stop_id, stop_name, route_count, routes_csv, scheduled_stop_events, lon, lat
-        FROM read_parquet(?)
-        """,
-        [str(parquet_dir / "transit_stops.parquet")],
-    ).fetchall()
-    s_feats = [
-        {
-            "type": "Feature",
-            "properties": {
-                "stop_id": sid,
-                "stop_name": name,
-                "route_count": int(rcnt),
-                "routes_csv": rcsv,
-                "scheduled_stop_events": int(evts),
-            },
-            "geometry": {"type": "Point", "coordinates": [float(lon), float(lat)]},
-        }
-        for sid, name, rcnt, rcsv, evts, lon, lat in s_rows
-    ]
-    (out_dir / "transit_stops.geojson").write_text(
-        json.dumps({"type": "FeatureCollection", "features": s_feats}, separators=(",", ":")),
-        encoding="utf-8",
-    )
-
-    # 3. Panoramax street imagery points
-    p_rows = con.execute(
-        """
-        SELECT image_id, captured_at, azimuth_deg, producer, license, camera_model, asset_hd_url, lon, lat
-        FROM read_parquet(?)
-        """,
-        [str(parquet_dir / "panoramax_images.parquet")],
-    ).fetchall()
-    p_feats = [
-        {
-            "type": "Feature",
-            "properties": {
-                "image_id": iid,
-                "captured_at": (cap or "")[:10],
-                "azimuth_deg": az,
-                "producer": prod or "unknown",
-                "license": lic or "CC-BY-SA-4.0",
-                "camera_model": cam or "",
-                "asset_hd_url": hd or "",
-            },
-            "geometry": {"type": "Point", "coordinates": [float(lon), float(lat)]},
-        }
-        for iid, cap, az, prod, lic, cam, hd, lon, lat in p_rows
-    ]
-    (out_dir / "panoramax.geojson").write_text(
-        json.dumps({"type": "FeatureCollection", "features": p_feats}, separators=(",", ":")),
-        encoding="utf-8",
-    )
-
-    # 4. Pilot tile bbox + Sample Proposal + Sample Scan footprint
+    # 2. Pilot tile 2.1 km² coverage boundary & optional LoD2.2 mesh metadata
     w, s, e, n = cfg["bbox_wgs84"]
-    sample_prop = json.loads((ROOT / "examples" / "sample_proposal.json").read_text(encoding="utf-8"))
-    sample_scan = json.loads((ROOT / "examples" / "sample_scan.json").read_text(encoding="utf-8"))
-
     overlays = {
         "pilot_tile": {
             "type": "FeatureCollection",
@@ -452,61 +392,6 @@ def export_all(
                     "type": "Feature",
                     "properties": {"tile_id": cfg["tile_id"], "name": cfg["name"], "area_km2": cfg["area_km2"]},
                     "geometry": {"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]},
-                }
-            ],
-        },
-        "proposal": {
-            "type": "FeatureCollection",
-            "features": [
-                {
-                    "type": "Feature",
-                    "properties": {
-                        "kind": "clip_volume",
-                        "slug": sample_prop["slug"],
-                        "title": sample_prop["title"],
-                        "summary": sample_prop["summary"],
-                        "z_min_m": sample_prop["clip_volume_wgs84"]["z_min_m"],
-                        "z_max_m": sample_prop["clip_volume_wgs84"]["z_max_m"],
-                        "height_m": 11.0,
-                    },
-                    "geometry": {
-                        "type": "Polygon",
-                        "coordinates": [sample_prop["clip_volume_wgs84"]["polygon_wgs84"]],
-                    },
-                },
-                {
-                    "type": "Feature",
-                    "properties": {
-                        "kind": "corridor",
-                        "slug": sample_prop["slug"],
-                        "title": "Proposed Tram/Metro Alignment (Sample PR Overlay)",
-                    },
-                    "geometry": {
-                        "type": "LineString",
-                        "coordinates": [
-                            [25.2768, 54.6961],
-                            [25.2799, 54.6933],
-                            [25.2802, 54.69235],
-                            [25.2805, 54.6908],
-                            [25.2801, 54.6878],
-                            [25.2845, 54.6858],
-                        ],
-                    },
-                },
-            ],
-        },
-        "sample_scan": {
-            "type": "FeatureCollection",
-            "features": [
-                {
-                    "type": "Feature",
-                    "properties": {
-                        "scan_id": sample_scan["scan_id"],
-                        "capture_method": sample_scan["capture_method"],
-                        "icp_rmse_m": sample_scan["alignment"]["icp_rmse_m"],
-                        "status": "example_placeholder",
-                    },
-                    "geometry": {"type": "Polygon", "coordinates": [sample_scan["clip_polygon_wgs84"]]},
                 }
             ],
         },
@@ -524,7 +409,7 @@ def export_all(
         tmp_mesh.write_bytes(lod2_mesh_bytes)
         os.replace(tmp_mesh, dst_mesh)
 
-    # 5. Optional viewer provenance manifest (semantically deduplicated CC-BY-4.0 Lidar_DR_LT & LoD2.2 attribution)
+    # 3. Optional viewer provenance manifest (semantically deduplicated CC-BY-4.0 Lidar_DR_LT & LoD2.2 attribution)
     if manifest_data is not None:
         attrs = manifest_data.setdefault("attributions", [])
         to_add: list[dict] = []
@@ -556,8 +441,6 @@ def export_all(
         "buildings_lidar_height": lidar_matched,
         "buildings_lidar_from_csv": csv_matched,
         "lod2_triangles": int(lod2_info["triangles"]) if lod2_info else 0,
-        "transit_stops": len(s_feats),
-        "panoramax": len(p_feats),
     }
 
 

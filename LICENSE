@@ -24,5 +24,5 @@ SOFTWARE.
 Note on Data Licensing:
 This MIT license covers the source code, schemas, notebooks, and viewer in this
 repository. Geospatial datasets and contributed 3D scans carry their own explicit
-upstream or per-scan licenses (`CC0-1.0`, `CC-BY-4.0`, or `CC-BY-SA-4.0` for
-Panoramax-derived metadata) recorded in `manifest.json` and each scan record.
+upstream or per-scan licenses (`CC0-1.0` or `CC-BY-4.0`) recorded in
+`manifest.json` and each scan record.

@@ -745,8 +745,6 @@ def test_optional_live_geoparquet_if_present() -> None:
     for name, expected_crs_code in [
         ("buildings.parquet", "3346"),
         ("building_walls.parquet", "3346"),
-        ("transit_stops.parquet", "4326"),
-        ("panoramax_images.parquet", "4326"),
     ]:
         pf = pq.read_metadata(pdir / name)
         geo = json.loads(pf.metadata[b"geo"].decode("utf-8"))
@@ -887,11 +885,16 @@ def test_review_scan_preview_only_and_hash_tamper_rejection(tmp_path: Path) -> N
     assert p_bad.returncode != 0 and p_bad.returncode != 2
 
 
-def test_serve_viewer_spz_path_sanitization() -> None:
+def test_serve_viewer_spz_path_sanitization(tmp_path: Path) -> None:
     from pipeline.serve_viewer import resolve_local_scan_paths
 
-    for bad in ("../etc/passwd", "scan/../../secret", "BAD_UPPER", "a", "foo;rm -rf"):
-        assert resolve_local_scan_paths(bad) is None
+    scan_dir = tmp_path / "data" / "review_out" / "vilnius_test_scan"
+    scan_dir.mkdir(parents=True)
+    (scan_dir / "vilnius_test_scan.spz").write_bytes(b"SPZ")
+    assert resolve_local_scan_paths("vilnius_test_scan", root=tmp_path) is not None
+
+    for bad in ("../etc/passwd", "scan/../../secret", "BAD_UPPER", "a", "foo;rm -rf", "vilnius_test_scan\n"):
+        assert resolve_local_scan_paths(bad, root=tmp_path) is None
 
 
 def test_github_pages_static_safety_and_workflows() -> None:
@@ -1372,16 +1375,6 @@ def test_enrich_buildings_with_lidar_and_export_viewer(tmp_path: Path) -> None:
         pdir / "buildings.parquet",
         "EPSG:3346",
     )
-    write_geoparquet(
-        [{"stop_id": "1", "stop_name": "Test", "route_count": 1, "routes_csv": "1", "scheduled_stop_events": 10, "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
-        pdir / "transit_stops.parquet",
-        "EPSG:4326",
-    )
-    write_geoparquet(
-        [{"image_id": "1", "captured_at": "2026-01-01", "azimuth_deg": 0.0, "producer": "t", "license": "CC-BY-SA-4.0", "camera_model": "c", "asset_hd_url": "", "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
-        pdir / "panoramax_images.parquet",
-        "EPSG:4326",
-    )
 
     # Create synthetic .las file with ground (class 2, z=100.0) and B1 roof (class 6, z=118.5)
     rng = np.random.default_rng(11)
@@ -1498,16 +1491,6 @@ def test_derived_heights_csv_roundtrip_precedence_manifest_and_fail_closed(tmp_p
         ],
         pdir / "buildings.parquet",
         "EPSG:3346",
-    )
-    write_geoparquet(
-        [{"stop_id": "1", "stop_name": "T", "route_count": 1, "routes_csv": "1", "scheduled_stop_events": 1, "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
-        pdir / "transit_stops.parquet",
-        "EPSG:4326",
-    )
-    write_geoparquet(
-        [{"image_id": "1", "captured_at": "2026-01-01", "azimuth_deg": 0.0, "producer": "t", "license": "CC-BY-SA-4.0", "camera_model": "c", "asset_hd_url": "", "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
-        pdir / "panoramax_images.parquet",
-        "EPSG:4326",
     )
     manifest_in = pdir / "manifest.json"
     manifest_in.write_text((ROOT / "examples" / "sample_manifest.json").read_text(encoding="utf-8"), encoding="utf-8")
@@ -1911,16 +1894,6 @@ def test_lod2_concave_hole_triangulation_ovl2_roundtrip_and_cityjson_pack(tmp_pa
         pdir / "buildings.parquet",
         "EPSG:3346",
     )
-    write_geoparquet(
-        [{"stop_id": "1", "stop_name": "T", "route_count": 1, "routes_csv": "1", "scheduled_stop_events": 1, "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
-        pdir / "transit_stops.parquet",
-        "EPSG:4326",
-    )
-    write_geoparquet(
-        [{"image_id": "1", "captured_at": "2026-01-01", "azimuth_deg": 0.0, "producer": "t", "license": "CC-BY-SA-4.0", "camera_model": "c", "asset_hd_url": "", "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
-        pdir / "panoramax_images.parquet",
-        "EPSG:4326",
-    )
     man_in = pdir / "manifest.json"
     man_in.write_text((ROOT / "examples" / "sample_manifest.json").read_text(encoding="utf-8"), encoding="utf-8")
 
@@ -1928,6 +1901,9 @@ def test_lod2_concave_hole_triangulation_ovl2_roundtrip_and_cityjson_pack(tmp_pa
     assert counts["lod2_triangles"] == 8
     assert (vdir / "test_lod2.ovl2").is_file()
     ov = json.loads((vdir / "overlays.json").read_text(encoding="utf-8"))
+    assert set(ov.keys()) == {"pilot_tile", "config", "lod2_mesh"}
+    assert not (vdir / "transit_stops.geojson").exists()
+    assert not (vdir / "panoramax.geojson").exists()
     assert ov["lod2_mesh"]["file"] == "data/test_lod2.ovl2" and ov["lod2_mesh"]["triangles"] == 8
     assert ov["lod2_mesh"]["covered_buildings"] == 1
     assert ov["lod2_mesh"]["uncovered_building_ids"] == ["grpk:UNCOVERED-1"]
@@ -2023,23 +1999,17 @@ def test_lod2_concave_hole_triangulation_ovl2_roundtrip_and_cityjson_pack(tmp_pa
         pdir_disjoint / "buildings.parquet",
         "EPSG:3346",
     )
-    (pdir_disjoint / "transit_stops.parquet").write_bytes((pdir / "transit_stops.parquet").read_bytes())
-    (pdir_disjoint / "panoramax_images.parquet").write_bytes((pdir / "panoramax_images.parquet").read_bytes())
     vdir_zero_cov = tmp_path / "vdir_zero_cov"
     with pytest.raises(ValueError, match="LoD2 mesh building-ID coverage gate failed"):
         export_all(pdir_disjoint, vdir_zero_cov, ROOT / "config" / "pilot_tile.json", lod2_mesh=out_ovl2, min_lod2_coverage=0.0)
     assert not (vdir_zero_cov / "buildings.geojson").exists()
 
 
-def test_legal_attribution_ltsa_gtfs_and_manifest_license_hygiene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_legal_attribution_and_pure_cc_by_manifest_hygiene(tmp_path: Path) -> None:
     import copy
-    import io
 
     from pipeline.enrich_lidar_heights import LIDAR_RAW_ATTRIBUTION, enrich_buildings_with_lidar
     from pipeline.export_viewer_data import LIDAR_DERIVED_ATTRIBUTION, LOD2_DERIVED_ATTRIBUTION, export_all
-    from pipeline.fetch_open_data import fetch_gtfs_stops_in_bbox, verify_panoramax_licenses
-    from pipeline.serve_viewer import LIVE_GPS_URL
-    from shapely.geometry import Point
 
     nzt_credit = "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025"
     am_credit = "© Lietuvos Respublikos aplinkos ministerija"
@@ -2073,100 +2043,38 @@ def test_legal_attribution_ltsa_gtfs_and_manifest_license_hygiene(tmp_path: Path
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert am_credit in text, f"Missing AM GRPK attribution in {rel}"
 
-    # Visible mobile/touch HUD attribution + accurate local live-fetch proxy wording
+    # Visible HUD attribution + zero Panoramax / GTFS / live-transit / CC-BY-SA baggage
     idx_text = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
     assert 'id="data-attribution"' in idx_text
     assert 'href="data/manifest.json"' in idx_text
-    assert "Lietuvos transporto saugos administracija (LTSA)" in idx_text
-    assert "Panoramax Contributors" in idx_text
-    for rel in ("pipeline/serve_viewer.py", "README.md", "viewer/index.html"):
-        rel_low = (ROOT / rel).read_text(encoding="utf-8").lower()
-        assert "local live-fetch proxy" in rel_low, f"Missing local live-fetch proxy wording in {rel}"
-        assert "client-side live-fetch" not in rel_low, f"Stale client-side live-fetch wording in {rel}"
-
-    # 2. Static GTFS uses LTSA CC-BY-4.0 (NOT JUDU stops.lt); local live GPS proxy URL stays untouched
-    cfg = strict_json_loads((ROOT / "config" / "pilot_tile.json").read_text(encoding="utf-8"))
-    assert cfg["endpoints"]["vilnius_gtfs_zip"] == "https://www.visimarsrutai.lt/gtfs/VilniausM.zip"
-    assert "stops.lt" not in cfg["endpoints"]["vilnius_gtfs_zip"]
-    assert LIVE_GPS_URL == "https://www.stops.lt/vilnius/gps_full.txt"
-
-    # Unapproved static GTFS endpoint (e.g. legacy stops.lt) must fail closed BEFORE any HTTP fetch
-    def _fail_if_called(url: str, timeout: int = 45) -> bytes:
-        raise AssertionError(f"http_get must not be called for unapproved static GTFS URL {url!r}")
-
-    monkeypatch.setattr("pipeline.fetch_open_data.http_get", _fail_if_called)
-    with pytest.raises(ValueError, match="Unapproved static GTFS URL"):
-        fetch_gtfs_stops_in_bbox("https://www.stops.lt/vilnius/vilnius/gtfs.zip", cfg["bbox_wgs84"])
-
-    # Offline test of fetch_gtfs_stops_in_bbox with realistic LTSA VilniausM.zip schema
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr(
-            "stops.txt",
-            "stop_id,stop_name,stop_lat,stop_lon,stop_code,stop_desc\n"
-            "59_5244,Žaliasis tiltas,54.692340,25.280030,,link centro\n"
-            "59_1004,Televizijos bokštas,54.690920,25.214860,,outside bbox\n",
-        )
-        zf.writestr(
-            "routes.txt",
-            "agency_id,route_id,route_short_name,route_type\n"
-            "59,59_100,1G,3\n"
-            "59,59_200,10,3\n",
-        )
-        zf.writestr(
-            "trips.txt",
-            "route_id,trip_id,service_id\n"
-            "59_100,59_T1,S1\n"
-            "59_100,59_T2,S1\n"
-            "59_200,59_T3,S1\n",
-        )
-        zf.writestr(
-            "stop_times.txt",
-            "trip_id,stop_id,stop_sequence\n"
-            "59_T1,59_5244,1\n"
-            "59_T2,59_5244,1\n"
-            "59_T3,59_5244,2\n"
-            "59_T1,59_1004,3\n",
-        )
-    monkeypatch.setattr("pipeline.fetch_open_data.http_get", lambda url, timeout=45: buf.getvalue())
-    gtfs_rows = fetch_gtfs_stops_in_bbox(cfg["endpoints"]["vilnius_gtfs_zip"], cfg["bbox_wgs84"])
-    assert len(gtfs_rows) == 1
-    assert gtfs_rows[0]["stop_id"] == "59_5244"
-    assert gtfs_rows[0]["stop_name"] == "Žaliasis tiltas"
-    assert gtfs_rows[0]["stop_code"] is None
-    assert gtfs_rows[0]["route_count"] == 2
-    assert gtfs_rows[0]["routes_csv"] == "10,1G"
-    assert gtfs_rows[0]["scheduled_stop_events"] == 3
-
-    # Panoramax per-row license verification fails closed on missing, blank, or unexpected licenses
-    verify_panoramax_licenses([{"license": "CC-BY-SA-4.0"}, {"license": "CC-BY-SA-4.0"}])
-    for bad_rows in (
-        [{"license": "CC-BY-SA-4.0"}, {"license": "etalab-2.0"}],
-        [{"license": "CC-BY-SA-4.0"}, {"license": None}],
-        [{"license": "CC-BY-SA-4.0"}, {"license": ""}],
-        [{"license": "CC-BY-SA-4.0"}, {}],
+    for rel in (
+        "config/pilot_tile.json",
+        "pipeline/fetch_open_data.py",
+        "pipeline/export_viewer_data.py",
+        "pipeline/serve_viewer.py",
+        "examples/sample_manifest.json",
+        "viewer/index.html",
     ):
-        with pytest.raises(ValueError, match="Unexpected or missing Panoramax row license"):
-            verify_panoramax_licenses(bad_rows)
+        rel_low = (ROOT / rel).read_text(encoding="utf-8").lower()
+        for forbidden in ("panoramax", "cc-by-sa", "stops.lt", "visimarsrutai", "transit_stops", "live-transit"):
+            assert forbidden not in rel_low, f"Unexpected removed dataset marker {forbidden!r} in {rel}"
 
-    # 3. Sample manifest cleanly segregates CC-BY-SA-4.0 Panoramax from CC-BY-4.0 core
+    # 2. Config endpoints keep ONLY pure CC-BY-4.0 INSPIRE GRPK + RC building layers
+    cfg = strict_json_loads((ROOT / "config" / "pilot_tile.json").read_text(encoding="utf-8"))
+    assert set(cfg["endpoints"].keys()) == {
+        "inspire_wfs_base",
+        "grpk_building_polygon_typename",
+        "rc_building_point_typename",
+    }
+
+    # 3. Sample manifest is strictly pure CC-BY-4.0 (no companion share-alike arrays)
     sample_man = strict_json_loads((ROOT / "examples" / "sample_manifest.json").read_text(encoding="utf-8"))
     assert validate_json_file(ROOT / "examples" / "sample_manifest.json", "manifest.schema.json") == []
     assert all(a["license"] == "CC-BY-4.0" for a in sample_man["attributions"])
     assert all(a["license"] == "CC-BY-4.0" for a in sample_man["artifacts"])
-    assert all("panoramax" not in a["dataset"].lower() for a in sample_man["attributions"])
-    assert all("panoramax" not in a["name"].lower() for a in sample_man["artifacts"])
-    assert any("data.gov.lt/datasets/1929/" in a["provider"] for a in sample_man["attributions"])
-    assert any(
-        "panoramax" in a["dataset"].lower() and a["license"] == "CC-BY-SA-4.0"
-        for a in sample_man["companion_attributions"]
-    )
-    assert any(
-        a["name"] == "panoramax_images.parquet" and a["license"] == "CC-BY-SA-4.0"
-        for a in sample_man["companion_artifacts"]
-    )
+    assert "companion_attributions" not in sample_man and "companion_artifacts" not in sample_man
 
-    # 4. Schema + semantic validator reject every license-contamination / bad-attribution regression with isolated rule matches
+    # 4. Schema + semantic validator reject every license-contamination / bad-attribution regression
     def _write_and_validate(mutated: dict, name: str) -> list[str]:
         p = tmp_path / f"{name}.json"
         p.write_text(json.dumps(mutated, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -2175,24 +2083,21 @@ def test_legal_attribution_ltsa_gtfs_and_manifest_license_hygiene(tmp_path: Path
     def _find_attr(man: dict, needle: str) -> dict:
         return next(a for a in man["attributions"] if needle in a["dataset"].lower())
 
-    bad_cases: list[tuple[str, dict, str, bool]] = []  # (name, payload, expected_substr, expect_single_err)
+    bad_cases: list[tuple[str, dict, str, bool]] = []
 
     m_sa = copy.deepcopy(sample_man)
     m_sa["attributions"].append({"dataset": "Panoramax", "provider": "Panoramax", "license": "CC-BY-SA-4.0"})
-    bad_cases.append(("cc_by_sa_in_core", m_sa, "core attribution must be CC-BY-4.0", False))
+    bad_cases.append(("cc_by_sa_in_core", m_sa, "attribution must be CC-BY-4.0", False))
 
     m_od = copy.deepcopy(sample_man)
     m_od["attributions"].append({"dataset": "Vilnius GTFS", "provider": "JUDU / stops.lt", "license": "Open Data"})
-    bad_cases.append(("open_data_in_core", m_od, "core attribution must be CC-BY-4.0", False))
+    bad_cases.append(("open_data_in_core", m_od, "attribution must be CC-BY-4.0", False))
 
     m_pano_fake = copy.deepcopy(sample_man)
     m_pano_fake["attributions"].append({"dataset": "Panoramax Metadata", "provider": "Panoramax", "license": "CC-BY-4.0"})
-    bad_cases.append(("panoramax_relabelled_cc_by", m_pano_fake, "share-alike/Panoramax dataset must be in companion_attributions", True))
+    bad_cases.append(("panoramax_relabelled_cc_by", m_pano_fake, "share-alike/Panoramax dataset is disallowed", True))
 
-    # Isolated Panoramax-in-core-artifacts test (no companion lists + valid CC-BY-4.0 license so ONLY the core-artifact Panoramax guard fires)
     m_pano_art = copy.deepcopy(sample_man)
-    del m_pano_art["companion_artifacts"]
-    del m_pano_art["companion_attributions"]
     m_pano_art["artifacts"].append(
         {
             "name": "panoramax_images.parquet",
@@ -2209,7 +2114,74 @@ def test_legal_attribution_ltsa_gtfs_and_manifest_license_hygiene(tmp_path: Path
     m_judu["attributions"].append({"dataset": "Vilnius GTFS", "provider": "JUDU / stops.lt", "license": "CC-BY-4.0"})
     bad_cases.append(("judu_stops_lt_in_core", m_judu, "revocable JUDU/stops.lt", True))
 
-    # In-place mutations isolating each NŽT and GRPK rule without dropping sibling attributions
+    m_ltsa_gtfs = copy.deepcopy(sample_man)
+    m_ltsa_gtfs["attributions"].append(
+        {
+            "dataset": "Vilnius Public Transport GTFS (VilniausM.zip)",
+            "provider": "LTSA / visimarsrutai.lt (data.gov.lt/datasets/1929/)",
+            "license": "CC-BY-4.0",
+        }
+    )
+    bad_cases.append(("ltsa_gtfs_attribution_in_core", m_ltsa_gtfs, "non-3D transit/GTFS dataset", True))
+
+    m_stops_art = copy.deepcopy(sample_man)
+    m_stops_art["artifacts"].append(
+        {
+            "name": "vilnius_feed.parquet",
+            "format": "geoparquet",
+            "url": "https://www.stops.lt/vilnius/vilnius/feed.zip",
+            "sha256": "2" * 64,
+            "size_bytes": 8801,
+            "license": "CC-BY-4.0",
+        }
+    )
+    bad_cases.append(("stops_lt_artifact_url_in_core", m_stops_art, "revocable JUDU/stops.lt artifact", True))
+
+    m_judu_art = copy.deepcopy(sample_man)
+    m_judu_art["artifacts"].append(
+        {
+            "name": "judu_realtime.parquet",
+            "format": "geoparquet",
+            "url": "https://cdn.open-vilnius-3d.example/releases/v2026.1/realtime.parquet",
+            "sha256": "3" * 64,
+            "size_bytes": 512,
+            "license": "CC-BY-4.0",
+        }
+    )
+    bad_cases.append(("judu_artifact_name_in_core", m_judu_art, "revocable JUDU/stops.lt artifact", True))
+
+    m_transit_art = copy.deepcopy(sample_man)
+    m_transit_art["artifacts"].append(
+        {
+            "name": "transit_stops.parquet",
+            "format": "geoparquet",
+            "url": "https://cdn.open-vilnius-3d.example/releases/v2026.1/layer_a.parquet",
+            "sha256": "4" * 64,
+            "size_bytes": 8801,
+            "license": "CC-BY-4.0",
+        }
+    )
+    bad_cases.append(("transit_stops_artifact_name_only", m_transit_art, "non-3D transit/GTFS artifact", True))
+
+    m_gtfs_art = copy.deepcopy(sample_man)
+    m_gtfs_art["artifacts"].append(
+        {
+            "name": "layer_b.parquet",
+            "format": "geoparquet",
+            "url": "https://cdn.open-vilnius-3d.example/releases/v2026.1/vilnius_gtfs.parquet",
+            "sha256": "5" * 64,
+            "size_bytes": 4096,
+            "license": "CC-BY-4.0",
+        }
+    )
+    bad_cases.append(("gtfs_artifact_url_only", m_gtfs_art, "non-3D transit/GTFS artifact", True))
+
+    m_comp_disallowed = copy.deepcopy(sample_man)
+    m_comp_disallowed["companion_attributions"] = [
+        {"dataset": "Panoramax", "provider": "Panoramax", "license": "CC-BY-SA-4.0"}
+    ]
+    bad_cases.append(("companion_field_disallowed", m_comp_disallowed, "Additional properties are not allowed", True))
+
     m_nzt = copy.deepcopy(sample_man)
     _find_attr(m_nzt, "lidar_dr_lt")["provider"] = "SSVA / geoportal.lt"
     bad_cases.append(("lidar_missing_nzt", m_nzt, "Nacionalinė žemės tarnyba prie Aplinkos ministerijos", True))
@@ -2234,39 +2206,13 @@ def test_legal_attribution_ltsa_gtfs_and_manifest_license_hygiene(tmp_path: Path
     m_missing_grpk["attributions"] = [a for a in m_missing_grpk["attributions"] if "grpk" not in a["dataset"].lower()]
     bad_cases.append(("missing_grpk_attribution_for_buildings", m_missing_grpk, "core buildings/walls artifact requires a matching GRPK", True))
 
-    m_missing_ltsa = copy.deepcopy(sample_man)
-    m_missing_ltsa["attributions"] = [a for a in m_missing_ltsa["attributions"] if "gtfs" not in a["dataset"].lower()]
-    bad_cases.append(("missing_ltsa_attribution_for_stops", m_missing_ltsa, "core transit_stops.parquet artifact requires a matching LTSA GTFS", True))
-
     m_no_lic = copy.deepcopy(sample_man)
     del m_no_lic["artifacts"][0]["license"]
     bad_cases.append(("core_artifact_missing_license", m_no_lic, "'license' is a required property", True))
 
     m_dup_core = copy.deepcopy(sample_man)
     m_dup_core["artifacts"].append(copy.deepcopy(m_dup_core["artifacts"][0]))
-    bad_cases.append(("duplicate_core_artifact", m_dup_core, "duplicate core artifact name", True))
-
-    m_dup_comp_self = copy.deepcopy(sample_man)
-    m_dup_comp_self["companion_artifacts"].append(copy.deepcopy(m_dup_comp_self["companion_artifacts"][0]))
-    bad_cases.append(("duplicate_companion_artifact", m_dup_comp_self, "duplicate companion artifact name", True))
-
-    m_orphan_comp = copy.deepcopy(sample_man)
-    del m_orphan_comp["companion_attributions"]
-    bad_cases.append(("companion_artifact_without_attribution", m_orphan_comp, "without matching companion_attributions", True))
-
-    m_unmatched_pano_comp = copy.deepcopy(sample_man)
-    m_unmatched_pano_comp["companion_attributions"] = [
-        {"dataset": "Other Share-Alike Layer", "provider": "Other Contributors", "license": "CC-BY-SA-4.0"}
-    ]
-    bad_cases.append(("panoramax_companion_unmatched_attribution", m_unmatched_pano_comp, "requires a matching Panoramax CC-BY-SA-4.0 entry", True))
-
-    m_overlap_comp = copy.deepcopy(sample_man)
-    m_overlap_comp["companion_artifacts"][0]["name"] = "buildings.parquet"
-    bad_cases.append(("overlap_core_and_companion_artifact", m_overlap_comp, "must not also appear in core artifacts", True))
-
-    m_bad_comp_lic = copy.deepcopy(sample_man)
-    m_bad_comp_lic["companion_attributions"][0]["license"] = "Open Data"
-    bad_cases.append(("open_data_in_companion", m_bad_comp_lic, "'Open Data' is not one of ['CC-BY-SA-4.0']", False))
+    bad_cases.append(("duplicate_core_artifact", m_dup_core, "duplicate artifact name", True))
 
     for cname, payload, expected_substr, expect_single in bad_cases:
         errs = _write_and_validate(payload, cname)
@@ -2285,16 +2231,6 @@ def test_legal_attribution_ltsa_gtfs_and_manifest_license_hygiene(tmp_path: Path
         [{"building_id": "grpk:C1", "rc_use_title": "Culture", "footprint_area_m2": 50.0, "wall_count": 4, "number_of_dwellings": None, "grpk_version": "2026-11-29Z", "geometry": Polygon([(582500, 6062500), (582510, 6062500), (582510, 6062508), (582500, 6062508)])}],
         pdir / "buildings.parquet",
         "EPSG:3346",
-    )
-    write_geoparquet(
-        [{"stop_id": "59_5244", "stop_name": "Žaliasis tiltas", "route_count": 2, "routes_csv": "10,1G", "scheduled_stop_events": 3, "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
-        pdir / "transit_stops.parquet",
-        "EPSG:4326",
-    )
-    write_geoparquet(
-        [{"image_id": "1", "captured_at": "2026-01-01", "azimuth_deg": 0.0, "producer": "t", "license": "CC-BY-SA-4.0", "camera_model": "c", "asset_hd_url": "", "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
-        pdir / "panoramax_images.parquet",
-        "EPSG:4326",
     )
     bad_man_path = pdir / "bad_manifest.json"
     bad_man_path.write_text(json.dumps(m_sa), encoding="utf-8")
@@ -2687,23 +2623,23 @@ def test_published_scans_catalog_and_sync_pipeline(tmp_path: Path, monkeypatch: 
     with pytest.raises(ValueError, match="release_tag is invalid"):
         validate_published_catalog({"schema_version": "1.0.0", "scans": [bad_tag_nl]})
 
-    # Redesigned Map-First Floating Chrome viewer/index.html invariants
+    # Redesigned Map-First Floating Chrome viewer/index.html invariants (pure CC-BY-4.0 3D + 3DGS)
     assert 'id="hud-spotlight"' in idx_html and 'id="hud-layers"' in idx_html
     assert 'id="btn-toggle-layers"' in idx_html and 'id="btn-toggle-spotlight"' in idx_html
     assert '<details class="ref-drawer" id="ref-compare-drawer">' in idx_html
     assert 'id="lyr-scans" checked />' in idx_html and 'id="lyr-pilot-tile" checked />' in idx_html
-    assert 'id="lyr-stops" />' in idx_html and 'id="lyr-stops" checked' not in idx_html
-    assert 'id="lyr-pano" />' in idx_html and 'id="lyr-pano" checked' not in idx_html
-    assert 'id="row-live-transit" hidden' in idx_html
     assert "published-scans-corridors" in idx_html and "scan-map-pin" in idx_html
     assert "safeHttpsUrl" in idx_html and "safeViewerUrl" in idx_html
     assert "@media (max-width: 900px)" in idx_html
-    # Removed legacy placeholder & duplicate-banner clutter
+    # Removed legacy placeholder, transit, Panoramax, and duplicate-banner clutter
     for removed in (
         "Scan Slot: Municipality",
         "Proposal: Žaliasis tiltas Tram",
         "sample-scan-fill",
         "proposal-corridor",
         'id="height-notice"',
+        'id="lyr-stops"',
+        'id="lyr-pano"',
+        'id="row-live-transit"',
     ):
         assert removed not in idx_html, f"Legacy clutter {removed!r} must stay removed from viewer/index.html"
