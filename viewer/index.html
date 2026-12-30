@@ -851,22 +851,39 @@
         `Loaded ${buildings.features.length} GRPK buildings · ${stops.features.length} GTFS stops · ${pano.features.length} Panoramax · Right-drag to pitch/orbit`;
 
       const box = document.getElementById('local-spz-box');
+      const spzScans = [];
+      const seenSpzIds = new Set();
+      try {
+        const pubResp = await fetch('./data/scans/index.json');
+        if (pubResp.ok) {
+          const pub = await pubResp.json();
+          for (const s of (pub.scans || [])) {
+            if (s && s.scan_id && !seenSpzIds.has(s.scan_id)) {
+              seenSpzIds.add(s.scan_id);
+              spzScans.push({ ...s, badge: s.release_tag || 'CC BY 4.0', viewer_url: `spz.html?scan=${encodeURIComponent(s.scan_id)}` });
+            }
+          }
+        }
+      } catch (_) {}
       if (IS_LOCAL_SERVER) {
         try {
           const resp = await fetch('/api/local-scans');
-          if (!resp.ok) throw new Error('HTTP ' + resp.status);
-          const sc = await resp.json();
-          if (sc.scans && sc.scans.length) {
-            box.innerHTML = sc.scans.map(s => `
-              <a href="${esc(String(s.viewer_url || '').replace(/^\//, ''))}" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">
-                Inspect ${esc(s.scan_id)} (${esc(s.size_mb)} MB .spz) ↗
-              </a>`).join('');
-          } else {
-            box.innerHTML = `<a href="spz.html" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.14);border:1px solid rgba(192,132,252,0.38);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">Open .spz Viewer (Drop Local File) ↗</a>`;
+          if (resp.ok) {
+            const sc = await resp.json();
+            for (const s of (sc.scans || [])) {
+              if (s && s.scan_id && !seenSpzIds.has(s.scan_id)) {
+                seenSpzIds.add(s.scan_id);
+                spzScans.push({ ...s, badge: 'local', viewer_url: String(s.viewer_url || `spz.html?scan=${encodeURIComponent(s.scan_id)}`).replace(/^\//, '') });
+              }
+            }
           }
-        } catch (e) {
-          box.innerHTML = `<a href="spz.html" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.14);border:1px solid rgba(192,132,252,0.38);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">Open .spz Viewer (Drop Local File) ↗</a>`;
-        }
+        } catch (_) {}
+      }
+      if (spzScans.length) {
+        box.innerHTML = spzScans.map(s => `
+          <a href="${esc(s.viewer_url)}" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">
+            Inspect ${esc(s.scan_id)} (${esc(s.size_mb)} MB · ${esc(s.badge)}) ↗
+          </a>`).join('');
       } else {
         box.innerHTML = `<a href="spz.html" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">Open 3DGS .spz Viewer (Drop Local .spz) ↗</a>`;
       }

@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""Sync SHA-256-verified published 3DGS release scans into static viewer/data/scans/ for GitHub Pages.
+
+Keeps binary .spz scans completely out of Git history:
+  - config/published_scans.json stores only small JSON metadata, human GDPR clearance, CC-BY-4.0 license,
+    and SHA-256-pinned GitHub Release URLs.
+  - At GitHub Pages deploy time (or local dev), this script downloads each release asset from allowlisted
+    GitHub Release hosts, verifies exact size + SHA-256 + SPZ-to-align_pts consistency, computes COLMAP
+    viewer framing, and writes same-origin viewer/data/scans/index.json + <scan_id>/{<scan_id>.spz,meta.json}.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import io
+import json
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from pipeline.review_scan import extract_camera_up_prior
+from pipeline.spz_preview import estimate_viewer_framing, load_spz_bytes, verify_spz_against_align_pts
+from pipeline.validate_schemas import strict_json_loads
+
+ROOT = Path(__file__).resolve().parent.parent
+SCAN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{3,63}$")
+RELEASE_TAG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+ASSET_FILENAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,120}$")
+
+ALLOWED_RELEASE_URL_PREFIX = "https://github.com/TheSpy/open-vilnius-3d/releases/download/"
+ALLOWED_RELEASE_PAGE_PREFIX = "https://github.com/TheSpy/open-vilnius-3d/releases/tag/"
+ALLOWED_REDIRECT_HOSTS = frozenset(
+    {
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    }
+)
+REQUIRED_ASSET_KEYS = ("spz", "sparse_cams", "align_pts", "camera_centers")
+MAX_SPZ_BYTES = 25 * 1024 * 1024
+MAX_AUX_BYTES = 10 * 1024 * 1024
+MAX_TOTAL_PAGES_SPZ_BYTES = 700 * 1024 * 1024
+
+
+class _AllowlistedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow GitHub Release redirects only to HTTPS allowlisted GitHub asset hosts."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme != "https" or host not in ALLOWED_REDIRECT_HOSTS:
+            raise ValueError(f"Disallowed redirect target during release asset download: {parsed.scheme}://{host}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _validate_iso_date(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not DATE_RE.match(value):
+        raise ValueError(f"{field} must be YYYY-MM-DD, got {value!r}.")
+    dt.date.fromisoformat(value)
+    return value
+
+
+def _reject_dot_segments(url: str, field: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    segs = [urllib.parse.unquote(s) for s in parsed.path.split("/")]
+    if any(s in (".", "..") or "\\" in s for s in segs):
+        raise ValueError(f"{field} contains forbidden path segment: {url!r}.")
+
+
+def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
+    """Fail-closed validation of config/published_scans.json before any network or disk I/O."""
+    if not isinstance(catalog, dict) or catalog.get("schema_version") != "1.0.0":
+        raise ValueError("published_scans.json must be an object with schema_version == '1.0.0'.")
+    scans = catalog.get("scans")
+    if not isinstance(scans, list):
+        raise ValueError("published_scans.json 'scans' must be a list.")
+
+    seen_ids: set[str] = set()
+    total_spz_bytes = 0
+    for idx, entry in enumerate(scans):
+        if not isinstance(entry, dict):
+            raise ValueError(f"scans[{idx}] must be an object.")
+        scan_id = entry.get("scan_id")
+        if not isinstance(scan_id, str) or not SCAN_ID_RE.match(scan_id):
+            raise ValueError(f"scans[{idx}].scan_id is invalid: {scan_id!r}.")
+        if scan_id in seen_ids:
+            raise ValueError(f"Duplicate scan_id in published catalog: {scan_id!r}.")
+        seen_ids.add(scan_id)
+
+        if entry.get("license") != "CC-BY-4.0":
+            raise ValueError(f"scans[{idx}] ({scan_id}) must be licensed CC-BY-4.0, got {entry.get('license')!r}.")
+        _validate_iso_date(entry.get("captured_at"), f"scans[{idx}].captured_at")
+
+        signoff = entry.get("gdpr_signoff")
+        if not isinstance(signoff, dict) or signoff.get("status") != "approved_zero_pii":
+            raise ValueError(f"scans[{idx}] ({scan_id}) requires gdpr_signoff.status == 'approved_zero_pii'.")
+        if not isinstance(signoff.get("reviewer"), str) or not signoff["reviewer"].strip():
+            raise ValueError(f"scans[{idx}] ({scan_id}) requires non-empty gdpr_signoff.reviewer.")
+        _validate_iso_date(signoff.get("signed_at"), f"scans[{idx}].gdpr_signoff.signed_at")
+
+        release_tag = entry.get("release_tag")
+        if not isinstance(release_tag, str) or not RELEASE_TAG_RE.match(release_tag):
+            raise ValueError(f"scans[{idx}] ({scan_id}) release_tag is invalid: {release_tag!r}.")
+
+        release_url = entry.get("release_url")
+        expected_rel_url = f"{ALLOWED_RELEASE_PAGE_PREFIX}{release_tag}"
+        if not isinstance(release_url, str) or release_url != expected_rel_url:
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) release_url must equal {expected_rel_url!r}, got {release_url!r}."
+            )
+        _reject_dot_segments(release_url, f"scans[{idx}].release_url")
+
+        gps = entry.get("gps_prior_wgs84")
+        if (
+            not isinstance(gps, list)
+            or len(gps) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in gps)
+            or not (-180.0 <= float(gps[0]) <= 180.0 and -90.0 <= float(gps[1]) <= 90.0)
+        ):
+            raise ValueError(f"scans[{idx}] ({scan_id}) gps_prior_wgs84 must be [lon, lat].")
+
+        assets = entry.get("assets")
+        if not isinstance(assets, dict):
+            raise ValueError(f"scans[{idx}] ({scan_id}) missing assets object.")
+        expected_asset_prefix = f"{ALLOWED_RELEASE_URL_PREFIX}{release_tag}/"
+        for key in REQUIRED_ASSET_KEYS:
+            meta = assets.get(key)
+            if not isinstance(meta, dict):
+                raise ValueError(f"scans[{idx}] ({scan_id}) missing required asset '{key}'.")
+            fname = meta.get("filename")
+            if not isinstance(fname, str) or not ASSET_FILENAME_RE.match(fname):
+                raise ValueError(f"scans[{idx}].assets.{key}.filename invalid: {fname!r}.")
+            url = meta.get("url")
+            expected_url = f"{expected_asset_prefix}{fname}"
+            if not isinstance(url, str) or url != expected_url:
+                raise ValueError(
+                    f"scans[{idx}].assets.{key}.url must equal {expected_url!r}, got {url!r}."
+                )
+            _reject_dot_segments(url, f"scans[{idx}].assets.{key}.url")
+            sha = meta.get("sha256")
+            if not isinstance(sha, str) or not SHA256_RE.match(sha):
+                raise ValueError(f"scans[{idx}].assets.{key}.sha256 must be 64 lowercase hex chars.")
+            sz = meta.get("size_bytes")
+            cap = MAX_SPZ_BYTES if key == "spz" else MAX_AUX_BYTES
+            if isinstance(sz, bool) or not isinstance(sz, int) or sz <= 0 or sz > cap:
+                raise ValueError(f"scans[{idx}].assets.{key}.size_bytes {sz!r} outside (0, {cap}].")
+            if key == "spz":
+                total_spz_bytes += sz
+
+    if total_spz_bytes > MAX_TOTAL_PAGES_SPZ_BYTES:
+        raise ValueError(
+            f"Published .spz total ({total_spz_bytes} bytes) exceeds Pages budget ({MAX_TOTAL_PAGES_SPZ_BYTES} bytes)."
+        )
+    return scans
+
+
+def _verify_bytes_integrity(raw: bytes, expected_size: int, expected_sha: str, label: str) -> bytes:
+    """Shared strict size + SHA-256 verifier used by both local-cache and network download paths."""
+    if len(raw) > expected_size:
+        raise ValueError(f"Asset {label} exceeded declared size_bytes ({len(raw)} > {expected_size}).")
+    if len(raw) < expected_size:
+        raise ValueError(f"Asset {label} truncated: got {len(raw)} bytes, expected {expected_size}.")
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if actual_sha != expected_sha:
+        raise ValueError(f"Asset {label} SHA-256 mismatch: actual {actual_sha[:12]} != expected {expected_sha[:12]}.")
+    return raw
+
+
+def _fetch_verified_asset(
+    asset: dict[str, Any],
+    *,
+    local_cache_dir: Path | None = None,
+    timeout: int = 90,
+    max_attempts: int = 3,
+    retry_delay_sec: float = 1.0,
+) -> bytes:
+    expected_sha = str(asset["sha256"])
+    expected_size = int(asset["size_bytes"])
+    url = str(asset["url"])
+    fname = str(asset["filename"])
+
+    if local_cache_dir is not None:
+        cached = (local_cache_dir / fname).resolve()
+        cache_root = local_cache_dir.resolve()
+        if cached.is_relative_to(cache_root) and cached.is_file():
+            return _verify_bytes_integrity(cached.read_bytes(), expected_size, expected_sha, fname)
+
+    if not url.startswith(ALLOWED_RELEASE_URL_PREFIX):
+        raise ValueError(f"Refusing to fetch non-allowlisted URL: {url}")
+
+    opener = urllib.request.build_opener(_AllowlistedRedirectHandler)
+    req = urllib.request.Request(url, headers={"User-Agent": "open-vilnius-3d-pages-sync/0.1"})
+
+    last_net_err: Exception | None = None
+    for attempt in range(1, max(1, max_attempts) + 1):
+        try:
+            buf = bytearray()
+            with opener.open(req, timeout=timeout) as resp:
+                while True:
+                    chunk = resp.read(1 << 16)
+                    if not chunk:
+                        break
+                    if len(buf) + len(chunk) > expected_size:
+                        raise ValueError(f"Asset {fname} exceeded declared size_bytes ({expected_size}).")
+                    buf.extend(chunk)
+            return _verify_bytes_integrity(bytes(buf), expected_size, expected_sha, fname)
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 or attempt >= max_attempts:
+                raise
+            last_net_err = exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt >= max_attempts:
+                raise
+            last_net_err = exc
+        if retry_delay_sec > 0:
+            time.sleep(retry_delay_sec * attempt)
+
+    raise RuntimeError(f"Failed to download {fname} after {max_attempts} attempts: {last_net_err}")
+
+
+def _load_strict_points_bytes(raw: bytes, label: str, min_points: int, max_points: int = 500_000) -> np.ndarray:
+    arr = np.load(io.BytesIO(raw), allow_pickle=False)
+    if not isinstance(arr, np.ndarray) or arr.ndim != 2 or arr.shape[1] != 3:
+        raise ValueError(f"{label}: expected 2D (N, 3) numeric array, got shape {getattr(arr, 'shape', None)}.")
+    if not (np.issubdtype(arr.dtype, np.floating) or np.issubdtype(arr.dtype, np.integer)):
+        raise ValueError(f"{label}: unsupported dtype {arr.dtype}.")
+    if len(arr) < min_points or len(arr) > max_points:
+        raise ValueError(f"{label}: point count {len(arr)} outside [{min_points}, {max_points}].")
+    pts = arr.astype(np.float64)
+    if not np.all(np.isfinite(pts)):
+        raise ValueError(f"{label}: contains NaN or Inf values.")
+    return pts
+
+
+def sync_published_scans(
+    catalog_path: Path,
+    out_dir: Path,
+    *,
+    local_cache_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Download, SHA-256-verify, geometry-check, and stage published scans for static viewer hosting."""
+    catalog = strict_json_loads(catalog_path.read_text(encoding="utf-8"))
+    scans = validate_published_catalog(catalog)
+
+    # Verify ALL scans completely BEFORE mutating out_dir (prevents half-synced outputs or premature pruning)
+    staged: list[tuple[str, bytes, dict[str, Any], dict[str, Any]]] = []
+    for entry in scans:
+        scan_id = entry["scan_id"]
+        assets = entry["assets"]
+        spz_bytes = _fetch_verified_asset(assets["spz"], local_cache_dir=local_cache_dir)
+        sparse_cams_bytes = _fetch_verified_asset(assets["sparse_cams"], local_cache_dir=local_cache_dir)
+        align_pts_bytes = _fetch_verified_asset(assets["align_pts"], local_cache_dir=local_cache_dir)
+        cam_centers_bytes = _fetch_verified_asset(assets["camera_centers"], local_cache_dir=local_cache_dir)
+
+        # Validate decoded geometry & metadata integrity before staging into viewer/data/scans/
+        cloud = load_spz_bytes(spz_bytes)
+        align_pts = _load_strict_points_bytes(align_pts_bytes, f"{scan_id}.align_pts.npy", min_points=30)
+        cam_pts = _load_strict_points_bytes(cam_centers_bytes, f"{scan_id}.camera_centers.npy", min_points=2)
+        consistency = verify_spz_against_align_pts(cloud, align_pts)
+        if not consistency.get("consistent", False):
+            raise ValueError(
+                f"Published scan {scan_id} failed SPZ-to-align_pts consistency check: {consistency.get('reason')}"
+            )
+        sparse_cams_obj = strict_json_loads(sparse_cams_bytes.decode("utf-8"))
+        extract_camera_up_prior(sparse_cams_obj)
+
+        framing = estimate_viewer_framing(cloud, camera_centers=cam_pts, align_pts=align_pts)
+        size_mb = round(len(spz_bytes) / 1e6, 2)
+        meta = {
+            "scan_id": scan_id,
+            "title": entry.get("title") or scan_id,
+            "published": True,
+            "local_only": False,
+            "release_tag": entry.get("release_tag"),
+            "release_url": entry["release_url"],
+            "license": entry["license"],
+            "captured_at": entry["captured_at"],
+            "contributor": entry.get("contributor"),
+            "capture_method": entry.get("capture_method"),
+            "gdpr_signoff": entry["gdpr_signoff"],
+            "spz_version": cloud.version,
+            "num_points": cloud.num_points,
+            "sh_degree": cloud.sh_degree,
+            "size_bytes": len(spz_bytes),
+            "size_mb": size_mb,
+            "sha256": assets["spz"]["sha256"],
+            "bbox_min": [round(float(v), 3) for v in cloud.positions.min(axis=0)],
+            "bbox_max": [round(float(v), 3) for v in cloud.positions.max(axis=0)],
+            "framing": framing,
+            "draft": {
+                "gps_prior_wgs84": entry["gps_prior_wgs84"],
+                "license": entry["license"],
+                "captured_at": entry["captured_at"],
+            },
+            "previews": [],
+            "urls": {
+                "spz": f"./data/scans/{scan_id}/{scan_id}.spz",
+            },
+            "download_assets": {
+                k: {
+                    "filename": assets[k]["filename"],
+                    "url": assets[k]["url"],
+                    "sha256": assets[k]["sha256"],
+                    "size_bytes": assets[k]["size_bytes"],
+                }
+                for k in REQUIRED_ASSET_KEYS
+            },
+        }
+        index_item = {
+            "scan_id": scan_id,
+            "title": meta["title"],
+            "published": True,
+            "release_tag": meta["release_tag"],
+            "release_url": meta["release_url"],
+            "license": meta["license"],
+            "captured_at": meta["captured_at"],
+            "size_bytes": len(spz_bytes),
+            "size_mb": size_mb,
+            "sha256": meta["sha256"],
+            "num_points": cloud.num_points,
+            "spz_version": cloud.version,
+            "gps_prior_wgs84": entry["gps_prior_wgs84"],
+            "meta_url": f"./data/scans/{scan_id}/meta.json",
+            "viewer_url": f"spz.html?scan={scan_id}",
+        }
+        staged.append((scan_id, spz_bytes, meta, index_item))
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_root = out_dir.resolve()
+    valid_scan_ids = {s[0] for s in staged}
+
+    # Read prior validated inventory BEFORE overwriting index.json so cleanup touches ONLY previously owned scan IDs
+    prior_owned_ids: set[str] = set()
+    prior_index_path = out_root / "index.json"
+    if prior_index_path.is_file():
+        try:
+            prior_index = strict_json_loads(prior_index_path.read_text(encoding="utf-8"))
+            if isinstance(prior_index, dict) and prior_index.get("schema_version") == "1.0.0":
+                prior_scans = prior_index.get("scans")
+                if isinstance(prior_scans, list):
+                    for item in prior_scans:
+                        if isinstance(item, dict):
+                            pid = item.get("scan_id")
+                            if isinstance(pid, str) and SCAN_ID_RE.match(pid):
+                                prior_owned_ids.add(pid)
+        except (ValueError, OSError):
+            # Refuse to guess ownership from a malformed/unrecognized index.json
+            prior_owned_ids = set()
+
+    index_entries: list[dict[str, Any]] = []
+    for scan_id, spz_bytes, meta, index_item in staged:
+        scan_dir = (out_root / scan_id).resolve()
+        if scan_dir.parent != out_root:
+            raise ValueError(f"Unsafe scan_id escapes output dir: {scan_id!r}")
+        scan_dir.mkdir(parents=True, exist_ok=True)
+        (scan_dir / f"{scan_id}.spz").write_bytes(spz_bytes)
+        (scan_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        index_entries.append(index_item)
+
+    index_payload = {
+        "schema_version": "1.0.0",
+        "scans": index_entries,
+    }
+    (out_root / "index.json").write_text(json.dumps(index_payload, indent=2) + "\n", encoding="utf-8")
+
+    # Remove ONLY known generated files from scan IDs owned by the prior validated index.json;
+    # never recursively delete arbitrary subdirectories or unrecognized user files.
+    for stale_id in sorted(prior_owned_ids - valid_scan_ids):
+        stale_dir = (out_root / stale_id).resolve()
+        if stale_dir.parent != out_root or not stale_dir.is_dir():
+            continue
+        for gen_name in (f"{stale_id}.spz", "meta.json"):
+            gen_path = (stale_dir / gen_name).resolve()
+            if gen_path.parent == stale_dir and gen_path.is_file():
+                gen_path.unlink()
+        if not any(stale_dir.iterdir()):
+            stale_dir.rmdir()
+
+    return index_payload
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Sync SHA-256-verified published 3DGS release scans for GitHub Pages.")
+    ap.add_argument("--catalog", type=Path, default=ROOT / "config" / "published_scans.json")
+    ap.add_argument("--out", type=Path, default=ROOT / "viewer" / "data" / "scans")
+    ap.add_argument(
+        "--local-cache-dir",
+        type=Path,
+        default=None,
+        help="Optional local directory containing release asset files (still strictly SHA-256 verified).",
+    )
+    args = ap.parse_args()
+    idx = sync_published_scans(args.catalog, args.out, local_cache_dir=args.local_cache_dir)
+    print(f"Synced {len(idx['scans'])} published scan(s) into {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

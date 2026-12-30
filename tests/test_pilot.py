@@ -2308,3 +2308,339 @@ def test_legal_attribution_ltsa_gtfs_and_manifest_license_hygiene(tmp_path: Path
         enrich_buildings_with_lidar(pdir / "buildings.parquet", empty_lidar_dir, manifest_path=bad_man_path)
     with pytest.raises(FileNotFoundError, match="Explicitly requested manifest does not exist"):
         enrich_buildings_with_lidar(pdir / "buildings.parquet", empty_lidar_dir, manifest_path=tmp_path / "missing_manifest.json")
+
+
+def test_published_scans_catalog_and_sync_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import copy
+    import hashlib
+    import io
+    import urllib.error
+    import urllib.request
+
+    from pipeline.spz_preview import encode_spz_v3_bytes
+    from pipeline.sync_published_scans import (
+        ALLOWED_RELEASE_URL_PREFIX,
+        MAX_SPZ_BYTES,
+        MAX_TOTAL_PAGES_SPZ_BYTES,
+        _AllowlistedRedirectHandler,
+        _fetch_verified_asset,
+        sync_published_scans,
+        validate_published_catalog,
+    )
+
+    # 1. Committed config/published_scans.json must pass strict validation (no hardcoded cardinality)
+    real_cat = strict_json_loads((ROOT / "config" / "published_scans.json").read_text(encoding="utf-8"))
+    validated = validate_published_catalog(real_cat)
+    assert len(validated) >= 1
+
+    # 2. Isolated synthetic catalog fixture for fail-closed validation & exact size-budget boundary checks
+    base_entry = {
+        "scan_id": "vilnius_fixture_01",
+        "title": "Fixture scan",
+        "release_tag": "scans-v0.1",
+        "release_url": "https://github.com/TheSpy/open-vilnius-3d/releases/tag/scans-v0.1",
+        "license": "CC-BY-4.0",
+        "captured_at": "2026-12-30",
+        "contributor": "test-user",
+        "capture_method": "colab_pycolmap_gsplat_v1.3",
+        "gps_prior_wgs84": [25.2795, 54.6864],
+        "gdpr_signoff": {"reviewer": "test-user", "signed_at": "2026-12-30", "status": "approved_zero_pii"},
+        "assets": {
+            "spz": {
+                "filename": "vilnius_fixture_01.spz",
+                "url": f"{ALLOWED_RELEASE_URL_PREFIX}scans-v0.1/vilnius_fixture_01.spz",
+                "sha256": "a" * 64,
+                "size_bytes": 1024,
+            },
+            "sparse_cams": {
+                "filename": "vilnius_fixture_01.sparse_cams.json",
+                "url": f"{ALLOWED_RELEASE_URL_PREFIX}scans-v0.1/vilnius_fixture_01.sparse_cams.json",
+                "sha256": "b" * 64,
+                "size_bytes": 512,
+            },
+            "align_pts": {
+                "filename": "vilnius_fixture_01.align_pts.npy",
+                "url": f"{ALLOWED_RELEASE_URL_PREFIX}scans-v0.1/vilnius_fixture_01.align_pts.npy",
+                "sha256": "c" * 64,
+                "size_bytes": 512,
+            },
+            "camera_centers": {
+                "filename": "vilnius_fixture_01.camera_centers.npy",
+                "url": f"{ALLOWED_RELEASE_URL_PREFIX}scans-v0.1/vilnius_fixture_01.camera_centers.npy",
+                "sha256": "d" * 64,
+                "size_bytes": 256,
+            },
+        },
+    }
+    base_cat = {"schema_version": "1.0.0", "scans": [base_entry]}
+
+    def _mut(fn):
+        c = copy.deepcopy(base_cat)
+        fn(c)
+        return c
+
+    bad_catalogs = [
+        ("non_cc_by", _mut(lambda c: c["scans"][0].__setitem__("license", "CC-BY-SA-4.0")), "CC-BY-4.0"),
+        ("missing_gdpr", _mut(lambda c: c["scans"][0]["gdpr_signoff"].__setitem__("status", "pending")), "approved_zero_pii"),
+        ("traversal_id", _mut(lambda c: c["scans"][0].__setitem__("scan_id", "../../escape")), "scan_id is invalid"),
+        ("ssrf_url", _mut(lambda c: c["scans"][0]["assets"]["spz"].__setitem__("url", "https://evil.example/a.spz")), "must equal"),
+        ("tag_mismatch", _mut(lambda c: c["scans"][0].__setitem__("release_tag", "scans-v9.9")), "release_url must equal"),
+        ("bad_sha", _mut(lambda c: c["scans"][0]["assets"]["spz"].__setitem__("sha256", "not-a-sha")), "64 lowercase hex"),
+        ("dup_id", _mut(lambda c: c["scans"].append(copy.deepcopy(c["scans"][0]))), "Duplicate scan_id"),
+        ("spz_over_cap", _mut(lambda c: c["scans"][0]["assets"]["spz"].__setitem__("size_bytes", MAX_SPZ_BYTES + 1)), "outside"),
+    ]
+    for label, payload, needle in bad_catalogs:
+        with pytest.raises(ValueError, match=needle):
+            validate_published_catalog(payload)
+
+    # Exact MAX_SPZ_BYTES boundary passes; 28 x 25 MB == 700 MB passes; 29 x 25 MB exceeds 700 MB budget
+    exact_cap = _mut(lambda c: c["scans"][0]["assets"]["spz"].__setitem__("size_bytes", MAX_SPZ_BYTES))
+    assert len(validate_published_catalog(exact_cap)) == 1
+    assert MAX_TOTAL_PAGES_SPZ_BYTES == 28 * MAX_SPZ_BYTES
+    scans_28 = []
+    for i in range(28):
+        e = copy.deepcopy(exact_cap["scans"][0])
+        e["scan_id"] = f"vilnius_budget_{i:02d}"
+        scans_28.append(e)
+    assert len(validate_published_catalog({"schema_version": "1.0.0", "scans": scans_28})) == 28
+    e29 = copy.deepcopy(exact_cap["scans"][0])
+    e29["scan_id"] = "vilnius_budget_28"
+    with pytest.raises(ValueError, match="exceeds Pages budget"):
+        validate_published_catalog({"schema_version": "1.0.0", "scans": scans_28 + [e29]})
+
+    # Redirect allowlist blocks non-GitHub hosts and non-HTTPS schemes
+    redir = _AllowlistedRedirectHandler()
+    dummy_req = urllib.request.Request(ALLOWED_RELEASE_URL_PREFIX + "scans-v0.1/a.spz")
+    with pytest.raises(ValueError, match="Disallowed redirect"):
+        redir.redirect_request(dummy_req, None, 302, "Found", {}, "https://evil.example/a.spz")
+    with pytest.raises(ValueError, match="Disallowed redirect"):
+        redir.redirect_request(dummy_req, None, 302, "Found", {}, "http://github.com/a.spz")
+    allowed_req = redir.redirect_request(
+        dummy_req, None, 302, "Found", {}, "https://release-assets.githubusercontent.com/github-production-release-asset/123"
+    )
+    assert allowed_req is not None and allowed_req.full_url.startswith("https://release-assets.githubusercontent.com/")
+
+    # 3. Direct network-branch tests of _fetch_verified_asset via stubbed opener (happy, tamper, oversize, truncated, retry counts)
+    good_payload = b"vilnius-3dgs-release-bytes-payload"
+    good_asset = {
+        "filename": "vilnius_net_test.spz",
+        "url": f"{ALLOWED_RELEASE_URL_PREFIX}scans-v0.1/vilnius_net_test.spz",
+        "sha256": hashlib.sha256(good_payload).hexdigest(),
+        "size_bytes": len(good_payload),
+    }
+
+    def _stub_sequence(outcomes: list):
+        calls = {"n": 0}
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        class _Opener:
+            def open(self, req, timeout=90):
+                idx = min(calls["n"], len(outcomes) - 1)
+                calls["n"] += 1
+                item = outcomes[idx]
+                if isinstance(item, Exception):
+                    raise item
+                return _Resp(item)
+
+        return (lambda *handlers: _Opener()), calls
+
+    # Happy path
+    opener_fn, calls = _stub_sequence([good_payload])
+    monkeypatch.setattr(urllib.request, "build_opener", opener_fn)
+    assert _fetch_verified_asset(good_asset, retry_delay_sec=0.0) == good_payload
+    assert calls["n"] == 1
+
+    # Transient HTTP 503 retries and succeeds on attempt 2
+    err_503 = urllib.error.HTTPError(good_asset["url"], 503, "Unavailable", {}, None)
+    opener_fn, calls = _stub_sequence([err_503, good_payload])
+    monkeypatch.setattr(urllib.request, "build_opener", opener_fn)
+    assert _fetch_verified_asset(good_asset, retry_delay_sec=0.0) == good_payload
+    assert calls["n"] == 2
+
+    # Non-retryable HTTP 404 fails immediately on attempt 1
+    err_404 = urllib.error.HTTPError(good_asset["url"], 404, "Not Found", {}, None)
+    opener_fn, calls = _stub_sequence([err_404, good_payload])
+    monkeypatch.setattr(urllib.request, "build_opener", opener_fn)
+    with pytest.raises(urllib.error.HTTPError):
+        _fetch_verified_asset(good_asset, retry_delay_sec=0.0)
+    assert calls["n"] == 1
+
+    # Same-size SHA-256 tamper fails immediately (no retry)
+    same_size_tampered = bytes([good_payload[0] ^ 0xFF]) + good_payload[1:]
+    opener_fn, calls = _stub_sequence([same_size_tampered])
+    monkeypatch.setattr(urllib.request, "build_opener", opener_fn)
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        _fetch_verified_asset(good_asset, retry_delay_sec=0.0)
+    assert calls["n"] == 1
+
+    # Oversize and truncated responses fail immediately
+    opener_fn, calls = _stub_sequence([good_payload + b"EXTRA"])
+    monkeypatch.setattr(urllib.request, "build_opener", opener_fn)
+    with pytest.raises(ValueError, match="exceeded declared size_bytes"):
+        _fetch_verified_asset(good_asset, retry_delay_sec=0.0)
+    assert calls["n"] == 1
+
+    opener_fn, calls = _stub_sequence([good_payload[:-3]])
+    monkeypatch.setattr(urllib.request, "build_opener", opener_fn)
+    with pytest.raises(ValueError, match="truncated"):
+        _fetch_verified_asset(good_asset, retry_delay_sec=0.0)
+    assert calls["n"] == 1
+
+    # 4. End-to-end offline sync_published_scans: inventory-owned cleanup, preserving unrelated meta.json & extra files,
+    #    preserving prior outputs when a multi-scan sync fails, and empty-catalog cleanup
+    rng = np.random.default_rng(7)
+    n = 300
+    pos = np.column_stack([rng.uniform(-4, 4, n), rng.uniform(-3, 0, n), rng.uniform(2, 8, n)]).astype(np.float32)
+    spz_b = encode_spz_v3_bytes(
+        pos,
+        np.full((n, 3), -1.8, dtype=np.float32),
+        np.tile(np.array([[0.0, 0.0, 0.0, 1.0]], dtype=np.float32), (n, 1)),
+        np.full(n, 0.9, dtype=np.float32),
+        np.full((n, 3), 0.6, dtype=np.float32),
+    )
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    cams_arr = np.column_stack([np.linspace(-2, 2, 6), np.full(6, -1.0), np.full(6, 1.0)]).astype(np.float64)
+    sc_bytes = json.dumps([{"name": f"{i:04d}.jpg", "down_xyz": [0.0, 1.0, 0.0]} for i in range(6)]).encode("utf-8")
+
+    def _seed_scan(sid: str) -> dict:
+        (cache_dir / f"{sid}.spz").write_bytes(spz_b)
+        np.save(cache_dir / f"{sid}.align_pts.npy", pos[:120])
+        np.save(cache_dir / f"{sid}.camera_centers.npy", cams_arr)
+        (cache_dir / f"{sid}.sparse_cams.json").write_bytes(sc_bytes)
+
+        def _asset(fname: str) -> dict:
+            b = (cache_dir / fname).read_bytes()
+            return {
+                "filename": fname,
+                "url": f"{ALLOWED_RELEASE_URL_PREFIX}scans-v0.1/{fname}",
+                "sha256": hashlib.sha256(b).hexdigest(),
+                "size_bytes": len(b),
+            }
+
+        return {
+            "scan_id": sid,
+            "title": f"Synthetic {sid}",
+            "release_tag": "scans-v0.1",
+            "release_url": "https://github.com/TheSpy/open-vilnius-3d/releases/tag/scans-v0.1",
+            "license": "CC-BY-4.0",
+            "captured_at": "2026-12-30",
+            "contributor": "test-user",
+            "capture_method": "colab_pycolmap_gsplat_v1.3",
+            "gps_prior_wgs84": [25.2795, 54.6864],
+            "gdpr_signoff": {"reviewer": "test-user", "signed_at": "2026-12-30", "status": "approved_zero_pii"},
+            "assets": {
+                "spz": _asset(f"{sid}.spz"),
+                "sparse_cams": _asset(f"{sid}.sparse_cams.json"),
+                "align_pts": _asset(f"{sid}.align_pts.npy"),
+                "camera_centers": _asset(f"{sid}.camera_centers.npy"),
+            },
+        }
+
+    scan_a = "vilnius_test_pub_01"
+    scan_b = "vilnius_test_pub_02"
+    entry_a = _seed_scan(scan_a)
+    entry_b = _seed_scan(scan_b)
+
+    out_dir = tmp_path / "viewer_scans"
+    # Pre-seed an UNRELATED directory with matching scan-id name AND meta.json (not in prior index.json)
+    unrelated_meta_dir = out_dir / "draft_unrelated_scan"
+    unrelated_meta_dir.mkdir(parents=True)
+    (unrelated_meta_dir / "meta.json").write_text('{"custom": true}', encoding="utf-8")
+    (unrelated_meta_dir / "working.txt").write_text("do not delete", encoding="utf-8")
+
+    # Initial sync publishes scan_a + scan_b
+    cat_ab = tmp_path / "cat_ab.json"
+    cat_ab.write_text(json.dumps({"schema_version": "1.0.0", "scans": [entry_a, entry_b]}, indent=2), encoding="utf-8")
+    idx_ab = sync_published_scans(cat_ab, out_dir, local_cache_dir=cache_dir)
+    assert len(idx_ab["scans"]) == 2
+    assert (unrelated_meta_dir / "working.txt").is_file() and (unrelated_meta_dir / "meta.json").is_file()
+
+    # Add an extra user file inside formerly-published scan_b, then remove scan_b from catalog:
+    # generated scan_b.spz & meta.json must be removed, while extra user file & directory stay intact!
+    (out_dir / scan_b / "user_notes.txt").write_text("preserve me", encoding="utf-8")
+    cat_a = tmp_path / "cat_a.json"
+    cat_a.write_text(json.dumps({"schema_version": "1.0.0", "scans": [entry_a]}, indent=2), encoding="utf-8")
+    idx = sync_published_scans(cat_a, out_dir, local_cache_dir=cache_dir)
+    assert len(idx["scans"]) == 1 and idx["scans"][0]["scan_id"] == scan_a
+    assert not (out_dir / scan_b / f"{scan_b}.spz").exists()
+    assert not (out_dir / scan_b / "meta.json").exists()
+    assert (out_dir / scan_b / "user_notes.txt").is_file()
+    assert (unrelated_meta_dir / "working.txt").is_file() and (unrelated_meta_dir / "meta.json").is_file()
+
+    assert idx["scans"][0]["meta_url"] == f"./data/scans/{scan_a}/meta.json"
+    assert (out_dir / scan_a / f"{scan_a}.spz").read_bytes() == spz_b
+    meta = json.loads((out_dir / scan_a / "meta.json").read_text(encoding="utf-8"))
+    assert meta["published"] is True and meta["license"] == "CC-BY-4.0"
+    assert meta["urls"]["spz"] == f"./data/scans/{scan_a}/{scan_a}.spz"
+    assert len(meta["framing"]["views"]) >= 1
+    assert set(meta["download_assets"].keys()) == {"spz", "sparse_cams", "align_pts", "camera_centers"}
+
+    # Two-scan sync where scan #2 fails SHA-256 MUST preserve existing out_dir snapshot completely
+    prev_index_bytes = (out_dir / "index.json").read_bytes()
+    tampered = bytearray(spz_b)
+    tampered[0] ^= 0xFF
+    (cache_dir / f"{scan_b}.spz").write_bytes(bytes(tampered))
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        sync_published_scans(cat_ab, out_dir, local_cache_dir=cache_dir)
+    assert (out_dir / "index.json").read_bytes() == prev_index_bytes
+    assert (out_dir / scan_a / f"{scan_a}.spz").read_bytes() == spz_b
+    (cache_dir / f"{scan_b}.spz").write_bytes(spz_b)
+
+    # Empty catalog cleans owned scan_a (removing empty dir) while preserving unrelated_meta_dir
+    cat_empty = tmp_path / "cat_empty.json"
+    cat_empty.write_text(json.dumps({"schema_version": "1.0.0", "scans": []}), encoding="utf-8")
+    idx_empty = sync_published_scans(cat_empty, out_dir, local_cache_dir=cache_dir)
+    assert idx_empty["scans"] == []
+    assert not (out_dir / scan_a).exists()
+    assert (unrelated_meta_dir / "working.txt").is_file()
+
+    # Malformed sparse_cams.json, non-finite camera_centers.npy, and shifted align_pts.npy all fail closed
+    (cache_dir / f"{scan_a}.sparse_cams.json").write_bytes(b"{}")
+    bad_sc_entry = copy.deepcopy(entry_a)
+    bad_sc_entry["assets"]["sparse_cams"]["size_bytes"] = 2
+    bad_sc_entry["assets"]["sparse_cams"]["sha256"] = hashlib.sha256(b"{}").hexdigest()
+    bad_sc_cat = tmp_path / "bad_sc.json"
+    bad_sc_cat.write_text(json.dumps({"schema_version": "1.0.0", "scans": [bad_sc_entry]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="non-empty JSON array"):
+        sync_published_scans(bad_sc_cat, out_dir, local_cache_dir=cache_dir)
+    (cache_dir / f"{scan_a}.sparse_cams.json").write_bytes(sc_bytes)
+
+    bad_cams = cams_arr.copy()
+    bad_cams[0, 0] = np.nan
+    np.save(cache_dir / f"{scan_a}.camera_centers.npy", bad_cams)
+    bad_cams_bytes = (cache_dir / f"{scan_a}.camera_centers.npy").read_bytes()
+    bad_cams_entry = copy.deepcopy(entry_a)
+    bad_cams_entry["assets"]["camera_centers"]["size_bytes"] = len(bad_cams_bytes)
+    bad_cams_entry["assets"]["camera_centers"]["sha256"] = hashlib.sha256(bad_cams_bytes).hexdigest()
+    bad_cams_cat = tmp_path / "bad_cams.json"
+    bad_cams_cat.write_text(json.dumps({"schema_version": "1.0.0", "scans": [bad_cams_entry]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="NaN or Inf"):
+        sync_published_scans(bad_cams_cat, out_dir, local_cache_dir=cache_dir)
+    np.save(cache_dir / f"{scan_a}.camera_centers.npy", cams_arr)
+
+    np.save(cache_dir / f"{scan_a}.align_pts.npy", pos[:120] + np.array([30.0, 0.0, 0.0], dtype=np.float32))
+    bad_pts_bytes = (cache_dir / f"{scan_a}.align_pts.npy").read_bytes()
+    bad_pts_entry = copy.deepcopy(entry_a)
+    bad_pts_entry["assets"]["align_pts"]["size_bytes"] = len(bad_pts_bytes)
+    bad_pts_entry["assets"]["align_pts"]["sha256"] = hashlib.sha256(bad_pts_bytes).hexdigest()
+    bad_pts_cat = tmp_path / "bad_pts.json"
+    bad_pts_cat.write_text(json.dumps({"schema_version": "1.0.0", "scans": [bad_pts_entry]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="consistency check"):
+        sync_published_scans(bad_pts_cat, out_dir, local_cache_dir=cache_dir)
+
+    # 5. Wiring & safety checks on pages.yml, viewer/spz.html, and viewer/index.html
+    pages_yml = (ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+    assert "pipeline.sync_published_scans" in pages_yml and "config/published_scans.json" in pages_yml
+    spz_html = (ROOT / "viewer" / "spz.html").read_text(encoding="utf-8")
+    idx_html = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
+    assert "./data/scans/index.json" in spz_html and "./data/scans/index.json" in idx_html
+    assert "safeHttpsUrl" in spz_html and "download_assets" in spz_html
+    assert "handleLoadError" in spz_html and "bootSeq" in spz_html and "setLocalSelectPlaceholder" in spz_html
+    assert "Local file (unverified, not uploaded)" in spz_html and "u.searchParams.delete('scan')" in spz_html

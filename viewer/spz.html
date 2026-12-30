@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Open Vilnius 3D — Local .spz Gaussian Splat Preview</title>
+  <title>Open Vilnius 3D — .spz Gaussian Splat Viewer</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230c1118'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23a855f7' fill-opacity='.35' stroke='%23a855f7' stroke-width='2'/%3E%3C/svg%3E" />
   <script type="importmap">
     {
@@ -45,6 +45,16 @@
       background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.32);
       border-radius: 8px; padding: 7px 9px; margin: 8px 0 10px;
     }
+    .notice.ok {
+      background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.35);
+    }
+    .dl-links { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .dl-chip {
+      font-size: 10.5px; color: var(--accent); text-decoration: none;
+      background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.32);
+      border-radius: 6px; padding: 3px 7px; font-weight: 500;
+    }
+    .dl-chip:hover { background: rgba(56, 189, 248, 0.22); }
     .sec { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 12px 0 6px; }
     select, button.btn {
       width: 100%; background: rgba(30, 41, 59, 0.88); color: var(--text);
@@ -77,17 +87,17 @@
 </head>
 <body>
   <div id="viewport"></div>
-  <div class="loader-overlay"><div class="loader-pill" id="loader">Loading local .spz Gaussian Splat…</div></div>
+  <div class="loader-overlay"><div class="loader-pill" id="loader">Loading .spz Gaussian Splat…</div></div>
 
   <div class="hud">
     <a class="top-link" href="./">← Back to 2.1 km² Pilot Map</a>
-    <h1>3DGS .spz Preview <span class="badge" id="loader-badge">SparkJS</span></h1>
-    <div class="notice">
-      <strong>Local &amp; client-side only:</strong> Inspect gitignored local drills (on <code>localhost</code>) or drag-and-drop any <code>.spz</code> / <code>.ply</code> file directly in your browser — nothing is uploaded.
+    <h1>3DGS .spz Viewer <span class="badge" id="loader-badge">SparkJS</span></h1>
+    <div class="notice" id="viewer-notice">
+      <strong>Published &amp; local client-side viewer:</strong> Explore CC BY 4.0 release scans hosted on GitHub Pages or drag-and-drop any local <code>.spz</code> / <code>.ply</code> file directly in your browser — nothing is uploaded.
     </div>
 
     <div id="local-scan-wrap">
-      <div class="sec">Local Server Scan</div>
+      <div class="sec" id="scan-select-label">Available Scans</div>
       <select id="scan-select"></select>
     </div>
 
@@ -107,6 +117,11 @@
 
     <div class="sec">Splat Telemetry</div>
     <div id="stats"></div>
+
+    <div id="release-section" style="display:none">
+      <div class="sec">Open Data Release Downloads (CC BY 4.0)</div>
+      <div class="dl-links" id="release-links"></div>
+    </div>
 
     <div id="previews-section" style="display:none">
       <div class="sec">Maintainer Headless CPU Previews</div>
@@ -128,16 +143,34 @@
     const loaderBadge = document.getElementById('loader-badge');
     const statusEl = document.getElementById('status');
     const scanSelect = document.getElementById('scan-select');
+    const scanSelectLabel = document.getElementById('scan-select-label');
     const localScanWrap = document.getElementById('local-scan-wrap');
+    const viewerNotice = document.getElementById('viewer-notice');
+    const releaseSec = document.getElementById('release-section');
+    const releaseLinks = document.getElementById('release-links');
     const fileInput = document.getElementById('file-input');
     const filePickBtn = document.getElementById('file-pick-btn');
     const IS_LOCAL_SERVER = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
     let currentObjectUrl = null;
+    let scanCatalog = new Map();
+    let loadSeq = 0;
     const viewButtons = document.getElementById('view-buttons');
     const statsEl = document.getElementById('stats');
     const previewsSec = document.getElementById('previews-section');
     const sheetImg = document.getElementById('sheet-img');
     const sheetLink = document.getElementById('sheet-link');
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function safeHttpsUrl(u) {
+      try {
+        const parsed = new URL(String(u || ''));
+        return parsed.protocol === 'https:' ? parsed.toString() : '';
+      } catch {
+        return '';
+      }
+    }
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b1017);
@@ -203,89 +236,173 @@
       return mesh;
     }
 
-    async function loadScan(scanId) {
-      loaderEl.textContent = `Decoding & uploading ${scanId}…`;
+    function handleLoadError(err, seq) {
+      if (seq !== undefined && seq !== loadSeq) return;
+      const msg = err && err.message ? err.message : String(err);
+      console.error('[SPZ Viewer] Load failed:', err);
+      viewerNotice.classList.remove('ok');
+      viewerNotice.innerHTML = `<strong>Could not load scan:</strong> ${esc(msg)}. You can still drop any local <code>.spz</code> or <code>.ply</code> file directly into this page — nothing is uploaded.`;
+      loaderEl.textContent = `Load error: ${msg} — drop a local .spz / .ply file to inspect`;
       loaderEl.classList.remove('hidden');
+      statusEl.textContent = `Load failed (${msg}) · Drop a local .spz / .ply file anywhere to inspect`;
+      window.__SPZ_READY__ = { error: msg };
+    }
 
-      if (currentMesh) {
-        splatGroup.remove(currentMesh);
-        if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
-        currentMesh = null;
+    function setLocalSelectPlaceholder(filename) {
+      let ph = scanSelect.querySelector('option[data-local-placeholder="1"]');
+      if (!ph) {
+        ph = document.createElement('option');
+        ph.value = '';
+        ph.dataset.localPlaceholder = '1';
+        ph.disabled = true;
+        scanSelect.insertBefore(ph, scanSelect.firstChild);
       }
+      ph.textContent = `Local file: ${filename}`;
+      scanSelect.value = '';
+    }
 
-      const metaResp = await fetch(`/api/spz/${encodeURIComponent(scanId)}/meta.json`);
-      if (!metaResp.ok) throw new Error(`Failed to fetch scan metadata (${metaResp.status})`);
-      currentMeta = await metaResp.json();
+    function clearLocalSelectPlaceholder() {
+      const ph = scanSelect.querySelector('option[data-local-placeholder="1"]');
+      if (ph) ph.remove();
+    }
 
-      // Update URL query string cleanly
-      const u = new URL(window.location.href);
-      u.searchParams.set('scan', scanId);
-      window.history.replaceState({}, '', u.toString());
+    async function loadScan(scanId) {
+      const mySeq = ++loadSeq;
+      try {
+        const entry = scanCatalog.get(scanId);
+        const metaUrl = (entry && entry.meta_url) || `/api/spz/${encodeURIComponent(scanId)}/meta.json`;
+        loaderEl.textContent = `Decoding & uploading ${scanId}…`;
+        loaderEl.classList.remove('hidden');
 
-      // Attempt native raw .spz first; fall back seamlessly to SPZ v3 bridge or PLY bridge if SPZ v4 Zstd isn't yet supported in SparkJS
-      let usedLoader = '';
-      const attempts = [
-        { label: `SparkJS native SPZ v${currentMeta.spz_version}`, url: currentMeta.urls.spz, ft: SplatFileType.SPZ },
-        { label: `SparkJS SPZ v3 bridge (from v${currentMeta.spz_version})`, url: currentMeta.urls.spz3, ft: SplatFileType.SPZ },
-        { label: `SparkJS PLY bridge (from SPZ v${currentMeta.spz_version})`, url: currentMeta.urls.ply, ft: SplatFileType.PLY },
-      ];
-      let lastErr = null;
-      for (const att of attempts) {
-        try {
-          loaderEl.textContent = `Loading ${scanId} (${att.label})…`;
-          currentMesh = await mountSplatUrl(att.url, att.ft);
-          usedLoader = att.label;
-          break;
-        } catch (err) {
-          console.warn(`[SPZ Preview] ${att.label} failed, trying fallback:`, err);
-          lastErr = err;
+        if (currentMesh) {
+          splatGroup.remove(currentMesh);
+          if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
+          currentMesh = null;
         }
-      }
-      if (!currentMesh) throw lastErr || new Error('All splat loaders failed');
 
-      splatGroup.add(currentMesh);
-      loaderBadge.textContent = usedLoader;
-      loaderBadge.classList.add('ok');
+        const metaResp = await fetch(metaUrl);
+        if (mySeq !== loadSeq) return;
+        if (!metaResp.ok) throw new Error(`Failed to fetch scan metadata (${metaResp.status})`);
+        const meta = await metaResp.json();
+        if (mySeq !== loadSeq) return;
 
-      // Populate framing buttons
-      viewButtons.innerHTML = '';
-      const views = (currentMeta.framing && currentMeta.framing.views) || [];
-      views.forEach((v, idx) => {
-        const btn = document.createElement('button');
-        btn.className = 'btn';
-        btn.textContent = v.name.replace(/^\d+_/, '').replace(/_/g, ' ');
-        btn.addEventListener('click', () => jumpToView(v));
-        viewButtons.appendChild(btn);
-        if (idx === 0) {
-          const defaultUp = (currentMeta.framing.up && currentMeta.framing.up[2] > 0.5) ? 'zup' : 'colmap';
-          applyOrientation(defaultUp);
+        // Attempt native raw .spz first; fall back to local SPZ v3 / PLY bridges when provided by serve_viewer.py
+        let usedLoader = '';
+        const attempts = [];
+        if (meta.urls && meta.urls.spz) {
+          attempts.push({ label: `SparkJS native SPZ v${meta.spz_version}`, url: meta.urls.spz, ft: SplatFileType.SPZ });
         }
-      });
+        if (meta.urls && meta.urls.spz3) {
+          attempts.push({ label: `SparkJS SPZ v3 bridge (from v${meta.spz_version})`, url: meta.urls.spz3, ft: SplatFileType.SPZ });
+        }
+        if (meta.urls && meta.urls.ply) {
+          attempts.push({ label: `SparkJS PLY bridge (from SPZ v${meta.spz_version})`, url: meta.urls.ply, ft: SplatFileType.PLY });
+        }
+        let mountedMesh = null;
+        let lastErr = null;
+        for (const att of attempts) {
+          try {
+            loaderEl.textContent = `Loading ${scanId} (${att.label})…`;
+            const candidate = await mountSplatUrl(att.url, att.ft);
+            if (mySeq !== loadSeq) {
+              if (typeof candidate.dispose === 'function') candidate.dispose();
+              return;
+            }
+            mountedMesh = candidate;
+            usedLoader = att.label;
+            break;
+          } catch (err) {
+            if (mySeq !== loadSeq) return;
+            console.warn(`[SPZ Preview] ${att.label} failed, trying fallback:`, err);
+            lastErr = err;
+          }
+        }
+        if (!mountedMesh) throw lastErr || new Error('All splat loaders failed');
+        if (mySeq !== loadSeq) {
+          if (typeof mountedMesh.dispose === 'function') mountedMesh.dispose();
+          return;
+        }
 
-      // Populate telemetry
-      const rows = [
-        ['Scan ID', currentMeta.scan_id],
-        ['SPZ Format', `Niantic SPZ v${currentMeta.spz_version} (SH${currentMeta.sh_degree})`],
-        ['Gaussians', currentMeta.num_points.toLocaleString()],
-        ['SPZ Size', `${currentMeta.size_mb} MB`],
-        ['SHA-256', `${currentMeta.sha256.slice(0, 16)}…`],
-        ['GPS Prior', currentMeta.draft?.gps_prior_wgs84 ? currentMeta.draft.gps_prior_wgs84.join(', ') : '—'],
-      ];
-      statsEl.innerHTML = rows.map(([k, val]) => `<div class="kv"><b>${k}</b><span>${val}</span></div>`).join('');
+        currentMeta = meta;
+        currentMesh = mountedMesh;
+        clearLocalSelectPlaceholder();
+        if (scanCatalog.has(scanId)) scanSelect.value = scanId;
+        // Update URL query string cleanly
+        const u = new URL(window.location.href);
+        u.searchParams.set('scan', scanId);
+        window.history.replaceState({}, '', u.toString());
 
-      // Show maintainer CPU-rendered preview contact sheet if generated by review_scan.py
-      if (currentMeta.previews && currentMeta.previews.includes('maintainer_preview_sheet.png')) {
-        const sheetUrl = `/api/spz/${encodeURIComponent(scanId)}/previews/maintainer_preview_sheet.png`;
-        sheetImg.src = sheetUrl;
-        sheetLink.href = sheetUrl;
-        previewsSec.style.display = 'block';
-      } else {
-        previewsSec.style.display = 'none';
+        splatGroup.add(currentMesh);
+        loaderBadge.textContent = usedLoader;
+        loaderBadge.classList.add('ok');
+
+        if (currentMeta.published) {
+          viewerNotice.classList.add('ok');
+          viewerNotice.innerHTML = `<strong>Published open scan (${esc(currentMeta.license || 'CC-BY-4.0')}):</strong> Synced from GitHub Release <code>${esc(currentMeta.release_tag || 'release')}</code> (build-time SHA-256 verified, maintainer privacy-reviewed). You can also drop any local <code>.spz</code> / <code>.ply</code> file here.`;
+        } else {
+          viewerNotice.classList.remove('ok');
+          viewerNotice.innerHTML = `<strong>Local &amp; client-side only:</strong> Inspecting gitignored local drill on <code>localhost</code> or drag-and-drop any <code>.spz</code> / <code>.ply</code> file — nothing is uploaded.`;
+        }
+
+        // Populate framing buttons
+        viewButtons.innerHTML = '';
+        const views = (currentMeta.framing && currentMeta.framing.views) || [];
+        views.forEach((v, idx) => {
+          const btn = document.createElement('button');
+          btn.className = 'btn';
+          btn.textContent = v.name.replace(/^\d+_/, '').replace(/_/g, ' ');
+          btn.addEventListener('click', () => jumpToView(v));
+          viewButtons.appendChild(btn);
+          if (idx === 0) {
+            const defaultUp = (currentMeta.framing.up && currentMeta.framing.up[2] > 0.5) ? 'zup' : 'colmap';
+            applyOrientation(defaultUp);
+          }
+        });
+
+        // Populate telemetry
+        const rows = [
+          ['Scan ID', currentMeta.scan_id],
+          ['SPZ Format', `Niantic SPZ v${currentMeta.spz_version} (SH${currentMeta.sh_degree})`],
+          ['Gaussians', Number(currentMeta.num_points).toLocaleString()],
+          ['SPZ Size', `${currentMeta.size_mb} MB`],
+          ['SHA-256', `${String(currentMeta.sha256 || '').slice(0, 16)}…`],
+          ['License', currentMeta.license || currentMeta.draft?.license || '—'],
+          ['GPS Prior', currentMeta.draft?.gps_prior_wgs84 ? currentMeta.draft.gps_prior_wgs84.join(', ') : '—'],
+        ];
+        statsEl.innerHTML = rows.map(([k, val]) => `<div class="kv"><b>${esc(k)}</b><span>${esc(val)}</span></div>`).join('');
+
+        // Populate GitHub Release download chips for published scans
+        const relUrl = safeHttpsUrl(currentMeta.release_url);
+        if (currentMeta.published && (relUrl || currentMeta.download_assets)) {
+          const chips = [];
+          if (relUrl) chips.push(`<a class="dl-chip" href="${esc(relUrl)}" target="_blank" rel="noopener">Release ${esc(currentMeta.release_tag || '')} ↗</a>`);
+          const dl = currentMeta.download_assets || {};
+          for (const [label, key] of [['.spz', 'spz'], ['sparse_cams.json', 'sparse_cams'], ['align_pts.npy', 'align_pts'], ['camera_centers.npy', 'camera_centers']]) {
+            const href = safeHttpsUrl(dl[key] && dl[key].url);
+            if (href) chips.push(`<a class="dl-chip" href="${esc(href)}" target="_blank" rel="noopener">${esc(label)}</a>`);
+          }
+          releaseLinks.innerHTML = chips.join('');
+          releaseSec.style.display = chips.length ? 'block' : 'none';
+        } else {
+          releaseSec.style.display = 'none';
+        }
+
+        // Show maintainer CPU-rendered preview contact sheet if generated by review_scan.py
+        if (!currentMeta.published && currentMeta.previews && currentMeta.previews.includes('maintainer_preview_sheet.png')) {
+          const sheetUrl = `/api/spz/${encodeURIComponent(scanId)}/previews/maintainer_preview_sheet.png`;
+          sheetImg.src = sheetUrl;
+          sheetLink.href = sheetUrl;
+          previewsSec.style.display = 'block';
+        } else {
+          previewsSec.style.display = 'none';
+        }
+
+        loaderEl.classList.add('hidden');
+        statusEl.textContent = `Loaded ${Number(currentMeta.num_points).toLocaleString()} Gaussians (${usedLoader}) · Left-drag orbit · Right-drag pan · WASD/QE fly`;
+        window.__SPZ_READY__ = { scanId, usedLoader, numPoints: currentMeta.num_points, spzVersion: currentMeta.spz_version, published: Boolean(currentMeta.published) };
+      } catch (err) {
+        handleLoadError(err, mySeq);
       }
-
-      loaderEl.classList.add('hidden');
-      statusEl.textContent = `Loaded ${currentMeta.num_points.toLocaleString()} Gaussians (${usedLoader}) · Left-drag orbit · Right-drag pan · WASD/QE fly`;
-      window.__SPZ_READY__ = { scanId, usedLoader, numPoints: currentMeta.num_points, spzVersion: currentMeta.spz_version };
     }
 
     // Keyboard WASD/QE fly navigation
@@ -331,79 +448,147 @@
 
     async function loadLocalFile(file) {
       if (!file) return;
-      loaderEl.textContent = `Loading ${file.name} (${(file.size / 1e6).toFixed(2)} MB)…`;
-      loaderEl.classList.remove('hidden');
-      if (currentMesh) {
-        splatGroup.remove(currentMesh);
-        if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
-        currentMesh = null;
+      const mySeq = ++loadSeq;
+      try {
+        loaderEl.textContent = `Loading ${file.name} (${(file.size / 1e6).toFixed(2)} MB)…`;
+        loaderEl.classList.remove('hidden');
+        if (currentMesh) {
+          splatGroup.remove(currentMesh);
+          if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
+          currentMesh = null;
+        }
+        if (currentObjectUrl) {
+          URL.revokeObjectURL(currentObjectUrl);
+          currentObjectUrl = null;
+        }
+        const objUrl = URL.createObjectURL(file);
+        currentObjectUrl = objUrl;
+        const isPly = file.name.toLowerCase().endsWith('.ply');
+        const ft = isPly ? SplatFileType.PLY : SplatFileType.SPZ;
+        const candidate = await mountSplatUrl(objUrl, ft);
+        if (mySeq !== loadSeq) {
+          if (typeof candidate.dispose === 'function') candidate.dispose();
+          return;
+        }
+        currentMesh = candidate;
+        splatGroup.add(currentMesh);
+        currentMeta = null;
+        releaseSec.style.display = 'none';
+        previewsSec.style.display = 'none';
+        viewButtons.innerHTML = '';
+
+        // Allow reselecting any single published scan via change event after dropping a local file
+        if (scanCatalog.size > 0) setLocalSelectPlaceholder(file.name);
+
+        // Clear stale published ?scan= query parameter and reset notice so local files are never shown as verified/GDPR-cleared
+        const u = new URL(window.location.href);
+        if (u.searchParams.has('scan')) {
+          u.searchParams.delete('scan');
+          window.history.replaceState({}, '', u.toString());
+        }
+        viewerNotice.classList.remove('ok');
+        viewerNotice.innerHTML = `<strong>Local file (unverified, not uploaded):</strong> Rendered client-side in WebGL2 only — license, SHA-256 integrity, and GDPR clearance are not verified by Open Vilnius 3D.`;
+
+        applyOrientation('colmap');
+        camera.position.set(0, 2, 8);
+        controls.target.set(0, 0, 0);
+        controls.update();
+        loaderBadge.textContent = isPly ? 'SparkJS local PLY' : 'SparkJS local SPZ';
+        loaderBadge.classList.add('ok');
+        statsEl.innerHTML = [
+          ['File', file.name],
+          ['Size', `${(file.size / 1e6).toFixed(2)} MB`],
+          ['Mode', 'Client-side WebGL2 (zero upload)'],
+        ].map(([k, val]) => `<div class="kv"><b>${esc(k)}</b><span>${esc(val)}</span></div>`).join('');
+        loaderEl.classList.add('hidden');
+        statusEl.textContent = `Loaded ${file.name} locally · Left-drag orbit · Right-drag pan · WASD/QE fly`;
+        window.__SPZ_READY__ = { scanId: file.name, usedLoader: loaderBadge.textContent, published: false };
+      } catch (err) {
+        handleLoadError(err, mySeq);
       }
-      if (currentObjectUrl) {
-        URL.revokeObjectURL(currentObjectUrl);
-        currentObjectUrl = null;
-      }
-      currentObjectUrl = URL.createObjectURL(file);
-      const isPly = file.name.toLowerCase().endsWith('.ply');
-      const ft = isPly ? SplatFileType.PLY : SplatFileType.SPZ;
-      currentMesh = await mountSplatUrl(currentObjectUrl, ft);
-      splatGroup.add(currentMesh);
-      currentMeta = null;
-      previewsSec.style.display = 'none';
-      viewButtons.innerHTML = '';
-      applyOrientation('colmap');
-      camera.position.set(0, 2, 8);
-      controls.target.set(0, 0, 0);
-      controls.update();
-      loaderBadge.textContent = isPly ? 'SparkJS local PLY' : 'SparkJS local SPZ';
-      loaderBadge.classList.add('ok');
-      statsEl.innerHTML = [
-        ['File', file.name],
-        ['Size', `${(file.size / 1e6).toFixed(2)} MB`],
-        ['Mode', 'Client-side WebGL2 (zero upload)'],
-      ].map(([k, val]) => `<div class="kv"><b>${k}</b><span>${val}</span></div>`).join('');
-      loaderEl.classList.add('hidden');
-      statusEl.textContent = `Loaded ${file.name} locally · Left-drag orbit · Right-drag pan · WASD/QE fly`;
-      window.__SPZ_READY__ = { scanId: file.name, usedLoader: loaderBadge.textContent };
     }
 
     filePickBtn.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', (e) => {
       const f = e.target.files && e.target.files[0];
-      if (f) loadLocalFile(f).catch(err => { loaderEl.textContent = `Error: ${err.message || err}`; loaderEl.classList.remove('hidden'); });
+      if (f) loadLocalFile(f);
     });
     window.addEventListener('dragover', (e) => e.preventDefault());
     window.addEventListener('drop', (e) => {
       e.preventDefault();
       const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-      if (f) loadLocalFile(f).catch(err => { loaderEl.textContent = `Error: ${err.message || err}`; loaderEl.classList.remove('hidden'); });
+      if (f) loadLocalFile(f);
     });
 
-    // Boot: discover local server scans on localhost; on static GitHub Pages wait for user drag-and-drop
+    // Boot: capture initial generation before async discovery so a mid-boot local drop is never overridden
+    const bootSeq = loadSeq;
+    const mergedScans = [];
+    const seenIds = new Set();
+    try {
+      const pubResp = await fetch('./data/scans/index.json');
+      if (pubResp.ok) {
+        const pubData = await pubResp.json();
+        for (const s of (pubData.scans || [])) {
+          if (s && s.scan_id && !seenIds.has(s.scan_id)) {
+            seenIds.add(s.scan_id);
+            const item = { ...s, published: true, meta_url: s.meta_url || `./data/scans/${encodeURIComponent(s.scan_id)}/meta.json` };
+            mergedScans.push(item);
+            scanCatalog.set(s.scan_id, item);
+          }
+        }
+      }
+    } catch (_) { /* no published scans synced yet */ }
+
     if (IS_LOCAL_SERVER) {
+      const preferLocal = new URLSearchParams(window.location.search).get('local') === '1';
       try {
         const resp = await fetch('/api/local-scans');
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        const data = await resp.json();
-        const scans = data.scans || [];
-        if (!scans.length) {
-          localScanWrap.style.display = 'none';
-          loaderEl.textContent = 'Drop a local .spz or .ply file anywhere to inspect';
-        } else {
-          scanSelect.innerHTML = scans.map(s => `<option value="${s.scan_id}">${s.scan_id} (${s.size_mb} MB)</option>`).join('');
-          const wanted = new URLSearchParams(window.location.search).get('scan');
-          const initial = scans.some(s => s.scan_id === wanted) ? wanted : scans[0].scan_id;
-          scanSelect.value = initial;
-          scanSelect.addEventListener('change', () => loadScan(scanSelect.value).catch(e => { loaderEl.textContent = String(e); loaderEl.classList.remove('hidden'); }));
-          await loadScan(initial);
+        if (resp.ok) {
+          const data = await resp.json();
+          for (const s of (data.scans || [])) {
+            if (!s || !s.scan_id) continue;
+            const item = { ...s, published: false, meta_url: `/api/spz/${encodeURIComponent(s.scan_id)}/meta.json` };
+            if (!seenIds.has(s.scan_id)) {
+              seenIds.add(s.scan_id);
+              mergedScans.push(item);
+              scanCatalog.set(s.scan_id, item);
+            } else if (preferLocal) {
+              scanCatalog.set(s.scan_id, item);
+              const idx = mergedScans.findIndex(x => x.scan_id === s.scan_id);
+              if (idx >= 0) mergedScans[idx] = item;
+            }
+          }
         }
-      } catch (err) {
-        localScanWrap.style.display = 'none';
-        loaderEl.textContent = 'Drop a local .spz or .ply file anywhere to inspect';
+      } catch (_) { /* fallback to published or drag-and-drop */ }
+    }
+
+    if (!mergedScans.length) {
+      localScanWrap.style.display = 'none';
+      if (loadSeq === bootSeq) {
+        loaderEl.textContent = 'Drop any local .spz or .ply file anywhere (or click Choose File)';
+        window.__SPZ_READY__ = { mode: 'static_file_drop' };
       }
     } else {
-      localScanWrap.style.display = 'none';
-      loaderEl.textContent = 'Drop any local .spz or .ply file anywhere (or click Choose File)';
-      window.__SPZ_READY__ = { mode: 'static_file_drop' };
+      scanSelectLabel.textContent = IS_LOCAL_SERVER ? 'Published & Local Scans' : 'Published Scans (CC BY 4.0)';
+      scanSelect.innerHTML = '';
+      for (const s of mergedScans) {
+        const opt = document.createElement('option');
+        opt.value = s.scan_id;
+        const tag = s.published ? (s.release_tag || 'published') : 'local';
+        opt.textContent = `${s.scan_id} (${s.size_mb} MB · ${tag})`;
+        scanSelect.appendChild(opt);
+      }
+      scanSelect.addEventListener('change', () => {
+        if (scanSelect.value) loadScan(scanSelect.value);
+      });
+      if (loadSeq === bootSeq) {
+        const wanted = new URLSearchParams(window.location.search).get('scan');
+        const initial = scanCatalog.has(wanted) ? wanted : mergedScans[0].scan_id;
+        scanSelect.value = initial;
+        await loadScan(initial);
+      } else if (window.__SPZ_READY__ && window.__SPZ_READY__.published === false && window.__SPZ_READY__.scanId) {
+        setLocalSelectPlaceholder(window.__SPZ_READY__.scanId);
+      }
     }
   </script>
 </body>

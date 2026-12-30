@@ -55,8 +55,14 @@ jobs:
             --min-lidar-coverage 0.80
           .venv/bin/python -m pipeline.validate_schemas \
             --manifest viewer/data/manifest.json
+
+      - name: Sync SHA-256-verified published 3DGS release scans for Pages viewer
+        run: |
+          .venv/bin/python -m pipeline.sync_published_scans \
+            --catalog config/published_scans.json \
+            --out viewer/data/scans
           touch viewer/.nojekyll
-          ls -lh viewer/ viewer/data/
+          ls -lh viewer/ viewer/data/ viewer/data/scans/
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
