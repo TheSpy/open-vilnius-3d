@@ -31,6 +31,7 @@ from pipeline.validate_schemas import strict_json_loads
 
 ROOT = Path(__file__).resolve().parent.parent
 SCAN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{3,63}$")
+CORRIDOR_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{2,63}$")
 RELEASE_TAG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -90,6 +91,79 @@ def _validate_optional_path_wgs84(value: Any, field: str, max_vertices: int = 50
     return [_validate_wgs84_pair(pt, f"{field}[{i}]") for i, pt in enumerate(value)]
 
 
+def _validate_optional_corridor_fields(entry: dict[str, Any], idx: int, scan_id: str) -> None:
+    for link_field in ("prev_scan_id", "next_scan_id"):
+        target = entry.get(link_field)
+        if target is None:
+            continue
+        if not isinstance(target, str) or not SCAN_ID_RE.fullmatch(target):
+            raise ValueError(f"scans[{idx}] ({scan_id}) {link_field} is invalid: {target!r}.")
+        if target == scan_id:
+            raise ValueError(f"scans[{idx}] ({scan_id}) {link_field} cannot reference itself.")
+
+    prev_id = entry.get("prev_scan_id")
+    next_id = entry.get("next_scan_id")
+    if prev_id is not None and next_id is not None and prev_id == next_id:
+        raise ValueError(
+            f"scans[{idx}] ({scan_id}) prev_scan_id and next_scan_id cannot reference the same scan {prev_id!r}."
+        )
+
+    corridor_id = entry.get("corridor_id")
+    if corridor_id is not None:
+        if not isinstance(corridor_id, str) or not CORRIDOR_ID_RE.fullmatch(corridor_id):
+            raise ValueError(f"scans[{idx}] ({scan_id}) corridor_id is invalid: {corridor_id!r}.")
+
+    corridor_label = entry.get("corridor_label")
+    if corridor_label is not None:
+        if (
+            not isinstance(corridor_label, str)
+            or not corridor_label.strip()
+            or len(corridor_label) > 120
+            or any(ord(ch) < 32 for ch in corridor_label)
+        ):
+            raise ValueError(f"scans[{idx}] ({scan_id}) corridor_label is invalid: {corridor_label!r}.")
+
+
+def _validate_corridor_graph(scans: list[dict[str, Any]]) -> None:
+    """Fail-closed referential and bidirectional symmetry checks across corridor-linked scans."""
+    by_id = {entry["scan_id"]: entry for entry in scans}
+    for entry in scans:
+        sid = entry["scan_id"]
+        prev_id = entry.get("prev_scan_id")
+        next_id = entry.get("next_scan_id")
+        cid = entry.get("corridor_id")
+
+        if prev_id is not None:
+            if prev_id not in by_id:
+                raise ValueError(f"Scan {sid!r} prev_scan_id references unknown scan_id {prev_id!r}.")
+            prev_entry = by_id[prev_id]
+            if prev_entry.get("next_scan_id") != sid:
+                raise ValueError(
+                    f"Asymmetric corridor link: {sid!r}.prev_scan_id is {prev_id!r}, "
+                    f"but {prev_id!r}.next_scan_id is {prev_entry.get('next_scan_id')!r}."
+                )
+            prev_cid = prev_entry.get("corridor_id")
+            if cid is not None and prev_cid is not None and cid != prev_cid:
+                raise ValueError(
+                    f"Corridor ID mismatch between linked scans {prev_id!r} ({prev_cid!r}) and {sid!r} ({cid!r})."
+                )
+
+        if next_id is not None:
+            if next_id not in by_id:
+                raise ValueError(f"Scan {sid!r} next_scan_id references unknown scan_id {next_id!r}.")
+            next_entry = by_id[next_id]
+            if next_entry.get("prev_scan_id") != sid:
+                raise ValueError(
+                    f"Asymmetric corridor link: {sid!r}.next_scan_id is {next_id!r}, "
+                    f"but {next_id!r}.prev_scan_id is {next_entry.get('prev_scan_id')!r}."
+                )
+            next_cid = next_entry.get("corridor_id")
+            if cid is not None and next_cid is not None and cid != next_cid:
+                raise ValueError(
+                    f"Corridor ID mismatch between linked scans {sid!r} ({cid!r}) and {next_id!r} ({next_cid!r})."
+                )
+
+
 def _reject_dot_segments(url: str, field: str) -> None:
     parsed = urllib.parse.urlparse(url)
     segs = [urllib.parse.unquote(s) for s in parsed.path.split("/")]
@@ -142,6 +216,7 @@ def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
 
         _validate_wgs84_pair(entry.get("gps_prior_wgs84"), f"scans[{idx}] ({scan_id}) gps_prior_wgs84")
         _validate_optional_path_wgs84(entry.get("path_wgs84"), f"scans[{idx}] ({scan_id}) path_wgs84")
+        _validate_optional_corridor_fields(entry, idx, scan_id)
 
         assets = entry.get("assets")
         if not isinstance(assets, dict):
@@ -170,6 +245,8 @@ def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
                 raise ValueError(f"scans[{idx}].assets.{key}.size_bytes {sz!r} outside (0, {cap}].")
             if key == "spz":
                 total_spz_bytes += sz
+
+    _validate_corridor_graph(scans)
 
     if total_spz_bytes > MAX_TOTAL_PAGES_SPZ_BYTES:
         raise ValueError(
@@ -267,6 +344,7 @@ def sync_published_scans(
     scans = validate_published_catalog(catalog)
 
     # Verify ALL scans completely BEFORE mutating out_dir (prevents half-synced outputs or premature pruning)
+    titles_by_id = {entry["scan_id"]: (entry.get("title") or entry["scan_id"]) for entry in scans}
     staged: list[tuple[str, bytes, dict[str, Any], dict[str, Any]]] = []
     for entry in scans:
         scan_id = entry["scan_id"]
@@ -291,9 +369,21 @@ def sync_published_scans(
         framing = estimate_viewer_framing(cloud, camera_centers=cam_pts, align_pts=align_pts)
         size_mb = round(len(spz_bytes) / 1e6, 2)
         path_wgs84 = entry.get("path_wgs84")
+        corridor_id = entry.get("corridor_id")
+        corridor_label = entry.get("corridor_label")
+        prev_scan_id = entry.get("prev_scan_id")
+        next_scan_id = entry.get("next_scan_id")
+        prev_scan_title = titles_by_id.get(prev_scan_id) if prev_scan_id else None
+        next_scan_title = titles_by_id.get(next_scan_id) if next_scan_id else None
         meta = {
             "scan_id": scan_id,
             "title": entry.get("title") or scan_id,
+            "corridor_id": corridor_id,
+            "corridor_label": corridor_label,
+            "prev_scan_id": prev_scan_id,
+            "prev_scan_title": prev_scan_title,
+            "next_scan_id": next_scan_id,
+            "next_scan_title": next_scan_title,
             "published": True,
             "local_only": False,
             "release_tag": entry.get("release_tag"),
@@ -335,6 +425,10 @@ def sync_published_scans(
         index_item = {
             "scan_id": scan_id,
             "title": meta["title"],
+            "corridor_id": corridor_id,
+            "corridor_label": corridor_label,
+            "prev_scan_id": prev_scan_id,
+            "next_scan_id": next_scan_id,
             "published": True,
             "release_tag": meta["release_tag"],
             "release_url": meta["release_url"],

@@ -89,26 +89,33 @@
     .sheet-thumb { width: 100%; border-radius: 7px; border: 1px solid var(--border); margin-top: 6px; cursor: pointer; display: block; }
     .walk-dock {
       position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); right: 14px;
-      display: flex; align-items: center; gap: 8px;
+      display: flex; align-items: center; gap: 7px;
       background: var(--panel); backdrop-filter: blur(12px);
       border: 1px solid var(--border); border-radius: 12px; padding: 7px 10px;
       box-shadow: 0 10px 28px rgba(0,0,0,0.45); z-index: 21;
       max-width: calc(100vw - 28px);
     }
-    .walk-rail { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 170px; }
+    .corridor-nav {
+      display: flex; align-items: center; gap: 5px; flex-shrink: 0;
+      padding-right: 7px; border-right: 1px solid var(--border);
+    }
+    .corridor-nav[hidden] { display: none; }
+    .corridor-btn { border-color: rgba(56, 189, 248, 0.42); color: #e0f2fe; }
+    .walk-rail { display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 150px; }
     .walk-rail[hidden] { display: none; }
     .walk-btn {
       flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
-      min-width: 36px; min-height: 36px; padding: 0 10px;
+      min-width: 36px; min-height: 36px; padding: 0 9px;
       background: rgba(30, 41, 59, 0.92); color: var(--text);
       border: 1px solid var(--border); border-radius: 8px;
       font-size: 13px; font-weight: 700; cursor: pointer;
       user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none;
     }
-    .walk-btn:hover { background: rgba(56, 189, 248, 0.2); border-color: rgba(56, 189, 248, 0.55); }
+    .walk-btn:hover:not(:disabled) { background: rgba(56, 189, 248, 0.2); border-color: rgba(56, 189, 248, 0.55); }
     .walk-btn.active { background: rgba(168, 85, 247, 0.28); border-color: rgba(192, 132, 252, 0.7); color: #f5f3ff; }
+    .walk-btn:disabled { opacity: 0.34; cursor: default; pointer-events: none; }
     .walk-slider {
-      flex: 1 1 auto; width: 140px; min-width: 90px; accent-color: var(--purple);
+      flex: 1 1 auto; width: 132px; min-width: 80px; accent-color: var(--purple);
       cursor: pointer; touch-action: none; height: 28px;
     }
     .walk-pct {
@@ -118,9 +125,37 @@
     .walk-steps { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
     .status {
       position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); left: 14px;
-      max-width: min(520px, calc(100vw - 440px)); background: var(--panel); backdrop-filter: blur(10px);
+      max-width: min(520px, calc(100vw - 490px)); background: var(--panel); backdrop-filter: blur(10px);
       border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 11.5px; color: var(--muted); z-index: 20;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .transition-canvas {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 12; display: none; opacity: 0;
+      transform: scale(1); will-change: opacity, transform;
+    }
+    .transition-canvas.is-visible {
+      display: block; opacity: 1; transition: none;
+    }
+    .transition-canvas.is-dissolving {
+      display: block; opacity: 0;
+      transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1), transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .corridor-banner {
+      position: fixed; top: max(14px, env(safe-area-inset-top)); right: 14px;
+      max-width: min(440px, calc(100vw - 380px));
+      padding: 7px 14px; border-radius: 999px;
+      background: rgba(15, 22, 33, 0.92); backdrop-filter: blur(12px);
+      border: 1px solid rgba(56, 189, 248, 0.48); box-shadow: 0 10px 26px rgba(0,0,0,0.48);
+      color: #f8fafc; font-size: 12px; font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      pointer-events: none; z-index: 18; opacity: 0; transform: translateY(-6px);
+      transition: opacity 220ms ease, transform 220ms ease;
+    }
+    .corridor-banner.is-shown { opacity: 1; transform: translateY(0); }
+    @media (prefers-reduced-motion: reduce) {
+      .transition-canvas.is-dissolving { transition: opacity 120ms linear; transform: scale(1) !important; }
+      .corridor-banner { transition: opacity 120ms linear; transform: none; }
     }
     @media (max-width: 900px), (max-height: 560px) {
       .hud {
@@ -137,15 +172,23 @@
       .walk-dock {
         left: 10px; right: 10px; max-width: none;
         bottom: max(10px, env(safe-area-inset-bottom));
-        padding: 7px 9px; gap: 7px;
+        padding: 6px 8px; gap: 5px;
       }
-      .walk-rail { min-width: 0; }
-      .walk-slider { width: 100%; min-width: 64px; }
-      .walk-btn { min-width: 40px; min-height: 38px; font-size: 14px; }
+      .corridor-nav { gap: 4px; padding-right: 5px; }
+      .walk-rail { min-width: 0; gap: 5px; }
+      .walk-slider { width: 100%; min-width: 52px; }
+      .walk-pct { min-width: 28px; font-size: 10.5px; }
+      .walk-steps { gap: 4px; }
+      .walk-btn { min-width: 34px; min-height: 36px; padding: 0 7px; font-size: 13px; }
       .status {
         left: 10px; right: 10px; max-width: none;
-        bottom: calc(max(10px, env(safe-area-inset-bottom)) + 60px);
+        bottom: calc(max(10px, env(safe-area-inset-bottom)) + 58px);
         padding: 4px 9px; font-size: 10.5px;
+      }
+      .corridor-banner {
+        top: calc(max(10px, env(safe-area-inset-top)) + 56px);
+        left: 10px; right: 10px; max-width: none; text-align: center;
+        font-size: 11.5px; padding: 6px 12px;
       }
     }
     .loader-overlay {
@@ -162,6 +205,8 @@
 </head>
 <body>
   <div id="viewport"></div>
+  <canvas id="transition-canvas" class="transition-canvas" aria-hidden="true"></canvas>
+  <div class="corridor-banner" id="corridor-banner" role="status" aria-live="polite" hidden></div>
   <div class="loader-overlay"><div class="loader-pill" id="loader">Loading .spz Gaussian Splat…</div></div>
 
   <aside class="hud" id="spz-hud" aria-label="3DGS viewer controls">
@@ -212,6 +257,10 @@
   </aside>
 
   <div class="walk-dock" id="walk-dock" role="region" aria-label="Street walk controls">
+    <div class="corridor-nav" id="corridor-nav-group" hidden>
+      <button type="button" class="walk-btn corridor-btn" id="btn-corridor-prev" aria-label="Previous street block" title="Previous street block">←</button>
+      <button type="button" class="walk-btn corridor-btn" id="btn-corridor-next" aria-label="Next street block" title="Next street block">→</button>
+    </div>
     <div class="walk-rail" id="walk-rail-group" hidden>
       <button type="button" class="walk-btn" id="btn-walk-play" aria-label="Play street walk" aria-pressed="false" title="Play / Pause street walk">▶</button>
       <input type="range" class="walk-slider" id="walk-slider" min="0" max="1000" value="0" step="1" aria-label="Walk along street corridor" />
@@ -231,6 +280,9 @@
     import { SparkRenderer, SplatMesh, SplatFileType } from '@sparkjsdev/spark';
 
     const container = document.getElementById('viewport');
+    const transitionCanvas = document.getElementById('transition-canvas');
+    const transitionCtx = transitionCanvas ? transitionCanvas.getContext('2d') : null;
+    const corridorBannerEl = document.getElementById('corridor-banner');
     const hudEl = document.getElementById('spz-hud');
     const hudBodyEl = document.getElementById('spz-hud-body');
     const btnToggleHud = document.getElementById('btn-toggle-hud');
@@ -241,6 +293,9 @@
     }
     function isTouchDevice() {
       return Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    }
+    function prefersReducedMotion() {
+      return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     }
     function navHintText() {
       return isTouchDevice()
@@ -261,6 +316,9 @@
     }
     const loaderBadge = document.getElementById('loader-badge');
     const statusEl = document.getElementById('status');
+    const corridorNavGroup = document.getElementById('corridor-nav-group');
+    const btnCorridorPrev = document.getElementById('btn-corridor-prev');
+    const btnCorridorNext = document.getElementById('btn-corridor-next');
     const walkRailGroup = document.getElementById('walk-rail-group');
     const btnWalkPlay = document.getElementById('btn-walk-play');
     const walkSlider = document.getElementById('walk-slider');
@@ -298,15 +356,63 @@
       }
     }
 
+    const BASE_LANDSCAPE_VFOV_DEG = 56;
+    const TARGET_PORTRAIT_HFOV_DEG = 68;
+    const MAX_VERTICAL_FOV_DEG = 114;
+
+    function computeResponsiveVerticalFov(width, height) {
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        return BASE_LANDSCAPE_VFOV_DEG;
+      }
+      const aspect = width / height;
+      const halfTargetRad = (TARGET_PORTRAIT_HFOV_DEG * Math.PI) / 360;
+      const neededVfov = (2 * Math.atan(Math.tan(halfTargetRad) / aspect) * 180) / Math.PI;
+      return Math.max(BASE_LANDSCAPE_VFOV_DEG, Math.min(MAX_VERTICAL_FOV_DEG, neededVfov));
+    }
+
+    function computeHorizontalFov(vfovDeg, aspect) {
+      const halfVRad = (vfovDeg * Math.PI) / 360;
+      return (2 * Math.atan(Math.tan(halfVRad) * aspect) * 180) / Math.PI;
+    }
+
+    window.__SPZ_COMPUTE_VFOV__ = computeResponsiveVerticalFov;
+
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b1017);
 
-    const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.05, 2000);
+    const initW = Math.max(1, window.innerWidth || 1);
+    const initH = Math.max(1, window.innerHeight || 1);
+    const camera = new THREE.PerspectiveCamera(
+      computeResponsiveVerticalFov(initW, initH),
+      initW / initH,
+      0.05,
+      2000
+    );
     camera.position.set(0, 2, 10);
+
+    function applyResponsiveCameraFov(width = window.innerWidth, height = window.innerHeight) {
+      const safeW = Math.max(1, width || 1);
+      const safeH = Math.max(1, height || 1);
+      const aspect = safeW / safeH;
+      const vfov = computeResponsiveVerticalFov(safeW, safeH);
+      const hfov = computeHorizontalFov(vfov, aspect);
+      camera.aspect = aspect;
+      camera.fov = vfov;
+      camera.updateProjectionMatrix();
+      window.__SPZ_CAMERA__ = {
+        width: safeW,
+        height: safeH,
+        aspect: Number(aspect.toFixed(4)),
+        verticalFovDeg: Number(vfov.toFixed(2)),
+        horizontalFovDeg: Number(hfov.toFixed(2)),
+      };
+      return window.__SPZ_CAMERA__;
+    }
+    applyResponsiveCameraFov(initW, initH);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setSize(initW, initH);
     container.appendChild(renderer.domElement);
 
     const spark = new SparkRenderer({ renderer });
@@ -318,9 +424,11 @@
     controls.screenSpacePanning = true;
     controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
-    // Held WASD/QE fly keys and mobile walk dock state (shared by renderFrame and input handlers)
+    // Held WASD/QE fly keys, corridor transitions, prefetch cache, and mobile walk dock state
     const keys = new Set();
     const WALK_DURATION_SEC = 22.0;
+    const ENTRY_GLIDE_MS = 320;
+    const MAX_PREFETCH_CACHE_ITEMS = 2;
     let walkPointsScene = [];
     let walkCumLen = [];
     let walkTotalLen = 0;
@@ -328,6 +436,253 @@
     let walkPlaying = false;
     let walkMoveDir = 0;
     let walkAnchored = false;
+    let corridorTransitionPending = false;
+    let transitionState = null;
+    let entryGlide = null;
+    let bannerTimer = null;
+    let prefetchScheduleTimer = null;
+
+    // Bounded raw-SPZ ArrayBuffer + meta.json prefetch cache (max 2 adjacent blocks, never PackedSplats)
+    const prefetchCache = new Map();
+    const prefetchInFlight = new Map();
+
+    window.__SPZ_PREFETCH__ = {
+      maxItems: MAX_PREFETCH_CACHE_ITEMS,
+      getCachedIds: () => Array.from(prefetchCache.keys()),
+      getInFlightIds: () => Array.from(prefetchInFlight.keys()),
+    };
+
+    function touchPrefetchEntry(scanId) {
+      if (!prefetchCache.has(scanId)) return null;
+      const hit = prefetchCache.get(scanId);
+      if (!hit || !hit.fileBytes || hit.fileBytes.byteLength === 0) {
+        prefetchCache.delete(scanId);
+        return null;
+      }
+      prefetchCache.delete(scanId);
+      prefetchCache.set(scanId, hit);
+      return hit;
+    }
+
+    function evictPrefetchCache(keepIds = new Set()) {
+      while (prefetchCache.size > MAX_PREFETCH_CACHE_ITEMS) {
+        let victim = null;
+        for (const key of prefetchCache.keys()) {
+          if (!keepIds.has(key)) {
+            victim = key;
+            break;
+          }
+        }
+        if (victim === null) victim = prefetchCache.keys().next().value;
+        if (victim === undefined) break;
+        prefetchCache.delete(victim);
+      }
+    }
+
+    function cancelIrrelevantPrefetches(keepIds = new Set()) {
+      if (prefetchScheduleTimer !== null) {
+        clearTimeout(prefetchScheduleTimer);
+        prefetchScheduleTimer = null;
+      }
+      for (const [sid, task] of Array.from(prefetchInFlight.entries())) {
+        if (!keepIds.has(sid)) {
+          try { task.controller.abort(); } catch (_) {}
+          prefetchInFlight.delete(sid);
+        }
+      }
+    }
+
+    function prefetchScan(scanId, { keepIds = new Set() } = {}) {
+      if (!scanId || !scanCatalog.has(scanId)) return Promise.resolve(null);
+      const cached = touchPrefetchEntry(scanId);
+      if (cached) return Promise.resolve(cached);
+      const inflight = prefetchInFlight.get(scanId);
+      if (inflight) return inflight.promise;
+
+      const entry = scanCatalog.get(scanId);
+      const metaUrl = (entry && entry.meta_url) || `/api/spz/${encodeURIComponent(scanId)}/meta.json`;
+      const controller = new AbortController();
+      const promise = (async () => {
+        try {
+          const metaResp = await fetch(metaUrl, { signal: controller.signal });
+          if (!metaResp.ok || controller.signal.aborted) return null;
+          const meta = await metaResp.json();
+          if (controller.signal.aborted) return null;
+          const spzUrl = meta && meta.urls && meta.urls.spz;
+          if (!spzUrl) return null;
+          const spzResp = await fetch(spzUrl, { signal: controller.signal });
+          if (!spzResp.ok || controller.signal.aborted) return null;
+          const fileBytes = await spzResp.arrayBuffer();
+          if (controller.signal.aborted || !fileBytes || fileBytes.byteLength === 0) return null;
+          const record = {
+            meta,
+            spzUrl,
+            fileBytes,
+            byteLength: fileBytes.byteLength,
+            fetchedAt: Date.now(),
+          };
+          prefetchCache.set(scanId, record);
+          const retain = new Set(keepIds);
+          retain.add(scanId);
+          evictPrefetchCache(retain);
+          return record;
+        } catch (err) {
+          if (err && err.name !== 'AbortError') {
+            console.warn(`[SPZ Prefetch] Skipped ${scanId}:`, err);
+          }
+          return null;
+        } finally {
+          const cur = prefetchInFlight.get(scanId);
+          if (cur && cur.controller === controller) prefetchInFlight.delete(scanId);
+        }
+      })();
+      prefetchInFlight.set(scanId, { controller, promise });
+      return promise;
+    }
+
+    function scheduleNeighborPrefetch(meta) {
+      if (!meta || !meta.scan_id || (navigator.connection && navigator.connection.saveData)) {
+        cancelIrrelevantPrefetches();
+        return;
+      }
+      const neighbors = [];
+      for (const id of [meta.next_scan_id, meta.prev_scan_id]) {
+        if (id && id !== meta.scan_id && scanCatalog.has(id) && !neighbors.includes(id)) {
+          neighbors.push(id);
+        }
+      }
+      const keepIds = new Set(neighbors);
+      cancelIrrelevantPrefetches(keepIds);
+      if (!neighbors.length || document.hidden) return;
+      const gen = loadSeq;
+      prefetchScheduleTimer = window.setTimeout(async () => {
+        prefetchScheduleTimer = null;
+        for (const nid of neighbors) {
+          if (gen !== loadSeq || document.hidden) return;
+          await prefetchScan(nid, { keepIds });
+        }
+      }, 120);
+    }
+
+    function showCorridorBanner(text, { autoHideMs = 2600 } = {}) {
+      if (!corridorBannerEl) return;
+      if (bannerTimer !== null) {
+        clearTimeout(bannerTimer);
+        bannerTimer = null;
+      }
+      corridorBannerEl.textContent = text;
+      corridorBannerEl.hidden = false;
+      void corridorBannerEl.offsetWidth;
+      corridorBannerEl.classList.add('is-shown');
+      if (autoHideMs > 0) {
+        bannerTimer = window.setTimeout(() => hideCorridorBanner(), autoHideMs);
+      }
+    }
+
+    function hideCorridorBanner() {
+      if (bannerTimer !== null) {
+        clearTimeout(bannerTimer);
+        bannerTimer = null;
+      }
+      if (!corridorBannerEl) return;
+      corridorBannerEl.classList.remove('is-shown');
+      corridorBannerEl.hidden = true;
+    }
+
+    function stopTransition({ immediate = true, snapGlide = false, clearGlide = true } = {}) {
+      if (clearGlide && entryGlide) {
+        if (snapGlide) {
+          camera.position.copy(entryGlide.endPos);
+          controls.target.copy(entryGlide.endTarget);
+          controls.update();
+        }
+        entryGlide = null;
+      }
+      if (transitionState) {
+        if (transitionState.fallbackTimer !== null) clearTimeout(transitionState.fallbackTimer);
+        if (transitionState.finishTimer !== null) clearTimeout(transitionState.finishTimer);
+        transitionState = null;
+      }
+      if (immediate && transitionCanvas) {
+        transitionCanvas.classList.remove('is-visible', 'is-dissolving');
+        transitionCanvas.style.transform = '';
+      }
+    }
+
+    function captureTransitionSnapshot() {
+      if (!currentMesh || !transitionCanvas || !transitionCtx) return false;
+      try {
+        renderer.render(scene, camera);
+        const src = renderer.domElement;
+        if (!src.width || !src.height) return false;
+        transitionCanvas.width = src.width;
+        transitionCanvas.height = src.height;
+        transitionCtx.clearRect(0, 0, src.width, src.height);
+        transitionCtx.drawImage(src, 0, 0, src.width, src.height);
+        transitionCanvas.classList.remove('is-dissolving');
+        transitionCanvas.style.transform = 'scale(1)';
+        transitionCanvas.classList.add('is-visible');
+        return true;
+      } catch (err) {
+        console.warn('[SPZ Viewer] Transition snapshot skipped:', err);
+        return false;
+      }
+    }
+
+    function beginTransitionDissolve(state) {
+      if (!transitionState || transitionState !== state || state.dissolving) return;
+      state.dissolving = true;
+      if (state.fallbackTimer !== null) {
+        clearTimeout(state.fallbackTimer);
+        state.fallbackTimer = null;
+      }
+      const reduced = prefersReducedMotion();
+      const durationMs = reduced ? 120 : 320;
+      void transitionCanvas.offsetWidth;
+      transitionCanvas.classList.remove('is-visible');
+      transitionCanvas.classList.add('is-dissolving');
+      if (!reduced) {
+        const endScale = state.direction > 0 ? 1.035 : state.direction < 0 ? 0.97 : 1.015;
+        transitionCanvas.style.transform = `scale(${endScale})`;
+      } else {
+        transitionCanvas.style.transform = 'scale(1)';
+      }
+      state.finishTimer = window.setTimeout(() => {
+        if (transitionState === state) {
+          stopTransition({ immediate: true, snapGlide: false, clearGlide: false });
+        }
+      }, durationMs + 40);
+    }
+
+    function startEntryGlide(direction) {
+      if (prefersReducedMotion() || direction === 0) return;
+      const span = (currentMeta && currentMeta.framing && currentMeta.framing.robust_span) || 12;
+      const glideOffset = Math.max(0.18, Math.min(0.65, span * 0.04));
+      const lookDir = new THREE.Vector3().subVectors(controls.target, camera.position);
+      if (lookDir.lengthSq() < 1e-8) return;
+      lookDir.normalize();
+      const endPos = camera.position.clone();
+      const endTarget = controls.target.clone();
+      const shift = lookDir.multiplyScalar(-direction * glideOffset);
+      const startPos = endPos.clone().add(shift);
+      const startTarget = endTarget.clone().add(shift);
+      camera.position.copy(startPos);
+      controls.target.copy(startTarget);
+      controls.update();
+      entryGlide = {
+        startPos,
+        endPos,
+        startTarget,
+        endTarget,
+        startMs: performance.now(),
+        durationMs: ENTRY_GLIDE_MS,
+      };
+      requestRender();
+    }
+
+    controls.addEventListener('start', () => {
+      if (entryGlide) entryGlide = null;
+    });
 
     function updateWalkSliderUi(t) {
       const clamped = Math.max(0, Math.min(1, t));
@@ -479,21 +834,34 @@
     let lastFrameMs = performance.now();
     let framePending = false;
     function requestRender() {
-      if (framePending) return;
+      if (framePending || document.hidden) return;
       framePending = true;
       requestAnimationFrame(renderFrame);
     }
     function renderFrame(nowMs = performance.now()) {
       framePending = false;
+      if (document.hidden) return;
       const elapsed = (nowMs - lastFrameMs) / 1000;
       // After an idle gap use a single normal frame step instead of the clamped idle time, so a tap after idle does not jump.
       const dt = elapsed > 0.25 ? 0.016 : Math.min(elapsed, 0.1);
       lastFrameMs = nowMs;
+      if (entryGlide) {
+        const rawP = Math.max(0, Math.min(1, (nowMs - entryGlide.startMs) / entryGlide.durationMs));
+        const eased = 1 - Math.pow(1 - rawP, 3);
+        camera.position.lerpVectors(entryGlide.startPos, entryGlide.endPos, eased);
+        controls.target.lerpVectors(entryGlide.startTarget, entryGlide.endTarget, eased);
+        if (rawP >= 1) entryGlide = null;
+      }
       if (walkPlaying && walkTotalLen > 1e-4) {
         const nextT = walkT + dt / WALK_DURATION_SEC;
         if (nextT >= 1) {
           applyWalkProgress(1, { preserveLook: true, render: false });
           setWalkPlaying(false);
+          const nextId = getNeighborScanId('next');
+          if (nextId && !corridorTransitionPending) {
+            corridorTransitionPending = true;
+            stepCorridorBlock(nextId, { direction: 1, entryProgress: 0, resumePlay: true });
+          }
         } else {
           applyWalkProgress(nextT, { preserveLook: true, render: false });
         }
@@ -517,7 +885,18 @@
       }
       const cameraMoving = controls.update() === true;
       renderer.render(scene, camera);
-      if (keys.size > 0 || walkPlaying || walkMoveDir !== 0 || cameraMoving) requestRender();
+      if (transitionState && !transitionState.dissolving) {
+        const targetReady = Boolean(
+          spark.display &&
+          Array.isArray(spark.display.mapping) &&
+          spark.display.mapping.some(m => m && m.node === transitionState.targetMesh) &&
+          spark.activeSplats > 0
+        );
+        if (targetReady) {
+          beginTransitionDissolve(transitionState);
+        }
+      }
+      if (keys.size > 0 || walkPlaying || walkMoveDir !== 0 || Boolean(entryGlide) || cameraMoving) requestRender();
     }
     spark.onDirty = requestRender;
     controls.addEventListener('change', requestRender);
@@ -530,8 +909,50 @@
     let currentMeta = null;
     let upMode = 'colmap';
 
+    function getNeighborScanId(which) {
+      if (!currentMeta) return null;
+      const key = which === 'next' ? 'next_scan_id' : 'prev_scan_id';
+      const catalogEntry = currentMeta.scan_id ? scanCatalog.get(currentMeta.scan_id) : null;
+      const rawId = currentMeta[key] || (catalogEntry && catalogEntry[key]) || null;
+      if (!rawId || rawId === currentMeta.scan_id || !scanCatalog.has(rawId)) return null;
+      return rawId;
+    }
+
+    function getScanTitle(scanId) {
+      if (!scanId) return '';
+      if (currentMeta) {
+        if (currentMeta.next_scan_id === scanId && currentMeta.next_scan_title) return currentMeta.next_scan_title;
+        if (currentMeta.prev_scan_id === scanId && currentMeta.prev_scan_title) return currentMeta.prev_scan_title;
+      }
+      const cat = scanCatalog.get(scanId);
+      return (cat && cat.title) || scanId;
+    }
+
+    function updateCorridorControls() {
+      const prevId = getNeighborScanId('prev');
+      const nextId = getNeighborScanId('next');
+      const hasLinks = Boolean(prevId || nextId);
+      corridorNavGroup.hidden = !hasLinks;
+      btnCorridorPrev.disabled = !prevId;
+      btnCorridorNext.disabled = !nextId;
+      const prevLabel = prevId ? `Previous block: ${getScanTitle(prevId)}` : 'No previous block';
+      const nextLabel = nextId ? `Next block: ${getScanTitle(nextId)}` : 'No next block';
+      btnCorridorPrev.setAttribute('aria-label', prevLabel);
+      btnCorridorPrev.title = prevLabel;
+      btnCorridorNext.setAttribute('aria-label', nextLabel);
+      btnCorridorNext.title = nextLabel;
+    }
+
+    function stepCorridorBlock(targetScanId, { direction = 1, entryProgress = null, resumePlay = false } = {}) {
+      if (!targetScanId || !scanCatalog.has(targetScanId)) {
+        corridorTransitionPending = false;
+        return;
+      }
+      loadScan(targetScanId, { transition: true, direction, entryProgress, resumePlay });
+    }
+
     // Convert raw SPZ coordinate into Three.js +Y-up scene coordinates via a pure proper rotation (det=+1)
-    function applyOrientation(mode) {
+    function applyOrientation(mode, { applyDefaultView = true } = {}) {
       upMode = mode;
       document.querySelectorAll('button[data-up]').forEach(b => b.classList.toggle('active', b.dataset.up === mode));
       if (mode === 'colmap') {
@@ -544,7 +965,7 @@
       splatGroup.updateMatrixWorld(true);
       rebuildWalkPath();
       requestRender();
-      if (currentMeta && currentMeta.framing && currentMeta.framing.views.length) {
+      if (applyDefaultView && currentMeta && currentMeta.framing && currentMeta.framing.views.length) {
         jumpToView(currentMeta.framing.views[0]);
       }
     }
@@ -559,6 +980,7 @@
     function jumpToView(v, viewIdx = -1, viewCount = 0) {
       setWalkPlaying(false);
       clearWalkStep();
+      entryGlide = null;
       walkAnchored = false;
       const eye = rawToScene(v.eye);
       const tgt = rawToScene(v.target);
@@ -578,8 +1000,17 @@
       return mesh;
     }
 
+    async function mountSplatBytes(fileBytes, fileType) {
+      const mesh = new SplatMesh({ fileBytes, fileType });
+      await mesh.initialized;
+      return mesh;
+    }
+
     function handleLoadError(err, seq) {
       if (seq !== undefined && seq !== loadSeq) return;
+      corridorTransitionPending = false;
+      stopTransition({ immediate: true, snapGlide: false });
+      hideCorridorBanner();
       const msg = err && err.message ? err.message : String(err);
       console.error('[SPZ Viewer] Load failed:', err);
       viewerNotice.classList.remove('ok');
@@ -592,6 +1023,7 @@
       if (!currentMesh) {
         currentMeta = null;
         rebuildWalkPath();
+        updateCorridorControls();
       }
       setHudCollapsed(false);
       window.__SPZ_READY__ = { error: msg };
@@ -615,32 +1047,72 @@
       if (ph) ph.remove();
     }
 
-    async function loadScan(scanId) {
+    async function loadScan(scanId, { transition = false, direction = 0, entryProgress = null, resumePlay = false } = {}) {
       const mySeq = ++loadSeq;
       setWalkPlaying(false);
       clearWalkStep();
+      entryGlide = null;
+      let delayedLoaderTimer = null;
+      const smoothSwap = Boolean(transition && currentMesh);
       try {
         const entry = scanCatalog.get(scanId);
         const metaUrl = (entry && entry.meta_url) || `/api/spz/${encodeURIComponent(scanId)}/meta.json`;
-        loaderEl.textContent = `Decoding & uploading ${scanId}…`;
-        loaderEl.classList.remove('hidden');
+        const targetTitle = getScanTitle(scanId);
 
-        if (currentMesh) {
-          splatGroup.remove(currentMesh);
-          if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
-          currentMesh = null;
-          requestRender();
+        if (smoothSwap) {
+          if (direction > 0) showCorridorBanner(`Continuing → ${targetTitle}`, { autoHideMs: 0 });
+          else if (direction < 0) showCorridorBanner(`Returning ← ${targetTitle}`, { autoHideMs: 0 });
+          else hideCorridorBanner();
+          delayedLoaderTimer = window.setTimeout(() => {
+            if (mySeq === loadSeq) {
+              loaderEl.textContent = `Loading ${targetTitle}…`;
+              loaderEl.classList.remove('hidden');
+            }
+          }, 450);
+        } else {
+          stopTransition({ immediate: true, snapGlide: false });
+          hideCorridorBanner();
+          loaderEl.textContent = `Decoding & uploading ${scanId}…`;
+          loaderEl.classList.remove('hidden');
+          if (currentMesh) {
+            splatGroup.remove(currentMesh);
+            if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
+            currentMesh = null;
+            requestRender();
+          }
         }
 
-        const metaResp = await fetch(metaUrl);
-        if (mySeq !== loadSeq) return;
-        if (!metaResp.ok) throw new Error(`Failed to fetch scan metadata (${metaResp.status})`);
-        const meta = await metaResp.json();
-        if (mySeq !== loadSeq) return;
+        // Reuse already-cached or in-flight background prefetch for scanId instead of double-downloading
+        let prefetched = touchPrefetchEntry(scanId);
+        if (!prefetched && prefetchInFlight.has(scanId)) {
+          cancelIrrelevantPrefetches(new Set([scanId]));
+          prefetched = await prefetchInFlight.get(scanId).promise;
+          if (mySeq !== loadSeq) return;
+        } else {
+          cancelIrrelevantPrefetches(new Set([scanId]));
+        }
 
-        // Attempt native raw .spz first; fall back to local SPZ v3 / PLY bridges when provided by serve_viewer.py
+        let meta = prefetched ? prefetched.meta : null;
+        if (!meta) {
+          const metaResp = await fetch(metaUrl);
+          if (mySeq !== loadSeq) return;
+          if (!metaResp.ok) throw new Error(`Failed to fetch scan metadata (${metaResp.status})`);
+          meta = await metaResp.json();
+          if (mySeq !== loadSeq) return;
+        }
+
+        // Attempt prefetched fileBytes first, then raw .spz URL, then local SPZ v3 / PLY bridges
         let usedLoader = '';
+        let usedPrefetch = false;
         const attempts = [];
+        if (prefetched && prefetched.fileBytes && prefetched.fileBytes.byteLength > 0) {
+          attempts.push({
+            label: `SparkJS native SPZ v${meta.spz_version} (prefetched)`,
+            fileBytes: prefetched.fileBytes.slice(0),
+            ft: SplatFileType.SPZ,
+            fromPrefetch: true,
+          });
+        }
         if (meta.urls && meta.urls.spz) {
           attempts.push({ label: `SparkJS native SPZ v${meta.spz_version}`, url: meta.urls.spz, ft: SplatFileType.SPZ });
         }
@@ -654,14 +1126,17 @@
         let lastErr = null;
         for (const att of attempts) {
           try {
-            loaderEl.textContent = `Loading ${scanId} (${att.label})…`;
-            const candidate = await mountSplatUrl(att.url, att.ft);
+            if (!smoothSwap) loaderEl.textContent = `Loading ${scanId} (${att.label})…`;
+            const candidate = att.fileBytes
+              ? await mountSplatBytes(att.fileBytes, att.ft)
+              : await mountSplatUrl(att.url, att.ft);
             if (mySeq !== loadSeq) {
               if (typeof candidate.dispose === 'function') candidate.dispose();
               return;
             }
             mountedMesh = candidate;
             usedLoader = att.label;
+            usedPrefetch = Boolean(att.fromPrefetch);
             break;
           } catch (err) {
             if (mySeq !== loadSeq) return;
@@ -674,6 +1149,26 @@
           if (typeof mountedMesh.dispose === 'function') mountedMesh.dispose();
           return;
         }
+        if (delayedLoaderTimer !== null) {
+          clearTimeout(delayedLoaderTimer);
+          delayedLoaderTimer = null;
+        }
+
+        // Snapshot outgoing frame synchronously BEFORE swapping so VRAM stays strictly at 1 active splat
+        let hasSnapshot = false;
+        if (smoothSwap && currentMesh) {
+          stopTransition({ immediate: true, snapGlide: false });
+          hasSnapshot = captureTransitionSnapshot();
+        }
+        if (currentMesh) {
+          splatGroup.remove(currentMesh);
+          if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
+          currentMesh = null;
+        }
+        if (currentObjectUrl) {
+          URL.revokeObjectURL(currentObjectUrl);
+          currentObjectUrl = null;
+        }
 
         currentMeta = meta;
         currentMesh = mountedMesh;
@@ -685,7 +1180,6 @@
         window.history.replaceState({}, '', u.toString());
 
         splatGroup.add(currentMesh);
-        requestRender();
         loaderBadge.textContent = usedLoader;
         loaderBadge.classList.add('ok');
 
@@ -711,11 +1205,48 @@
           viewButtons.appendChild(btn);
         });
         const defaultUp = (currentMeta.framing && currentMeta.framing.up && currentMeta.framing.up[2] > 0.5) ? 'zup' : 'colmap';
-        applyOrientation(defaultUp);
+        const useEntryProgress = typeof entryProgress === 'number' && Number.isFinite(entryProgress);
+        applyOrientation(defaultUp, { applyDefaultView: !useEntryProgress });
+        if (useEntryProgress && walkPointsScene.length >= 2 && walkTotalLen > 1e-4) {
+          applyWalkProgress(entryProgress, { preserveLook: false, render: false });
+          controls.update();
+          lastFrameMs = performance.now();
+          if (resumePlay && !document.hidden) {
+            setWalkPlaying(true);
+          } else {
+            startEntryGlide(direction);
+          }
+        } else if (useEntryProgress && views.length) {
+          jumpToView(views[0]);
+        }
+
+        if (hasSnapshot) {
+          const state = {
+            targetMesh: currentMesh,
+            direction,
+            dissolving: false,
+            fallbackTimer: null,
+            finishTimer: null,
+          };
+          state.fallbackTimer = window.setTimeout(() => beginTransitionDissolve(state), 280);
+          transitionState = state;
+        }
+        requestRender();
+
+        if (smoothSwap && direction !== 0) {
+          const liveTitle = currentMeta.title || targetTitle;
+          showCorridorBanner(
+            direction > 0 ? `Continuing → ${liveTitle}` : `Returning ← ${liveTitle}`,
+            { autoHideMs: 2600 }
+          );
+        }
 
         // Populate telemetry
         const rows = [
           ['Scan ID', currentMeta.scan_id],
+          ...(currentMeta.corridor_label || currentMeta.corridor_id
+            ? [['Corridor', currentMeta.corridor_label || currentMeta.corridor_id]]
+            : []),
           ['SPZ Format', `Niantic SPZ v${currentMeta.spz_version} (SH${currentMeta.sh_degree})`],
           ['Gaussians', Number(currentMeta.num_points).toLocaleString()],
           ['SPZ Size', `${currentMeta.size_mb} MB`],
@@ -751,13 +1282,47 @@
           previewsSec.style.display = 'none';
         }
 
+        updateCorridorControls();
+        scheduleNeighborPrefetch(currentMeta);
+
         loaderEl.classList.add('hidden');
         statusEl.textContent = `Loaded ${Number(currentMeta.num_points).toLocaleString()} Gaussians (${usedLoader}) · ${navHintText()}`;
-        window.__SPZ_READY__ = { scanId, usedLoader, numPoints: currentMeta.num_points, spzVersion: currentMeta.spz_version, published: Boolean(currentMeta.published) };
+        const camInfo = window.__SPZ_CAMERA__ || {};
+        window.__SPZ_READY__ = {
+          scanId,
+          usedLoader,
+          numPoints: currentMeta.num_points,
+          spzVersion: currentMeta.spz_version,
+          published: Boolean(currentMeta.published),
+          prevScanId: getNeighborScanId('prev'),
+          nextScanId: getNeighborScanId('next'),
+          corridorId: currentMeta.corridor_id || null,
+          verticalFovDeg: camInfo.verticalFovDeg,
+          horizontalFovDeg: camInfo.horizontalFovDeg,
+          walkProgress: Number(walkT.toFixed(4)),
+          usedPrefetch,
+        };
       } catch (err) {
+        if (delayedLoaderTimer !== null) {
+          clearTimeout(delayedLoaderTimer);
+          delayedLoaderTimer = null;
+        }
         handleLoadError(err, mySeq);
+      } finally {
+        if (delayedLoaderTimer !== null) clearTimeout(delayedLoaderTimer);
+        if (mySeq === loadSeq) corridorTransitionPending = false;
       }
     }
+
+    // Corridor prev/next block navigation controls
+    btnCorridorPrev.addEventListener('click', () => {
+      const prevId = getNeighborScanId('prev');
+      if (prevId) stepCorridorBlock(prevId, { direction: -1, entryProgress: 0.96, resumePlay: false });
+    });
+    btnCorridorNext.addEventListener('click', () => {
+      const nextId = getNeighborScanId('next');
+      if (nextId) stepCorridorBlock(nextId, { direction: 1, entryProgress: 0, resumePlay: false });
+    });
 
     // Street-walk dock interactions (Play/Pause, slider scrub, and hold-to-walk Forward/Back)
     btnWalkPlay.addEventListener('click', () => {
@@ -766,6 +1331,7 @@
         return;
       }
       clearWalkStep();
+      entryGlide = null;
       if (walkT >= 0.995) {
         walkAnchored = false;
         applyWalkProgress(0, { preserveLook: false });
@@ -778,6 +1344,7 @@
     walkSlider.addEventListener('input', () => {
       setWalkPlaying(false);
       clearWalkStep();
+      entryGlide = null;
       applyWalkProgress(Number(walkSlider.value) / 1000, { preserveLook: walkAnchored });
     });
 
@@ -786,6 +1353,7 @@
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.preventDefault();
         setWalkPlaying(false);
+        entryGlide = null;
         walkMoveDir = dir;
         btnWalkFwd.classList.toggle('active', dir > 0);
         btnWalkBack.classList.toggle('active', dir < 0);
@@ -804,6 +1372,7 @@
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           setWalkPlaying(false);
+          entryGlide = null;
           const span = (currentMeta && currentMeta.framing && currentMeta.framing.robust_span) || 12;
           const fwd = new THREE.Vector3();
           camera.getWorldDirection(fwd);
@@ -827,6 +1396,7 @@
     window.addEventListener('keydown', e => {
       if (['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE'].includes(e.code)) {
         setWalkPlaying(false);
+        entryGlide = null;
         keys.add(e.code);
         requestRender();
       }
@@ -838,9 +1408,26 @@
       }
       requestRender();
     });
-    window.addEventListener('blur', () => { keys.clear(); setWalkPlaying(false); clearWalkStep(); requestRender(); });
+    window.addEventListener('blur', () => {
+      keys.clear();
+      setWalkPlaying(false);
+      clearWalkStep();
+      stopTransition({ immediate: true, snapGlide: true });
+      hideCorridorBanner();
+      requestRender();
+    });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { keys.clear(); setWalkPlaying(false); clearWalkStep(); }
+      if (document.hidden) {
+        keys.clear();
+        setWalkPlaying(false);
+        clearWalkStep();
+        stopTransition({ immediate: true, snapGlide: true });
+        hideCorridorBanner();
+        cancelIrrelevantPrefetches();
+      } else {
+        if (currentMeta) scheduleNeighborPrefetch(currentMeta);
+        requestRender();
+      }
     });
 
     document.querySelectorAll('button[data-up]').forEach(btn => {
@@ -848,17 +1435,22 @@
     });
 
     window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      const w = Math.max(1, window.innerWidth || 1);
+      const h = Math.max(1, window.innerHeight || 1);
+      applyResponsiveCameraFov(w, h);
+      renderer.setSize(w, h);
       requestRender();
     });
 
     async function loadLocalFile(file) {
       if (!file) return;
       const mySeq = ++loadSeq;
+      corridorTransitionPending = false;
       setWalkPlaying(false);
       clearWalkStep();
+      stopTransition({ immediate: true, snapGlide: false });
+      hideCorridorBanner();
+      cancelIrrelevantPrefetches();
       try {
         loaderEl.textContent = `Loading ${file.name} (${(file.size / 1e6).toFixed(2)} MB)…`;
         loaderEl.classList.remove('hidden');
@@ -885,6 +1477,7 @@
         splatGroup.add(currentMesh);
         requestRender();
         currentMeta = null;
+        updateCorridorControls();
         releaseSec.style.display = 'none';
         previewsSec.style.display = 'none';
         viewButtons.innerHTML = '';
@@ -916,7 +1509,16 @@
         loaderEl.classList.add('hidden');
         if (isNarrowViewport()) setHudCollapsed(true);
         statusEl.textContent = `Loaded ${file.name} locally · ${navHintText()}`;
-        window.__SPZ_READY__ = { scanId: file.name, usedLoader: loaderBadge.textContent, published: false };
+        const camInfo = window.__SPZ_CAMERA__ || {};
+        window.__SPZ_READY__ = {
+          scanId: file.name,
+          usedLoader: loaderBadge.textContent,
+          published: false,
+          prevScanId: null,
+          nextScanId: null,
+          verticalFovDeg: camInfo.verticalFovDeg,
+          horizontalFovDeg: camInfo.horizontalFovDeg,
+        };
       } catch (err) {
         handleLoadError(err, mySeq);
       }
@@ -995,7 +1597,7 @@
       scanSelect.addEventListener('change', () => {
         if (scanSelect.value) {
           if (isNarrowViewport()) setHudCollapsed(true);
-          loadScan(scanSelect.value);
+          loadScan(scanSelect.value, { transition: Boolean(currentMesh), direction: 0 });
         }
       });
       if (loadSeq === bootSeq) {

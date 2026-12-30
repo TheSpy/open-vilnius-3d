@@ -4,6 +4,9 @@
     {
       "scan_id": "vilnius_vilniaus_g_pixel_v13",
       "title": "Vilniaus g. pedestrian cobblestone corridor",
+      "corridor_id": "vilniaus_g_corridor",
+      "corridor_label": "Vinco Kudirkos a. → Vilniaus g.",
+      "prev_scan_id": "vilnius_gedimino_pr_pixel_v13",
       "release_tag": "scans-v0.1",
       "release_url": "https://github.com/TheSpy/open-vilnius-3d/releases/tag/scans-v0.1",
       "license": "CC-BY-4.0",
@@ -57,6 +60,9 @@
     {
       "scan_id": "vilnius_gedimino_pr_pixel_v13",
       "title": "Vinco Kudirkos a. → Gedimino pr. (Vilniaus g.)",
+      "corridor_id": "vilniaus_g_corridor",
+      "corridor_label": "Vinco Kudirkos a. → Vilniaus g.",
+      "next_scan_id": "vilnius_vilniaus_g_pixel_v13",
       "release_tag": "scans-v0.2",
       "release_url": "https://github.com/TheSpy/open-vilnius-3d/releases/tag/scans-v0.2",
       "license": "CC-BY-4.0",
