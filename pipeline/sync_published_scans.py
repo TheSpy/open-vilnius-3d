@@ -164,6 +164,108 @@ def _validate_corridor_graph(scans: list[dict[str, Any]]) -> None:
                 )
 
 
+ALLOWED_QUALITY_TIERS = frozenset({"A", "B", "C"})
+ALLOWED_GEOMETRY_GATES = frozenset({"PASS", "FAIL", "HOLD", "PENDING"})
+DEFAULT_TIER_A_NOTE = "Geometry alignment and held-out reconstruction quality verified."
+DEFAULT_TIER_B_NOTE = "Visual preview only — geometry alignment and held-out quality are not yet verified."
+DEFAULT_TIER_B_FAIL_NOTE = "Visual preview only — geometry alignment gate failed; not a metric city model."
+
+
+def _validate_optional_quality_fields(entry: dict[str, Any], idx: int, scan_id: str) -> dict[str, Any]:
+    """Validate optional quality_tier (A verified / B visual preview / C rejected) fail-closed."""
+    raw_tier = entry.get("quality_tier")
+    if raw_tier is not None:
+        if not isinstance(raw_tier, str) or raw_tier not in ALLOWED_QUALITY_TIERS:
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) quality_tier must be one of 'A', 'B', 'C', got {raw_tier!r}."
+            )
+        if raw_tier == "C":
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) has quality_tier 'C' (rejected) and cannot be published."
+            )
+
+    raw_note = entry.get("quality_note")
+    if raw_note is not None:
+        if (
+            not isinstance(raw_note, str)
+            or not raw_note.strip()
+            or len(raw_note) > 200
+            or any(ord(ch) < 32 for ch in raw_note)
+        ):
+            raise ValueError(f"scans[{idx}] ({scan_id}) quality_note is invalid: {raw_note!r}.")
+
+    raw_ev = entry.get("quality_evidence")
+    norm_ev: dict[str, Any] | None = None
+    if raw_ev is not None:
+        if not isinstance(raw_ev, dict):
+            raise ValueError(f"scans[{idx}] ({scan_id}) quality_evidence must be an object.")
+        gate = raw_ev.get("geometry_gate")
+        if gate is not None:
+            if not isinstance(gate, str) or gate not in ALLOWED_GEOMETRY_GATES:
+                raise ValueError(
+                    f"scans[{idx}] ({scan_id}) quality_evidence.geometry_gate invalid: {gate!r}."
+                )
+        psnr = raw_ev.get("heldout_masked_psnr_db")
+        if psnr is not None:
+            if isinstance(psnr, bool) or not isinstance(psnr, (int, float)) or not np.isfinite(float(psnr)) or float(psnr) <= 0.0:
+                raise ValueError(
+                    f"scans[{idx}] ({scan_id}) quality_evidence.heldout_masked_psnr_db must be > 0, got {psnr!r}."
+                )
+        ssim = raw_ev.get("heldout_masked_ssim")
+        if ssim is not None:
+            if isinstance(ssim, bool) or not isinstance(ssim, (int, float)) or not np.isfinite(float(ssim)) or not (0.0 <= float(ssim) <= 1.0):
+                raise ValueError(
+                    f"scans[{idx}] ({scan_id}) quality_evidence.heldout_masked_ssim must be in [0, 1], got {ssim!r}."
+                )
+        h_cnt = raw_ev.get("heldout_frame_count")
+        if h_cnt is not None:
+            if isinstance(h_cnt, bool) or not isinstance(h_cnt, int) or h_cnt < 0:
+                raise ValueError(
+                    f"scans[{idx}] ({scan_id}) quality_evidence.heldout_frame_count must be int >= 0, got {h_cnt!r}."
+                )
+        norm_ev = {
+            k: v
+            for k, v in (
+                ("geometry_gate", gate),
+                ("heldout_masked_psnr_db", round(float(psnr), 4) if psnr is not None else None),
+                ("heldout_masked_ssim", round(float(ssim), 6) if ssim is not None else None),
+                ("heldout_frame_count", int(h_cnt) if h_cnt is not None else None),
+            )
+            if v is not None
+        }
+
+    if raw_tier == "A":
+        if not norm_ev or norm_ev.get("geometry_gate") != "PASS":
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) quality_tier 'A' requires quality_evidence.geometry_gate == 'PASS'."
+            )
+        if "heldout_masked_psnr_db" not in norm_ev or int(norm_ev.get("heldout_frame_count", 0)) < 1:
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) quality_tier 'A' requires heldout_masked_psnr_db and heldout_frame_count >= 1."
+            )
+        return {
+            "quality_tier": "A",
+            "quality_status": "verified",
+            "quality_label": "Tier A · Verified",
+            "quality_note": raw_note.strip() if isinstance(raw_note, str) else DEFAULT_TIER_A_NOTE,
+            "quality_evidence": norm_ev,
+        }
+
+    # Unverified or explicit Tier B defaults fail-closed to honest visual preview
+    default_b_note = (
+        DEFAULT_TIER_B_FAIL_NOTE
+        if (norm_ev and norm_ev.get("geometry_gate") == "FAIL")
+        else DEFAULT_TIER_B_NOTE
+    )
+    return {
+        "quality_tier": "B",
+        "quality_status": "visual_preview",
+        "quality_label": "Tier B · Visual preview",
+        "quality_note": raw_note.strip() if isinstance(raw_note, str) else default_b_note,
+        "quality_evidence": norm_ev,
+    }
+
+
 def _reject_dot_segments(url: str, field: str) -> None:
     parsed = urllib.parse.urlparse(url)
     segs = [urllib.parse.unquote(s) for s in parsed.path.split("/")]
@@ -217,6 +319,7 @@ def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
         _validate_wgs84_pair(entry.get("gps_prior_wgs84"), f"scans[{idx}] ({scan_id}) gps_prior_wgs84")
         _validate_optional_path_wgs84(entry.get("path_wgs84"), f"scans[{idx}] ({scan_id}) path_wgs84")
         _validate_optional_corridor_fields(entry, idx, scan_id)
+        _validate_optional_quality_fields(entry, idx, scan_id)
 
         assets = entry.get("assets")
         if not isinstance(assets, dict):
@@ -375,9 +478,15 @@ def sync_published_scans(
         next_scan_id = entry.get("next_scan_id")
         prev_scan_title = titles_by_id.get(prev_scan_id) if prev_scan_id else None
         next_scan_title = titles_by_id.get(next_scan_id) if next_scan_id else None
+        quality_meta = _validate_optional_quality_fields(entry, len(staged), scan_id)
         meta = {
             "scan_id": scan_id,
             "title": entry.get("title") or scan_id,
+            "quality_tier": quality_meta["quality_tier"],
+            "quality_status": quality_meta["quality_status"],
+            "quality_label": quality_meta["quality_label"],
+            "quality_note": quality_meta["quality_note"],
+            "quality_evidence": quality_meta["quality_evidence"],
             "corridor_id": corridor_id,
             "corridor_label": corridor_label,
             "prev_scan_id": prev_scan_id,
@@ -425,6 +534,11 @@ def sync_published_scans(
         index_item = {
             "scan_id": scan_id,
             "title": meta["title"],
+            "quality_tier": quality_meta["quality_tier"],
+            "quality_status": quality_meta["quality_status"],
+            "quality_label": quality_meta["quality_label"],
+            "quality_note": quality_meta["quality_note"],
+            "quality_evidence": quality_meta["quality_evidence"],
             "corridor_id": corridor_id,
             "corridor_label": corridor_label,
             "prev_scan_id": prev_scan_id,

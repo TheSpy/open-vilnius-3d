@@ -179,6 +179,49 @@
       gap: 8px;
     }
 
+    .tier-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      width: fit-content;
+      line-height: 1.35;
+    }
+    .tier-pill.tier-a {
+      background: rgba(52, 211, 153, 0.16);
+      color: #6ee7b7;
+      border: 1px solid rgba(52, 211, 153, 0.42);
+    }
+    .tier-pill.tier-b {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.42);
+    }
+    .tier-pill.tier-local {
+      background: rgba(148, 163, 184, 0.15);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+    }
+    .pop-quality-note {
+      font-size: 10.5px;
+      line-height: 1.35;
+      color: #fcd34d;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.32);
+      border-radius: 7px;
+      padding: 5px 7px;
+      margin-top: 6px;
+    }
+    .pop-quality-note.tier-a {
+      color: #6ee7b7;
+      background: rgba(52, 211, 153, 0.12);
+      border-color: rgba(52, 211, 153, 0.32);
+    }
+
     .scan-title {
       font-size: 12.5px;
       font-weight: 700;
@@ -1016,6 +1059,34 @@
       return `${num} Gaussians`;
     }
 
+    function resolveScanQuality(scan) {
+      if (!scan || !scan.published) {
+        return {
+          tier: 'local',
+          status: 'local_unverified',
+          cls: 'tier-local',
+          label: 'Local preview',
+          note: 'Local unverified drill — not published.',
+        };
+      }
+      if (scan.quality_tier === 'A') {
+        return {
+          tier: 'A',
+          status: 'verified',
+          cls: 'tier-a',
+          label: scan.quality_label || 'Tier A · Verified',
+          note: scan.quality_note || 'Geometry alignment and held-out quality verified.',
+        };
+      }
+      return {
+        tier: 'B',
+        status: 'visual_preview',
+        cls: 'tier-b',
+        label: scan.quality_label || 'Tier B · Visual preview',
+        note: scan.quality_note || 'Visual preview only — geometry alignment and held-out quality not yet verified.',
+      };
+    }
+
     // Panel collapse controls + responsive narrow-screen default collapse (< 900px)
     const layersAside = document.getElementById('hud-layers');
     const layersBody = document.getElementById('layers-drawer-body');
@@ -1701,6 +1772,7 @@
           const viewerHref = safeViewerUrl(s.viewer_url, s.scan_id);
           const dlHref = safeHttpsUrl(s.spz_download_url);
           const spzVer = s.spz_version ? ` v${s.spz_version}` : '';
+          const q = resolveScanQuality(s);
           const ptsRow = Number.isFinite(Number(s.num_points)) && Number(s.num_points) > 0
             ? `<div class="pop-kv"><b>Gaussians</b><span>${esc(Number(s.num_points).toLocaleString('en-US'))}</span></div>`
             : '';
@@ -1708,9 +1780,11 @@
           return `
             <div class="pop-title">${esc(s.title || s.scan_id)}</div>
             <div class="pop-sub mono">${esc(s.scan_id)}</div>
+            <div class="pop-kv"><b>Quality</b><span><span class="tier-pill ${esc(q.cls)}">${esc(q.label)}</span></span></div>
             ${ptsRow}
             <div class="pop-kv"><b>Format</b><span>${esc(s.size_mb)} MB (.spz${esc(spzVer)})</span></div>
             <div class="pop-kv"><b>License</b><span class="pop-license"><i class="pop-license-dot"></i>${esc(licText)}</span></div>
+            <div class="pop-quality-note ${esc(q.cls)}">${esc(q.note)}</div>
             <div class="pop-actions">
               <a class="btn-violet" href="${esc(viewerHref)}">Open 3D Walk ↗</a>
               ${dlHref ? `<a class="btn-cyan" href="${esc(dlHref)}" target="_blank" rel="noopener">Download .spz</a>` : ''}
@@ -1858,8 +1932,9 @@
               s.badge
             ].filter(Boolean);
             const viewerHref = safeViewerUrl(s.viewer_url, s.scan_id);
+            const q = resolveScanQuality(s);
             return `
-              <article class="scan-hero-card" data-scan-id="${esc(s.scan_id)}">
+              <article class="scan-hero-card" data-scan-id="${esc(s.scan_id)}" data-quality-tier="${esc(q.tier)}">
                 <div class="scan-card-top">
                   <div style="min-width:0;">
                     <div class="scan-title">${esc(s.title || s.scan_id)}</div>
@@ -1867,6 +1942,7 @@
                   </div>
                   <span class="scan-orb" aria-hidden="true"></span>
                 </div>
+                <span class="tier-pill ${esc(q.cls)}" title="${esc(q.note)}">${esc(q.label)}</span>
                 <div class="scan-meta tabular">${metaParts.map(p => `<span style="white-space:nowrap;">${esc(p)}</span>`).join(' · ')}</div>
                 <div class="scan-actions ${hasAnchor ? '' : 'single'}">
                   ${hasAnchor ? `<button type="button" class="btn-ghost" data-fly-scan="${esc(s.scan_id)}">
@@ -1922,6 +1998,7 @@
           corridorCount: corridorFeatures.length,
           markerCount: scanMarkers.length,
           scanIds: spzScans.map(s => s.scan_id),
+          qualityTiers: Object.fromEntries(spzScans.map(s => [s.scan_id, resolveScanQuality(s).tier])),
         };
       } catch (err) {
         console.error('[viewer boot]', err);
