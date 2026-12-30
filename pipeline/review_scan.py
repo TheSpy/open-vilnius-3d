@@ -37,6 +37,7 @@ from scipy.spatial import cKDTree
 from shapely import from_wkb
 from shapely.geometry import MultiPoint, Polygon
 
+from pipeline.build_lod2 import _wgs84_to_deckgl_meter_offsets
 from pipeline.geo import (
     lks94_to_ecef,
     lks94_to_wgs84,
@@ -52,6 +53,14 @@ ASPRS_BUILDING = 6
 TARGET_PHONE_EYE_HEIGHT_M = 1.55
 EYE_HEIGHT_CORROBORATED_SCALE_BOUNDS = (0.65, 1.50)
 HANDHELD_SCALE_BOUNDS_WITH_UP_PRIOR = (0.42, 1.50)
+TRAJECTORY_SIM3_SCALE_BOUNDS = (0.85, 1.15)
+TRAJECTORY_MAX_GRAVITY_TILT_DEG = 10.0
+TRAJECTORY_MAX_RANSAC_UP_ANGLE_DEG = 15.0
+TRAJECTORY_CAM_HEIGHT_BOUNDS_M = (0.75, 2.45)
+TRAJECTORY_RESAMPLE_POINTS = 32
+MIN_TRAJECTORY_PATH_LENGTH_M = 5.0
+VILNIUS_ENU_ORIGIN_WGS84 = (25.28044, 54.688947)
+VILNIUS_ENU_CONVENTION = "three_yup_row_major_grounded_ovl2_origin"
 DEFAULT_MAX_CAMERA_UP_ANGLE_DEG = 35.0
 MAX_ICP_GRAVITY_TILT_DEG = 20.0
 ALLOWED_REMOTE_HOSTS = frozenset({"cdn.open-vilnius-3d.example"})
@@ -409,6 +418,203 @@ def _split_ground_facade(z_above_ground_m: np.ndarray) -> tuple[np.ndarray, np.n
     return (z_above_ground_m <= 1.0), (z_above_ground_m >= 1.5)
 
 
+def validate_path_wgs84(path_wgs84: Any, max_vertices: int = 500) -> list[list[float]]:
+    """Validate a trajectory polyline of 2..max_vertices finite WGS84 [lon, lat] waypoints."""
+    if not isinstance(path_wgs84, list) or len(path_wgs84) < 2 or len(path_wgs84) > max_vertices:
+        raise ValueError(f"path_wgs84 must be a list of 2..{max_vertices} [lon, lat] pairs.")
+    out: list[list[float]] = []
+    for idx, pair in enumerate(path_wgs84):
+        if (
+            not isinstance(pair, (list, tuple))
+            or len(pair) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pair)
+        ):
+            raise ValueError(f"path_wgs84[{idx}] must be a numeric [lon, lat] pair.")
+        lon, lat = float(pair[0]), float(pair[1])
+        if not (math.isfinite(lon) and math.isfinite(lat) and -180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+            raise ValueError(f"path_wgs84[{idx}] out of WGS84 bounds: {pair!r}.")
+        out.append([lon, lat])
+    return out
+
+
+def _resample_polyline_2d(pts_2d: np.ndarray, k: int = TRAJECTORY_RESAMPLE_POINTS) -> tuple[np.ndarray, float]:
+    """Resample a 2D polyline to k equal-arc-length samples, returning (resampled_k2, total_arc_length)."""
+    arr = np.asarray(pts_2d, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 2 or len(arr) < 2 or not np.all(np.isfinite(arr)):
+        raise ValueError("Expected finite (N>=2, 2) polyline for resampling.")
+    segs = np.linalg.norm(np.diff(arr, axis=0), axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(segs)])
+    total = float(cum[-1])
+    if not math.isfinite(total) or total <= 1e-6:
+        raise ValueError("Degenerate zero-length trajectory polyline.")
+    ts = np.linspace(0.0, total, max(2, int(k)))
+    out = np.column_stack([np.interp(ts, cum, arr[:, 0]), np.interp(ts, cum, arr[:, 1])])
+    return out, total
+
+
+def _resample_polyline_3d_by_xy(pts_3d: np.ndarray, k: int = TRAJECTORY_RESAMPLE_POINTS) -> tuple[np.ndarray, float]:
+    """Resample a 3D trajectory to k equal horizontal (XY) arc-length samples."""
+    arr = np.asarray(pts_3d, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 3 or len(arr) < 2 or not np.all(np.isfinite(arr)):
+        raise ValueError("Expected finite (N>=2, 3) trajectory for resampling.")
+    segs = np.linalg.norm(np.diff(arr[:, :2], axis=0), axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(segs)])
+    total = float(cum[-1])
+    if not math.isfinite(total) or total <= 1e-6:
+        raise ValueError("Degenerate zero-length horizontal camera trajectory.")
+    ts = np.linspace(0.0, total, max(2, int(k)))
+    out = np.column_stack(
+        [
+            np.interp(ts, cum, arr[:, 0]),
+            np.interp(ts, cum, arr[:, 1]),
+            np.interp(ts, cum, arr[:, 2]),
+        ]
+    )
+    return out, total
+
+
+def load_path_wgs84_from_json(path_json: Path, scan_id: str) -> list[list[float]]:
+    """Load and validate a scan's path_wgs84 from a list JSON, object JSON, or published catalog (fail-closed)."""
+    raw_p = strict_json_loads(path_json.read_text(encoding="utf-8"))
+    if isinstance(raw_p, list):
+        return validate_path_wgs84(raw_p)
+    if isinstance(raw_p, dict) and isinstance(raw_p.get("scans"), list):
+        matched = next(
+            (s for s in raw_p["scans"] if isinstance(s, dict) and s.get("scan_id") == scan_id),
+            None,
+        )
+        if matched is None:
+            raise ValueError(f"--path-wgs84-json catalog {path_json} has no entry for scan_id {scan_id!r}.")
+        if matched.get("path_wgs84") is None:
+            raise ValueError(f"--path-wgs84-json catalog entry {scan_id!r} has no path_wgs84 trajectory.")
+        return validate_path_wgs84(matched["path_wgs84"])
+    if isinstance(raw_p, dict) and raw_p.get("path_wgs84") is not None:
+        return validate_path_wgs84(raw_p["path_wgs84"])
+    raise ValueError(f"Unsupported or empty --path-wgs84-json structure in {path_json} for scan_id {scan_id!r}.")
+
+
+def _umeyama_2d_sim2(src_2d: np.ndarray, dst_2d: np.ndarray) -> tuple[np.ndarray, float, float, np.ndarray, float]:
+    """Compute proper 2D similarity transform (det(R)=+1) mapping src_2d -> dst_2d."""
+    cs = src_2d.mean(axis=0)
+    cd = dst_2d.mean(axis=0)
+    P = src_2d - cs
+    Q = dst_2d - cd
+    var_p = float(np.mean(np.sum(P * P, axis=1)))
+    if var_p <= 1e-12:
+        raise ValueError("Zero-variance 2D source trajectory.")
+    cov = (Q.T @ P) / max(len(src_2d), 1)
+    U, D, Vt = np.linalg.svd(cov)
+    S = np.eye(2, dtype=np.float64)
+    if np.linalg.det(U) * np.linalg.det(Vt) < 0:
+        S[1, 1] = -1.0
+    R = U @ S @ Vt
+    scale = float(np.sum(D * np.diag(S)) / var_p)
+    yaw_rad = math.atan2(float(R[1, 0]), float(R[0, 0]))
+    t = cd - scale * (R @ cs)
+    pred = scale * (src_2d @ R.T) + t
+    rmse = float(np.sqrt(np.mean(np.sum((pred - dst_2d) ** 2, axis=1))))
+    return R, yaw_rad, scale, t, rmse
+
+
+def estimate_trajectory_sim3_init(
+    camera_centers: np.ndarray,
+    path_wgs84: list[list[float]],
+    camera_up_prior: np.ndarray | None = None,
+    R_level: np.ndarray | None = None,
+    resample_k: int = TRAJECTORY_RESAMPLE_POINTS,
+) -> dict[str, Any]:
+    """Initialize metric scale, heading (yaw), and EN translation from camera_centers <-> path_wgs84."""
+    if camera_centers is None or camera_centers.ndim != 2 or camera_centers.shape[1] != 3 or len(camera_centers) < 2:
+        raise ValueError("camera_centers (>= 2 finite 3D points) is required for trajectory-anchored Sim(3).")
+    if not np.all(np.isfinite(camera_centers)):
+        raise ValueError("camera_centers contains non-finite values.")
+
+    valid_path = validate_path_wgs84(path_wgs84)
+    path_3346 = np.array([wgs84_to_lks94(lon, lat) for lon, lat in valid_path], dtype=np.float64)
+    Q, path_arc_m = _resample_polyline_2d(path_3346, k=resample_k)
+    if path_arc_m < MIN_TRAJECTORY_PATH_LENGTH_M:
+        raise ValueError(
+            f"path_wgs84 length ({path_arc_m:.2f} m) is shorter than minimum {MIN_TRAJECTORY_PATH_LENGTH_M:.1f} m."
+        )
+
+    if R_level is not None:
+        R_up = np.asarray(R_level, dtype=np.float64)
+    else:
+        up_prior = _validate_unit_up_prior(camera_up_prior)
+        R_up = (
+            _rotation_between_vectors(up_prior, np.array([0.0, 0.0, 1.0], dtype=np.float64))
+            if up_prior is not None
+            else np.eye(3, dtype=np.float64)
+        )
+
+    cams_u = camera_centers @ R_up.T
+    cams_u_res, cam_arc_xy = _resample_polyline_3d_by_xy(cams_u, k=resample_k)
+    P = cams_u_res[:, :2]
+    # Map the equal-XY-arc-length resampled camera polyline back to raw scan space for unbiased anchoring
+    cam_resampled_3d_raw = cams_u_res @ R_up
+    cam_resampled_center_raw = cam_resampled_3d_raw.mean(axis=0)
+    s_arc = path_arc_m / cam_arc_xy
+    R_2d, yaw_rad, s_um, _, traj_rmse_m = _umeyama_2d_sim2(P, Q)
+    s_init = s_um if (0.75 * s_arc <= s_um <= 1.35 * s_arc) else s_arc
+    t_xy_init = Q.mean(axis=0) - s_init * (R_2d @ P.mean(axis=0))
+    path_center = (float(Q[:, 0].mean()), float(Q[:, 1].mean()))
+    return {
+        "R_up": R_up,
+        "s_init": float(s_init),
+        "s_arc": float(s_arc),
+        "s_umeyama": float(s_um),
+        "yaw_init_rad": float(yaw_rad),
+        "t_xy_init": t_xy_init.astype(np.float64),
+        "path_center_3346": path_center,
+        "path_3346_resampled": Q,
+        "cam_resampled_3d_raw": cam_resampled_3d_raw,
+        "cam_resampled_center_raw": cam_resampled_center_raw,
+        "path_length_m": float(path_arc_m),
+        "trajectory_rmse_m": float(traj_rmse_m),
+    }
+
+
+def compute_enu_world_transform(
+    T_3346: np.ndarray,
+    ground_elevation_las07_m: float,
+    origin_wgs84: tuple[float, float] = VILNIUS_ENU_ORIGIN_WGS84,
+) -> dict[str, Any]:
+    """Convert raw->EPSG:3346+LAS07 matrix into Three.js +Y-up grounded ENU 4x4 aligned with OVL2 origin."""
+    M = np.asarray(T_3346, dtype=np.float64)
+    if M.shape != (4, 4) or not np.all(np.isfinite(M)):
+        raise ValueError("T_3346 must be a finite 4x4 matrix.")
+    if not math.isfinite(ground_elevation_las07_m):
+        raise ValueError("ground_elevation_las07_m must be finite.")
+    orig_lon, orig_lat = float(origin_wgs84[0]), float(origin_wgs84[1])
+
+    basis_raw = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    basis_3346 = (basis_raw @ M[:3, :3].T) + M[:3, 3]
+    lons = np.empty(4, dtype=np.float64)
+    lats = np.empty(4, dtype=np.float64)
+    for i in range(4):
+        lons[i], lats[i] = lks94_to_wgs84(float(basis_3346[i, 0]), float(basis_3346[i, 1]))
+    east_m, north_m = _wgs84_to_deckgl_meter_offsets(lons, lats, orig_lon, orig_lat)
+    up_m = basis_3346[:, 2] - float(ground_elevation_las07_m)
+
+    # Three.js right-handed +Y-up frame: (X = East, Y = Up grounded, Z = -North), det = +1
+    basis_enu = np.column_stack([east_m, up_m, -north_m])
+    t_enu = basis_enu[0]
+    A_enu = np.column_stack([basis_enu[1] - t_enu, basis_enu[2] - t_enu, basis_enu[3] - t_enu])
+    if float(np.linalg.det(A_enu)) <= 0.0:
+        raise ValueError("Computed world_transform_enu_4x4 has non-positive determinant.")
+    T_enu = np.eye(4, dtype=np.float64)
+    T_enu[:3, :3] = A_enu
+    T_enu[:3, 3] = t_enu
+    scale_to_meters = float(np.cbrt(max(float(np.linalg.det(M[:3, :3])), 1e-18)))
+    return {
+        "world_transform_enu_4x4": [round(float(v), 6) for v in T_enu.ravel()],
+        "world_transform_enu_origin_wgs84": [round(orig_lon, 6), round(orig_lat, 6)],
+        "world_transform_enu_convention": VILNIUS_ENU_CONVENTION,
+        "scale_to_meters": round(scale_to_meters, 6),
+        "ground_elevation_las07_m": round(float(ground_elevation_las07_m), 3),
+    }
+
+
 def estimate_gravity_and_scale(
     scan_pts: np.ndarray,
     camera_centers: np.ndarray,
@@ -609,37 +815,135 @@ def align_scan_to_lidar(
     scale_tolerance: tuple[float, float] | None = None,
     camera_up_prior: np.ndarray | None = None,
     max_up_angle_deg: float = DEFAULT_MAX_CAMERA_UP_ANGLE_DEG,
+    path_wgs84: list[list[float]] | None = None,
+    enu_origin_wgs84: tuple[float, float] = VILNIUS_ENU_ORIGIN_WGS84,
 ) -> dict[str, Any]:
-    """Gravity-align and register scan via 2-phase rigid SE(3) -> bounded Sim(3) ICP with pose ambiguity check."""
+    """Gravity-align and register scan via 2-phase rigid SE(3) -> bounded Sim(3) ICP with pose ambiguity check.
+
+    When `path_wgs84` (>= 2 WGS84 waypoints along the walk) is provided, initializes scale, heading, and
+    horizontal translation via 2D Umeyama between resampled `camera_centers` and `path_wgs84`, keeping ICP
+    tightly bounded around the trajectory prior and falling back cleanly to `camera_up_prior` leveling if
+    ground-plane RANSAC has sparse road coverage.
+    """
     if scan_pts.ndim != 2 or scan_pts.shape[1] != 3 or len(scan_pts) < 30:
         raise ValueError(f"Expected (N>=30, 3) scan point array, got shape {scan_pts.shape}")
     if len(lidar_ground_3346) < 20 or len(lidar_facade_3346) < 20:
         raise ValueError("Both ground and building/facade target clouds (>=20 pts each) are required.")
 
     up_prior = _validate_unit_up_prior(camera_up_prior)
-    # Only widen the lower scale floor to waist-height handheld capture (0.42 -> ~0.65 m) when a
-    # camera-up prior constrains gravity; without a prior, preserve the tighter legacy (0.65, 1.50) bracket.
-    effective_scale_tol = (
-        scale_tolerance
-        if scale_tolerance is not None
-        else (HANDHELD_SCALE_BOUNDS_WITH_UP_PRIOR if up_prior is not None else EYE_HEIGHT_CORROBORATED_SCALE_BOUNDS)
-    )
+    use_trajectory = path_wgs84 is not None
+    alignment_mode = "trajectory_path_wgs84_sim3" if use_trajectory else "legacy_single_gps_sim3"
+
+    if scale_tolerance is not None:
+        effective_scale_tol = scale_tolerance
+    elif use_trajectory:
+        effective_scale_tol = TRAJECTORY_SIM3_SCALE_BOUNDS
+    else:
+        # Only widen the lower scale floor to waist-height handheld capture (0.42 -> ~0.65 m) when a
+        # camera-up prior constrains gravity; without a prior, preserve the tighter legacy (0.65, 1.50) bracket.
+        effective_scale_tol = (
+            HANDHELD_SCALE_BOUNDS_WITH_UP_PRIOR if up_prior is not None else EYE_HEIGHT_CORROBORATED_SCALE_BOUNDS
+        )
+
     rng = np.random.default_rng(7)
     src_raw = scan_pts.astype(np.float64)
     if len(src_raw) > 5000:
         src_raw = src_raw[rng.choice(len(src_raw), size=5000, replace=False)]
 
-    R_grav, s0, gz_scaled, _ = estimate_gravity_and_scale(
-        src_raw,
-        camera_centers,
-        camera_up_prior=up_prior,
-        max_up_angle_deg=max_up_angle_deg,
-    )
+    traj_info: dict[str, Any] | None = None
+    traj_summary: dict[str, Any] | None = None
+    ground_fallback_used = False
+    if use_trajectory:
+        # Try refined RANSAC ground normal first; only fall back to camera_up_prior leveling when up_prior is present.
+        # If neither camera_up_prior nor a valid ground plane exists, fail closed instead of treating raw Z as up.
+        ransac_err: ValueError | None = None
+        R_grav: np.ndarray | None = None
+        s0 = 1.0
+        gz_scaled = 0.0
+        try:
+            R_cand, s_cand, gz_cand, _ = estimate_gravity_and_scale(
+                src_raw,
+                camera_centers,
+                camera_up_prior=up_prior,
+                max_up_angle_deg=max_up_angle_deg,
+            )
+            cand_traj = estimate_trajectory_sim3_init(
+                camera_centers,
+                path_wgs84,  # type: ignore[arg-type]
+                camera_up_prior=up_prior,
+                R_level=R_cand,
+            )
+            med_cam_h_raw = TARGET_PHONE_EYE_HEIGHT_M / max(s_cand, 1e-9)
+            implied_h_at_traj_scale = med_cam_h_raw * cand_traj["s_init"]
+            ransac_up_deg = (
+                math.degrees(math.acos(float(np.clip((R_cand @ up_prior)[2], -1.0, 1.0))))
+                if up_prior is not None
+                else 0.0
+            )
+            if 0.55 <= implied_h_at_traj_scale <= 2.50 and ransac_up_deg <= TRAJECTORY_MAX_RANSAC_UP_ANGLE_DEG:
+                R_grav = R_cand
+                traj_info = cand_traj
+                s0 = cand_traj["s_init"]
+                gz_scaled = (gz_cand / max(s_cand, 1e-9)) * s0
+                ground_fallback_used = False
+            else:
+                ransac_err = ValueError(
+                    f"Ground-plane RANSAC inconsistent with trajectory prior "
+                    f"(implied_h={implied_h_at_traj_scale:.2f} m, up_angle={ransac_up_deg:.1f} deg)."
+                )
+        except ValueError as exc:
+            ransac_err = exc
+
+        if R_grav is None or traj_info is None:
+            if up_prior is None:
+                raise ValueError(
+                    "Trajectory-anchored Sim(3) requires either camera_up_prior (sparse_cams.json) or a valid ground plane "
+                    f"supporting the camera trajectory ({ransac_err})."
+                )
+            base_traj = estimate_trajectory_sim3_init(
+                camera_centers,
+                path_wgs84,  # type: ignore[arg-type]
+                camera_up_prior=up_prior,
+            )
+            R_grav = base_traj["R_up"]
+            traj_info = base_traj
+            s0 = base_traj["s_init"]
+            cams_u = (camera_centers @ R_grav.T) * s0
+            gz_scaled = float(np.median(cams_u[:, 2])) - TARGET_PHONE_EYE_HEIGHT_M
+            ground_fallback_used = True
+
+        traj_summary = {
+            "path_length_m": round(traj_info["path_length_m"], 2),
+            "s_init": round(traj_info["s_init"], 5),
+            "s_arc": round(traj_info["s_arc"], 5),
+            "s_umeyama": round(traj_info["s_umeyama"], 5),
+            "yaw_init_deg": round(math.degrees(traj_info["yaw_init_rad"]), 2),
+            "trajectory_rmse_m": round(traj_info["trajectory_rmse_m"], 2),
+            "ground_fallback_used": ground_fallback_used,
+            "anchor_local_raw": [round(float(v), 6) for v in traj_info["cam_resampled_center_raw"]],
+        }
+    else:
+        R_grav, s0, gz_scaled, _ = estimate_gravity_and_scale(
+            src_raw,
+            camera_centers,
+            camera_up_prior=up_prior,
+            max_up_angle_deg=max_up_angle_deg,
+        )
+
     src_grav = (src_raw @ R_grav.T) * s0
+    cams_grav = (camera_centers @ R_grav.T) * s0
+    cams_res_grav = (
+        (traj_info["cam_resampled_3d_raw"] @ R_grav.T) * s0
+        if (use_trajectory and traj_info is not None)
+        else cams_grav
+    )
     src_h_base = src_grav[:, 2] - gz_scaled
 
     min_s, max_s = effective_scale_tol
-    coarse_grid = (0.48, 0.62, 0.80, 1.0, 1.24, 1.45)
+    if use_trajectory:
+        coarse_grid = (0.90, 1.0, 1.10)
+    else:
+        coarse_grid = (0.48, 0.62, 0.80, 1.0, 1.24, 1.45)
     coarse_scales = tuple(s for s in coarse_grid if min_s <= s <= max_s) or (1.0,)
 
     # Precompute scale-consistent ground/facade masks for each coarse rung
@@ -662,7 +966,11 @@ def align_scan_to_lidar(
         reason_detail = " and ".join(shortages) if shortages else f"ground ({g_cnt}) / facade ({f_cnt}) points across candidate scales"
         return {
             "backend": "scipy_bounded_sim3_split",
+            "alignment_mode": alignment_mode,
+            "trajectory_init": traj_summary,
             "scale_factor": round(s0, 5),
+            "scale_to_meters": None,
+            "ground_elevation_las07_m": None,
             "scale_ratio_vs_eye_height": None,
             "implied_camera_height_m": None,
             "scale_uncorroborated_warning": False,
@@ -678,6 +986,9 @@ def align_scan_to_lidar(
             "vertical_datum": "LAS07_approx_EGM2008_diagnostic",
             "matrix_3346_row_major": [float(v) for v in np.eye(4).ravel()],
             "matrix_ecef_row_major": [float(v) for v in np.eye(4).ravel()],
+            "world_transform_enu_4x4": None,
+            "world_transform_enu_origin_wgs84": [round(float(enu_origin_wgs84[0]), 6), round(float(enu_origin_wgs84[1]), 6)],
+            "world_transform_enu_convention": VILNIUS_ENU_CONVENTION,
             "aligned_centroid_3346": [0.0, 0.0, 0.0],
             "aligned_bbox_3346": [0.0, 0.0, 0.0, 0.0],
             "vertical_bounds_m": [0.0, 0.0],
@@ -686,8 +997,16 @@ def align_scan_to_lidar(
             "reject_reason": f"Insufficient {reason_detail} in scan.",
         }
 
-    target_gz = float(np.median(lidar_ground_3346[:, 2]))
-    origin_3346 = np.array([gps_prior_3346[0], gps_prior_3346[1], target_gz], dtype=np.float64)
+    if use_trajectory and traj_info is not None:
+        lg_xy_tree = cKDTree(lidar_ground_3346[:, :2])
+        _, g_near_idx = lg_xy_tree.query(traj_info["path_3346_resampled"])
+        target_gz = float(np.median(lidar_ground_3346[g_near_idx, 2]))
+        anchor_en = traj_info["path_center_3346"]
+    else:
+        target_gz = float(np.median(lidar_ground_3346[:, 2]))
+        anchor_en = (float(gps_prior_3346[0]), float(gps_prior_3346[1]))
+
+    origin_3346 = np.array([anchor_en[0], anchor_en[1], target_gz], dtype=np.float64)
     dst_g = lidar_ground_3346 - origin_3346
     dst_f = lidar_facade_3346 - origin_3346
     dst_all = np.vstack([dst_g, dst_f])
@@ -696,12 +1015,27 @@ def align_scan_to_lidar(
     tree_f = cKDTree(dst_f)
     tree_all = cKDTree(dst_all)
 
-    xy_offsets = np.array(
-        [(ox, oy) for ox in (-12.0, -4.0, 4.0, 12.0) for oy in (-12.0, -4.0, 4.0, 12.0)],
-        dtype=np.float64,
+    if use_trajectory and traj_info is not None:
+        yaw_list = [traj_info["yaw_init_rad"] + math.radians(d) for d in (-12.0, -8.0, -4.0, 0.0, 4.0, 8.0, 12.0)]
+        xy_offsets = np.array(
+            [(ox, oy) for ox in (-6.0, -2.0, 2.0, 6.0) for oy in (-6.0, -2.0, 2.0, 6.0)],
+            dtype=np.float64,
+        )
+    else:
+        yaw_list = [2.0 * math.pi * k / yaw_steps for k in range(yaw_steps)]
+        xy_offsets = np.array(
+            [(ox, oy) for ox in (-12.0, -4.0, 4.0, 12.0) for oy in (-12.0, -4.0, 4.0, 12.0)],
+            dtype=np.float64,
+        )
+
+    max_icp_tilt_deg = (
+        TRAJECTORY_MAX_GRAVITY_TILT_DEG
+        if (use_trajectory and up_prior is not None)
+        else MAX_ICP_GRAVITY_TILT_DEG
     )
-    cos_max_icp_tilt = math.cos(math.radians(MAX_ICP_GRAVITY_TILT_DEG))
+    cos_max_icp_tilt = math.cos(math.radians(max_icp_tilt_deg))
     cos_max_up = math.cos(math.radians(max_up_angle_deg)) if up_prior is not None else -1.0
+    lg_xy_cand_tree = cKDTree(lidar_ground_3346[:, :2]) if use_trajectory else None
 
     # Pre-subsample ground/facade clouds per coarse scale once outside yaw loop
     coarse_subs: dict[float, tuple[np.ndarray, np.ndarray]] = {}
@@ -716,11 +1050,13 @@ def align_scan_to_lidar(
 
     candidates: list[tuple[float, np.ndarray, float, np.ndarray, np.ndarray]] = []
     n_off = len(xy_offsets)
-    for k in range(yaw_steps):
-        yaw = 2.0 * math.pi * k / yaw_steps
+    for yaw in yaw_list:
         cy, sy = math.cos(yaw), math.sin(yaw)
         R_yaw = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-        rot_xy = (src_grav[:, :2] @ R_yaw[:2, :2].T).mean(axis=0)
+        # Use arc-length-resampled camera mean in trajectory mode so translation matches 2D Umeyama t_xy_init
+        # without being biased by stationary frame clusters along the walk.
+        anchor_xy_src = cams_res_grav[:, :2] if use_trajectory else src_grav[:, :2]
+        rot_xy = (anchor_xy_src @ R_yaw[:2, :2].T).mean(axis=0)
 
         best_off = (0.0, 0.0)
         best_s_init = valid_coarse_scales[0]
@@ -772,6 +1108,10 @@ def align_scan_to_lidar(
             src_m = np.vstack([src_grav[is_g_cur][mg], src_grav[is_f_cur][mf]])
             dst_m = np.vstack([dst_g[ig[mg]], dst_f[if_[mf]]])
             R_cur, s_cur, t_cur = _umeyama_sim3(src_m, dst_m, scale_bounds=(s_cur, s_cur))
+            if use_trajectory:
+                cam_z_med = float(np.median((s_cur * (cams_grav @ R_cur.T) + t_cur)[:, 2]))
+                clamped_z = float(np.clip(cam_z_med, TRAJECTORY_CAM_HEIGHT_BOUNDS_M[0], TRAJECTORY_CAM_HEIGHT_BOUNDS_M[1]))
+                t_cur[2] += clamped_z - cam_z_med
 
         # Phase B: Bounded Sim(3) refinement (2.0 -> 1.0 -> 0.5 m avoids narrow-street cross-wall grabs)
         for it in range(16):
@@ -788,12 +1128,22 @@ def align_scan_to_lidar(
             src_m = np.vstack([src_grav[is_g_cur][mg], src_grav[is_f_cur][mf]])
             dst_m = np.vstack([dst_g[ig[mg]], dst_f[if_[mf]]])
             R_cur, s_cur, t_cur = _umeyama_sim3(src_m, dst_m, scale_bounds=(min_s, max_s))
+            if use_trajectory:
+                cam_z_med = float(np.median((s_cur * (cams_grav @ R_cur.T) + t_cur)[:, 2]))
+                clamped_z = float(np.clip(cam_z_med, TRAJECTORY_CAM_HEIGHT_BOUNDS_M[0], TRAJECTORY_CAM_HEIGHT_BOUNDS_M[1]))
+                t_cur[2] += clamped_z - cam_z_med
 
-        # Reject candidates that ICP tipped away from gravity or camera-up
+        # Reject candidates that ICP tipped away from gravity/camera-up or drove cameras underground
         if float(R_cur[2, 2]) < cos_max_icp_tilt:
             continue
         if up_prior is not None and float(((R_cur @ R_grav) @ up_prior)[2]) < cos_max_up:
             continue
+        if use_trajectory and lg_xy_cand_tree is not None:
+            cams_cand_3346 = s_cur * (cams_grav @ R_cur.T) + t_cur + origin_3346
+            _, cg_idx = lg_xy_cand_tree.query(cams_cand_3346[:, :2])
+            cand_cam_h = float(np.median(cams_cand_3346[:, 2] - lidar_ground_3346[cg_idx, 2]))
+            if not (TRAJECTORY_CAM_HEIGHT_BOUNDS_M[0] <= cand_cam_h <= TRAJECTORY_CAM_HEIGHT_BOUNDS_M[1]):
+                continue
 
         is_g_fin, is_f_fin = _split_ground_facade(src_h_base * s_cur)
         if int(is_f_fin.sum()) < 25:
@@ -810,7 +1160,11 @@ def align_scan_to_lidar(
     if not candidates:
         return {
             "backend": "scipy_bounded_sim3_split",
+            "alignment_mode": alignment_mode,
+            "trajectory_init": traj_summary,
             "scale_factor": round(s0, 5),
+            "scale_to_meters": None,
+            "ground_elevation_las07_m": None,
             "scale_ratio_vs_eye_height": None,
             "implied_camera_height_m": None,
             "scale_uncorroborated_warning": False,
@@ -826,6 +1180,9 @@ def align_scan_to_lidar(
             "vertical_datum": "LAS07_approx_EGM2008_diagnostic",
             "matrix_3346_row_major": [float(v) for v in np.eye(4).ravel()],
             "matrix_ecef_row_major": [float(v) for v in np.eye(4).ravel()],
+            "world_transform_enu_4x4": None,
+            "world_transform_enu_origin_wgs84": [round(float(enu_origin_wgs84[0]), 6), round(float(enu_origin_wgs84[1]), 6)],
+            "world_transform_enu_convention": VILNIUS_ENU_CONVENTION,
             "aligned_centroid_3346": [0.0, 0.0, 0.0],
             "aligned_bbox_3346": [0.0, 0.0, 0.0, 0.0],
             "vertical_bounds_m": [0.0, 0.0],
@@ -847,20 +1204,6 @@ def align_scan_to_lidar(
             break
 
     total_scale = float(s_rel * s0)
-    implied_cam_h_m = float(TARGET_PHONE_EYE_HEIGHT_M * s_rel)
-    corrob_lo, corrob_hi = EYE_HEIGHT_CORROBORATED_SCALE_BOUNDS
-    scale_uncorroborated = bool(s_rel < corrob_lo or s_rel > corrob_hi)
-    warnings: list[str] = []
-    if scale_uncorroborated:
-        warnings.append(
-            f"Scale not independently corroborated: ratio_vs_eye_height={s_rel:.3f} outside "
-            f"[{corrob_lo:.2f}, {corrob_hi:.2f}] (implied camera height {implied_cam_h_m:.2f} m; "
-            "verify street width/landmarks to rule out scale-down fit into a narrower nearby alley)."
-        )
-    if up_prior is None:
-        warnings.append(
-            "camera_up_prior unavailable (sparse_cams.json missing or degenerate); ground-plane RANSAC ran unconstrained."
-        )
     R_total = R_rel @ R_grav
     t_total = t_rel + origin_3346
     gravity_tilt_deg = math.degrees(math.acos(float(np.clip(R_rel[2, 2], -1.0, 1.0))))
@@ -875,8 +1218,48 @@ def align_scan_to_lidar(
     T_3346[:3, 3] = t_total
 
     aligned_3346 = (src_raw @ T_3346[:3, :3].T) + T_3346[:3, 3]
+    aligned_cams_3346 = (camera_centers @ T_3346[:3, :3].T) + T_3346[:3, 3]
     aligned_local = aligned_3346 - origin_3346
     aligned_centroid_3346 = aligned_3346.mean(axis=0)
+
+    # Measure physical ground elevation under the aligned footprint + true camera height above LiDAR ground
+    lg_xy_final_tree = cKDTree(lidar_ground_3346[:, :2])
+    _, cam_g_idx = lg_xy_final_tree.query(aligned_cams_3346[:, :2])
+    ground_under_cams_z = lidar_ground_3346[cam_g_idx, 2]
+    ground_elevation_las07_m = float(np.median(ground_under_cams_z))
+    if use_trajectory:
+        implied_cam_h_m = float(np.median(aligned_cams_3346[:, 2] - ground_under_cams_z))
+        scale_ratio_eye = implied_cam_h_m / TARGET_PHONE_EYE_HEIGHT_M
+    else:
+        implied_cam_h_m = float(TARGET_PHONE_EYE_HEIGHT_M * s_rel)
+        scale_ratio_eye = float(s_rel)
+
+    corrob_lo, corrob_hi = EYE_HEIGHT_CORROBORATED_SCALE_BOUNDS
+    scale_uncorroborated = bool(scale_ratio_eye < corrob_lo or scale_ratio_eye > corrob_hi)
+    warnings: list[str] = []
+    if scale_uncorroborated:
+        warnings.append(
+            f"Scale not independently corroborated: ratio_vs_eye_height={scale_ratio_eye:.3f} outside "
+            f"[{corrob_lo:.2f}, {corrob_hi:.2f}] (implied camera height {implied_cam_h_m:.2f} m; "
+            "verify street width/landmarks to rule out scale-down fit into a narrower nearby alley)."
+        )
+    if up_prior is None:
+        warnings.append(
+            "camera_up_prior unavailable (sparse_cams.json missing or degenerate); ground-plane RANSAC ran unconstrained."
+        )
+    if ground_fallback_used:
+        warnings.append(
+            "Ground-plane RANSAC skipped/inconsistent; leveled using camera_up_prior + trajectory scale."
+        )
+    if (
+        use_trajectory
+        and traj_info is not None
+        and traj_info["trajectory_rmse_m"] > max(4.0, 0.06 * traj_info["path_length_m"])
+    ):
+        warnings.append(
+            f"High trajectory_rmse_m ({traj_info['trajectory_rmse_m']:.2f} m over {traj_info['path_length_m']:.1f} m): "
+            "verify path_wgs84 waypoint shape and start->end capture order."
+        )
 
     is_src_ground, is_src_facade = _split_ground_facade(src_h_base * s_rel)
     dg, _ = tree_g.query(aligned_local[is_src_ground], workers=-1) if int(is_src_ground.sum()) else (np.empty(0), None)
@@ -888,7 +1271,12 @@ def align_scan_to_lidar(
     inliers = da <= 0.75
     icp_rmse = float(np.sqrt(np.mean(da[inliers] ** 2))) if np.any(inliers) else 99.0
     p90_error = float(np.percentile(da, 90))
-    gps_disp = float(math.hypot(aligned_centroid_3346[0] - gps_prior_3346[0], aligned_centroid_3346[1] - gps_prior_3346[1]))
+    if use_trajectory and traj_info is not None:
+        cam_res_3346 = (traj_info["cam_resampled_3d_raw"] @ T_3346[:3, :3].T) + T_3346[:3, 3]
+        cam_centroid_en = cam_res_3346[:, :2].mean(axis=0)
+        gps_disp = float(math.hypot(cam_centroid_en[0] - anchor_en[0], cam_centroid_en[1] - anchor_en[1]))
+    else:
+        gps_disp = float(math.hypot(aligned_centroid_3346[0] - gps_prior_3346[0], aligned_centroid_3346[1] - gps_prior_3346[1]))
 
     # Local -> geoid-corrected EPSG:4978 ECEF via 4 orthogonal basis points in raw frame
     basis_raw = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=np.float64)
@@ -905,14 +1293,24 @@ def align_scan_to_lidar(
     T_ecef[:3, :3] = M_ecef
     T_ecef[:3, 3] = t_ecef
 
+    enu_meta = compute_enu_world_transform(
+        T_3346,
+        ground_elevation_las07_m=ground_elevation_las07_m,
+        origin_wgs84=enu_origin_wgs84,
+    )
+
     hull = MultiPoint(aligned_3346[:, :2]).convex_hull.buffer(1.0, join_style="mitre").simplify(0.5)
     ring_3346 = [[round(float(x), 2), round(float(y), 2)] for x, y in hull.exterior.coords] if hasattr(hull, "exterior") else []
     ring_wgs84 = [[round(lon, 6), round(lat, 6)] for x, y in ring_3346 for lon, lat in [lks94_to_wgs84(x, y)]]
 
     return {
         "backend": "scipy_bounded_sim3_split",
+        "alignment_mode": alignment_mode,
+        "trajectory_init": traj_summary,
         "scale_factor": round(total_scale, 5),
-        "scale_ratio_vs_eye_height": round(float(s_rel), 4),
+        "scale_to_meters": enu_meta["scale_to_meters"],
+        "ground_elevation_las07_m": enu_meta["ground_elevation_las07_m"],
+        "scale_ratio_vs_eye_height": round(float(scale_ratio_eye), 4),
         "implied_camera_height_m": round(implied_cam_h_m, 2),
         "scale_uncorroborated_warning": scale_uncorroborated,
         "warnings": warnings,
@@ -927,6 +1325,9 @@ def align_scan_to_lidar(
         "vertical_datum": datum_label,
         "matrix_3346_row_major": [round(float(v), 6) for v in T_3346.ravel()],
         "matrix_ecef_row_major": [round(float(v), 6) for v in T_ecef.ravel()],
+        "world_transform_enu_4x4": enu_meta["world_transform_enu_4x4"],
+        "world_transform_enu_origin_wgs84": enu_meta["world_transform_enu_origin_wgs84"],
+        "world_transform_enu_convention": enu_meta["world_transform_enu_convention"],
         "aligned_centroid_3346": [round(float(v), 2) for v in aligned_centroid_3346],
         "aligned_bbox_3346": [
             round(float(aligned_3346[:, 0].min()), 2),
@@ -1099,6 +1500,12 @@ def main() -> int:
     ap.add_argument("--config", type=Path, default=ROOT / "config" / "pilot_tile.json")
     ap.add_argument("--parquet-dir", type=Path, default=ROOT / "data" / "parquet")
     ap.add_argument("--review-root", type=Path, default=ROOT / "data" / "review_out")
+    ap.add_argument(
+        "--path-wgs84-json",
+        type=Path,
+        default=None,
+        help="Optional JSON file containing a [[lon, lat], ...] trajectory array (or a published_scans.json catalog matching scan_id) to anchor Sim(3) initialization.",
+    )
     ap.add_argument("--verify-remote-url", action="store_true", help="Verify asset_url SHA-256 on allowlisted HTTPS CDN.")
     ap.add_argument(
         "--render-previews-only",
@@ -1213,14 +1620,35 @@ def main() -> int:
                 {"buildings.parquet": buildings_pq, "building_walls.parquet": walls_pq},
             )
 
-        # Estimate metric span FIRST (in meters, not arbitrary COLMAP units) to size LiDAR crop safely
-        _, init_s0, _, initial_metric_span_m = estimate_gravity_and_scale(
-            align_pts, cam_pts, camera_up_prior=camera_up_prior
-        )
-        crop_radius_m = max(65.0, min(220.0, initial_metric_span_m + 45.0))
+        # Resolve optional path_wgs84 trajectory prior from CLI JSON or catalog (fail-closed if flag is passed)
+        path_wgs84: list[list[float]] | None = None
+        if args.path_wgs84_json is not None:
+            path_wgs84 = load_path_wgs84_from_json(args.path_wgs84_json, draft["scan_id"])
 
-        lon, lat = draft["gps_prior_wgs84"]
-        ce, cn = wgs84_to_lks94(lon, lat)
+        # Estimate metric span FIRST (in meters, not arbitrary COLMAP units) to size LiDAR crop safely
+        if path_wgs84 is not None:
+            R_pre_level: np.ndarray | None = None
+            if camera_up_prior is None:
+                R_pre_level, _, _, _ = estimate_gravity_and_scale(align_pts, cam_pts, camera_up_prior=None)
+            traj_pre = estimate_trajectory_sim3_init(
+                cam_pts, path_wgs84, camera_up_prior=camera_up_prior, R_level=R_pre_level
+            )
+            initial_metric_span_m = traj_pre["path_length_m"]
+            ce, cn = traj_pre["path_center_3346"]
+            crop_radius_m = max(75.0, min(260.0, initial_metric_span_m * 0.75 + 50.0))
+            ecef_anchor_wgs84 = list(lks94_to_wgs84(ce, cn))
+            ecef_anchor_local = tuple(float(v) for v in traj_pre["cam_resampled_center_raw"])
+            init_s0 = traj_pre["s_init"]
+        else:
+            _, init_s0, _, initial_metric_span_m = estimate_gravity_and_scale(
+                align_pts, cam_pts, camera_up_prior=camera_up_prior
+            )
+            crop_radius_m = max(65.0, min(220.0, initial_metric_span_m + 45.0))
+            lon, lat = draft["gps_prior_wgs84"]
+            ce, cn = wgs84_to_lks94(lon, lat)
+            ecef_anchor_wgs84 = draft["gps_prior_wgs84"]
+            ecef_anchor_local = tuple(float(v) for v in align_pts.mean(axis=0))
+
         lidar_g, lidar_b = load_lidar_crop(args.lidar_dir, ce, cn, radius_m=crop_radius_m)
         grpk_walls_pts = sample_extruded_grpk_walls(
             walls_pq,
@@ -1239,14 +1667,30 @@ def main() -> int:
             (ce, cn),
             camera_centers=cam_pts,
             camera_up_prior=camera_up_prior,
+            path_wgs84=path_wgs84,
         )
-        metric_span_m = initial_metric_span_m * (align_res["scale_factor"] / max(init_s0, 1e-9))
-        raw_centroid = tuple(float(v) for v in align_pts.mean(axis=0))
+        effective_init_s0 = (
+            float(align_res["trajectory_init"]["s_init"])
+            if (align_res.get("trajectory_init") and align_res["trajectory_init"].get("s_init"))
+            else init_s0
+        )
+        if (
+            path_wgs84 is not None
+            and align_res.get("trajectory_init")
+            and align_res["trajectory_init"].get("anchor_local_raw")
+        ):
+            ecef_anchor_local = tuple(float(v) for v in align_res["trajectory_init"]["anchor_local_raw"])
+        metric_span_m = initial_metric_span_m * (align_res["scale_factor"] / max(effective_init_s0, 1e-9))
+        ecef_z_ref = (
+            float(align_res["ground_elevation_las07_m"])
+            if (path_wgs84 is not None and align_res.get("ground_elevation_las07_m") is not None)
+            else float(np.median(lidar_g[:, 2]))
+        )
         ecef_delta = check_ecef_vs_gps_plausibility(
             align_res["matrix_ecef_row_major"],
-            draft["gps_prior_wgs84"],
-            float(np.median(lidar_g[:, 2])),
-            anchor_local=raw_centroid,
+            ecef_anchor_wgs84,
+            ecef_z_ref,
+            anchor_local=ecef_anchor_local,
         )
         geom_pass, geom_reasons = evaluate_alignment_gates(align_res, gates, ecef_delta_m=ecef_delta)
         linked_buildings, linked_walls = find_linked_buildings_and_walls(
