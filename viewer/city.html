@@ -464,9 +464,10 @@
         <div>Tram: <strong id="tel-speed">0 km/h</strong></div>
       </div>
 
-      <div class="nav-links">
+      <div class="nav-links" id="nav-links">
         <a href="index.html">← 2.1 km² MapLibre Map</a>
         <a href="spz.html">Photoreal .spz Viewer ↗</a>
+        <a id="release-download-link" href="#" target="_blank" rel="noopener" hidden>Open Data Release ↗</a>
       </div>
     </div>
   </aside>
@@ -511,6 +512,12 @@
     import * as THREE from "three";
     import { OrbitControls } from "three/addons/controls/OrbitControls.js";
     import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import {
+      discoverOpenCityManifest,
+      fetchOptionalReleaseMeta,
+      fetchStrictJson,
+      resolveCandidateBases,
+    } from "./city/dataset_loader.js";
     import {
       SURFACE_BRIDGE,
       SURFACE_TERRAIN,
@@ -566,16 +573,6 @@
     btnToggleHud.addEventListener("click", () => {
       setHudCollapsed(!hudPanel.classList.contains("is-collapsed"));
     });
-
-    // Resolve open_city_v1 asset base URL cleanly (supports ?base=<url> or local serve_viewer /api/open-city)
-    function resolveAssetBaseUrl() {
-      const qs = new URLSearchParams(window.location.search);
-      const custom = qs.get("base");
-      if (custom && (/^https?:\/\//i.test(custom) || custom.startsWith("/") || custom.startsWith("./"))) {
-        return custom.replace(/\/+$/, "");
-      }
-      return "/api/open-city";
-    }
 
     // Renderer & Scene
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -648,6 +645,8 @@
     // Runtime state
     const app = {
       ready: false,
+      assetBase: null,
+      releaseTag: null,
       manifest: null,
       originEN: [582554.531, 6062143.97],
       originLas07: 100.0,
@@ -1053,56 +1052,33 @@
         `<a href="spz.html">Open .spz Viewer ↗</a></div>`;
     }
 
-    async function fetchStrictJson(url, assetLabel) {
-      const resp = await fetch(url, { cache: "no-store" });
-      if (!resp.ok) {
-        throw new Error(`${assetLabel} failed with HTTP ${resp.status}`);
-      }
-      try {
-        return await resp.json();
-      } catch (err) {
-        throw new Error(`${assetLabel} is not valid JSON (${err.message})`);
-      }
-    }
-
-    // Load the canonical open_city_v1 dataset with full fail-closed asset error reporting
+    // Load the canonical open_city_v1 dataset with /api/open-city -> ./data/open_city_v1 auto-fallback
+    // and strict fail-closed asset error reporting once a manifest base is selected.
     async function loadOpenCityDataset() {
-      const base = resolveAssetBaseUrl();
+      const candidateBases = resolveCandidateBases(window.location.search, window.location.hostname);
       progressFill.style.width = "14%";
 
-      let manifest;
+      let base, manifest;
       try {
-        manifest = await fetchStrictJson(`${base}/dataset_manifest.json`, "dataset_manifest.json");
+        const discovered = await discoverOpenCityManifest(candidateBases);
+        base = discovered.base;
+        manifest = discovered.manifest;
       } catch (err) {
         showLoadError(
-          "Local open_city_v1 dataset not mounted",
-          `Could not load ${base}/dataset_manifest.json (${err.message}). Built GLB city packs are gitignored locally; generate them once and run serve_viewer:`,
+          "Open Vilnius 3D dataset not available",
+          `Could not load open_city_v1 dataset_manifest.json (${err.message}). Built GLB city packs are synced on GitHub Pages once published, or can be built and served locally:`,
           true,
         );
         return;
       }
 
-      if (
-        !manifest ||
-        !Array.isArray(manifest.coordinate_system?.origin_epsg3346_en) ||
-        manifest.coordinate_system.origin_epsg3346_en.length !== 2 ||
-        !Number.isFinite(manifest.coordinate_system?.origin_las07_m) ||
-        !manifest.assets?.terrain_glb?.path ||
-        !manifest.assets?.buildings_glb?.path ||
-        !manifest.assets?.water_bridge_glb?.path ||
-        !manifest.assets?.buildings_index_json?.path
-      ) {
-        showLoadError(
-          "Invalid open_city_v1 dataset manifest",
-          "dataset_manifest.json is missing required coordinate_system or assets entries.",
-          true,
-        );
-        return;
-      }
-
+      app.assetBase = base;
       app.manifest = manifest;
       app.originEN = manifest.coordinate_system.origin_epsg3346_en;
       app.originLas07 = manifest.coordinate_system.origin_las07_m;
+
+      // Optional synced release metadata (present on static GitHub Pages deploys; skipped on local dev API)
+      const relMetaPromise = base === "/api/open-city" ? Promise.resolve(null) : fetchOptionalReleaseMeta(base);
 
       const loader = new GLTFLoader();
       const loadGlb = (rel) =>
@@ -1237,6 +1213,18 @@
       progressFill.style.width = "100%";
       app.ready = true;
       statusOverlay.hidden = true;
+
+      // Populate optional release download link off the readiness critical path
+      relMetaPromise.then((relMeta) => {
+        if (!relMeta || app.assetBase !== base) return;
+        app.releaseTag = relMeta.releaseTag;
+        const link = document.getElementById("release-download-link");
+        if (link) {
+          link.href = relMeta.releaseUrl;
+          link.textContent = `Open Data ${relMeta.releaseTag} (${relMeta.license}) ↗`;
+          link.hidden = false;
+        }
+      });
     }
 
     // Main animation loop (pauses cleanly when page is hidden)
@@ -1403,6 +1391,8 @@
     window.__OPEN_CITY_DEBUG__ = {
       getState: () => ({
         ready: app.ready,
+        assetBase: app.assetBase,
+        releaseTag: app.releaseTag,
         mode: app.mode,
         tramCamera: app.tramCamera,
         wallSegmentCount: app.wallSegmentCount,

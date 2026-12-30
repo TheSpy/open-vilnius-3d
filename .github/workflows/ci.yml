@@ -39,7 +39,17 @@ jobs:
         run: .venv/bin/pytest -v
 
       - name: Validate example JSON Schemas
-        run: .venv/bin/python -m pipeline.validate_schemas --all-examples
+        run: |
+          .venv/bin/python -m pipeline.validate_schemas \
+            --all-examples \
+            --published-open-city config/published_open_city.json
 
       - name: Verify vendored viewer libraries (offline SHA-256 check)
         run: .venv/bin/python -m pipeline.vendor_viewer_assets --check
+
+      - name: Verify published Open City release sync (no-op when active_release is null; live SHA-256 check when active)
+        run: |
+          .venv/bin/python -m pipeline.sync_open_city_release \
+            --catalog config/published_open_city.json \
+            --out /tmp/ci-open-city-sync
+          rm -rf /tmp/ci-open-city-sync
