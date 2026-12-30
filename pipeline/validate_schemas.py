@@ -134,6 +134,35 @@ def validate_manifest_semantics(data: object, path: Path) -> list[str]:
             f"{path}: core buildings/walls artifact requires a matching GRPK CC-BY-4.0 attribution (at attributions)"
         )
 
+    # Dataset manifest inventory-sum & feature-count invariants
+    inv = data.get("building_inventory")
+    if isinstance(inv, dict):
+        tot = inv.get("total_buildings")
+        b_sum = (
+            int(inv.get("lod22_measured_lidar", 0))
+            + int(inv.get("lod22_lidar_mesh_terrain_ground", 0))
+            + int(inv.get("lod12_measured_lidar", 0))
+            + int(inv.get("lod12_inferred_rc_use", 0))
+        )
+        m_sum = int(inv.get("measured_height_count", 0)) + int(inv.get("inferred_height_count", 0))
+        if isinstance(tot, int):
+            if b_sum != tot:
+                errors.append(
+                    f"{path}: building_inventory bucket sum ({b_sum}) != total_buildings ({tot}) (at building_inventory)"
+                )
+            if m_sum != tot:
+                errors.append(
+                    f"{path}: measured_height_count + inferred_height_count ({m_sum}) != total_buildings ({tot}) (at building_inventory)"
+                )
+            assets_map = data.get("assets")
+            if isinstance(assets_map, dict):
+                for a_key in ("buildings_glb", "buildings_index_json", "buildings_cityjson"):
+                    a_ent = assets_map.get(a_key)
+                    if isinstance(a_ent, dict) and a_ent.get("feature_count") != tot:
+                        errors.append(
+                            f"{path}: assets.{a_key}.feature_count ({a_ent.get('feature_count')}) != total_buildings ({tot}) (at assets/{a_key}/feature_count)"
+                        )
+
     return errors
 
 
@@ -147,7 +176,7 @@ def validate_json_file(path: Path, schema_name: str) -> list[str]:
         f"{path}: {e.message} (at {'/'.join(map(str, e.absolute_path)) or '<root>'})"
         for e in v.iter_errors(data)
     ]
-    if schema_name == "manifest.schema.json":
+    if schema_name in ("manifest.schema.json", "dataset_manifest.schema.json"):
         errors.extend(validate_manifest_semantics(data, path))
     return errors
 
@@ -175,6 +204,12 @@ def main() -> int:
     ap.add_argument("--facade", action="append", default=[], help="Facade JSONL file(s) to validate.")
     ap.add_argument("--proposal", action="append", default=[], help="Proposal JSON file(s) to validate.")
     ap.add_argument("--manifest", action="append", default=[], help="Manifest JSON file(s) to validate.")
+    ap.add_argument(
+        "--dataset-manifest",
+        action="append",
+        default=[],
+        help="Open city dataset_manifest.json file(s) to validate.",
+    )
     ap.add_argument("--all-examples", action="store_true", help="Validate all files in examples/.")
     args = ap.parse_args()
 
@@ -184,6 +219,7 @@ def main() -> int:
         args.facade.append(str(ROOT / "examples" / "sample_facade.jsonl"))
         args.proposal.append(str(ROOT / "examples" / "sample_proposal.json"))
         args.manifest.append(str(ROOT / "examples" / "sample_manifest.json"))
+        args.dataset_manifest.append(str(ROOT / "examples" / "sample_dataset_manifest.json"))
 
     for p in args.scan:
         errors.extend(validate_json_file(Path(p), "scan.schema.json"))
@@ -193,13 +229,21 @@ def main() -> int:
         errors.extend(validate_json_file(Path(p), "proposal.schema.json"))
     for p in args.manifest:
         errors.extend(validate_json_file(Path(p), "manifest.schema.json"))
+    for p in args.dataset_manifest:
+        errors.extend(validate_json_file(Path(p), "dataset_manifest.schema.json"))
 
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)
         return 1
 
-    checked = len(args.scan) + len(args.facade) + len(args.proposal) + len(args.manifest)
+    checked = (
+        len(args.scan)
+        + len(args.facade)
+        + len(args.proposal)
+        + len(args.manifest)
+        + len(args.dataset_manifest)
+    )
     print(f"OK: validated {checked} file(s) with 0 schema errors.")
     return 0
 
