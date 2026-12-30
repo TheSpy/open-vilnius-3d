@@ -132,20 +132,489 @@ def test_strict_vlm_parser_zip_slip_and_strict_npy(tmp_path: Path) -> None:
         load_strict_points_npy(bad_npy)
 
 
+def _load_colab_pure_helpers() -> dict:
+    """Extract and execute the standalone pure-Python/NumPy helpers from colab/phone_to_spz_contributor.ipynb."""
+    nb = json.loads((ROOT / "colab" / "phone_to_spz_contributor.ipynb").read_text(encoding="utf-8"))
+    blocks: list[str] = []
+    for cell in nb["cells"]:
+        if cell.get("cell_type") != "code":
+            continue
+        src = "".join(cell.get("source", []))
+        if "# --- PURE_HELPERS_START ---" in src and "# --- PURE_HELPERS_END ---" in src:
+            start = src.index("# --- PURE_HELPERS_START ---")
+            end = src.index("# --- PURE_HELPERS_END ---") + len("# --- PURE_HELPERS_END ---")
+            blocks.append(src[start:end])
+    assert len(blocks) == 1, f"Expected exactly 1 PURE_HELPERS block in Colab notebook, found {len(blocks)}"
+    ns: dict = {}
+    exec(compile(blocks[0], "colab/phone_to_spz_contributor.ipynb:pure_helpers", "exec"), ns)
+    return ns
+
+
 def test_colab_notebook_validity_and_cleanup_contract() -> None:
+    import ast
+    import re
+
     nb = json.loads((ROOT / "colab" / "phone_to_spz_contributor.ipynb").read_text(encoding="utf-8"))
     assert nb["nbformat"] == 4
+    code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
+    assert len(code_cells) >= 2
+    for idx, cell in enumerate(code_cells):
+        assert cell.get("outputs") == [], f"Code cell {idx} must have empty outputs"
+        assert cell.get("execution_count") is None, f"Code cell {idx} must have null execution_count"
+        ast.parse("".join(cell["source"]), filename=f"colab_cell_{idx}.py")
+
     joined = "\n".join("".join(c["source"]) for c in nb["cells"])
     assert "res.masks.xy" in joined
     assert "reader_opts.mask_path" in joined
+    assert "SIMPLE_PINHOLE" in joined
+    assert "match_exhaustive" in joined and "match_sequential" in joined
     assert "packed=False" in joined
     assert "torch.abs(pred - gt) * msk" in joined
     assert "ply_to_spz" in joined
     assert "camera_centers.npy" in joined
+    assert "sparse_cams.json" in joined
     assert "colmap_arbitrary_unaligned" in joined
+    assert "GPU_PRESET" in joined and "MAX_DIM" in joined and "TARGET_FRAMES" in joined and "ITERATIONS" in joined
     assert "finally:" in joined
-    assert "COLAB_DEFAULT_UPLOAD.unlink" in joined
+    before_finally, after_finally = joined.split("finally:", 1)
+    assert "VIDEO_PATH.unlink(missing_ok=True)" in before_finally
+    assert "COLAB_DEFAULT_UPLOAD.unlink(missing_ok=True)" in before_finally
+    assert "VIDEO_PATH.unlink(missing_ok=True)" in after_finally
+    assert "COLAB_DEFAULT_UPLOAD.unlink(missing_ok=True)" in after_finally
     assert "preview" not in joined.split("ZipFile(BUNDLE_ZIP")[1].split("finally:")[0].lower()
+    assert "reg_image_ids" in joined
+    assert "post_prune_masked_PSNR" in joined
+
+    # Standalone & privacy invariants: zero repo imports, zero Google Drive mounts/IDs or email addresses
+    assert "import pipeline" not in joined and "from pipeline" not in joined
+    for forbidden in (
+        "open_vilnius_3d_drill",
+        "drive.mount",
+        "/content/drive",
+        "google.colab import drive",
+        "drive.google.com",
+        "colab.research.google.com/drive/",
+        "gdown",
+    ):
+        assert forbidden not in joined, f"Forbidden personal/Drive token leaked into notebook: {forbidden!r}"
+    assert "GITHUB_HANDLE = '' #@param" in joined
+    assert not re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", joined), "Email address leaked into notebook"
+    assert not re.search(
+        r"(?:drive/folders/|/file/d/|/drive/|[?&]id=)[A-Za-z0-9_-]{20,}", joined
+    ), "Google Drive ID pattern leaked into notebook"
+
+    # Every pure helper defined in Cell 1 must be wired into Cell 1/Cell 2 execution
+    ns = _load_colab_pure_helpers()
+    expected_helpers = (
+        "resolve_gpu_preset",
+        "detect_hdr_stream",
+        "build_ffmpeg_extract_vf",
+        "choose_colmap_matcher",
+        "prune_outlier_cameras",
+        "compute_robust_scene_scale",
+        "compute_means_lr",
+        "rotmat_to_quat_wxyz",
+        "quat_to_rotmat_wxyz",
+        "quat_mul_wxyz",
+        "compute_horizon_level_rotation",
+        "apply_level_rotation_to_scene",
+        "prune_gaussians_for_export",
+    )
+    for fn_name in expected_helpers:
+        assert callable(ns.get(fn_name)), f"Missing pure helper {fn_name} in notebook"
+    cell2_src = "".join(code_cells[1]["source"])
+    for fn_name in (
+        "resolve_gpu_preset",
+        "detect_hdr_stream",
+        "build_ffmpeg_extract_vf",
+        "choose_colmap_matcher",
+        "prune_outlier_cameras",
+        "compute_robust_scene_scale",
+        "compute_means_lr",
+        "compute_horizon_level_rotation",
+        "apply_level_rotation_to_scene",
+        "prune_gaussians_for_export",
+    ):
+        assert f"{fn_name}(" in cell2_src, f"Pure helper {fn_name} is defined but not called in Cell 2"
+
+
+def test_colab_hdr_tonemap_matcher_and_gpu_presets() -> None:
+    ns = _load_colab_pure_helpers()
+    detect_hdr_stream = ns["detect_hdr_stream"]
+    build_ffmpeg_extract_vf = ns["build_ffmpeg_extract_vf"]
+    choose_colmap_matcher = ns["choose_colmap_matcher"]
+    resolve_gpu_preset = ns["resolve_gpu_preset"]
+
+    # 1. HLG (Pixel 11 Pro / iPhone Dolby Vision 8.4) HDR -> BT.709 SDR Hable filter
+    hlg_probe = {
+        "streams": [
+            {"codec_type": "audio", "codec_name": "aac"},
+            {
+                "codec_type": "video",
+                "codec_name": "hevc",
+                "pix_fmt": "yuv420p10le",
+                "color_transfer": "arib-std-b67",
+                "color_primaries": "bt2020",
+                "color_space": "bt2020nc",
+                "color_range": "tv",
+            },
+        ]
+    }
+    hlg_meta = detect_hdr_stream(hlg_probe)
+    assert hlg_meta["is_hdr"] is True and hlg_meta["color_transfer"] == "arib-std-b67"
+    vf_hlg, tm_hlg = build_ffmpeg_extract_vf(
+        1600,
+        color_transfer=hlg_meta["color_transfer"],
+        color_primaries=hlg_meta["color_primaries"],
+        color_space=hlg_meta["color_space"],
+        color_range=hlg_meta["color_range"],
+    )
+    assert tm_hlg is True
+    assert "fps=8," in vf_hlg and "min(1600,iw)" in vf_hlg
+    assert "zscale=tin=arib-std-b67:pin=bt2020:min=bt2020nc:rin=tv:t=linear:npl=100" in vf_hlg
+    assert "tonemap=tonemap=hable:desat=0" in vf_hlg
+    assert "zscale=t=bt709:m=bt709:r=tv,format=yuv420p" in vf_hlg
+
+    # 2. PQ (HDR10) with full range -> BT.709 SDR Hable filter
+    pq_probe = {
+        "streams": [
+            {
+                "codec_type": "video",
+                "codec_name": "hevc",
+                "pix_fmt": "yuv420p10le",
+                "color_transfer": "smpte2084",
+                "color_primaries": "bt2020",
+                "color_space": "bt2020nc",
+                "color_range": "pc",
+            }
+        ]
+    }
+    pq_meta = detect_hdr_stream(pq_probe)
+    assert pq_meta["is_hdr"] is True
+    vf_pq, tm_pq = build_ffmpeg_extract_vf(
+        1280,
+        color_transfer=pq_meta["color_transfer"],
+        color_primaries=pq_meta["color_primaries"],
+        color_space=pq_meta["color_space"],
+        color_range=pq_meta["color_range"],
+    )
+    assert tm_pq is True
+    assert "zscale=tin=smpte2084:pin=bt2020:min=bt2020nc:rin=pc:t=linear:npl=100" in vf_pq
+    assert "tonemap=tonemap=hable:desat=0" in vf_pq and "zscale=t=bt709:m=bt709:r=tv,format=yuv420p" in vf_pq
+
+    # 3. SDR video, odd MAX_DIM even-rounding, untagged 10-bit BT.2020 warning, & HDR fallback
+    sdr_meta = detect_hdr_stream({"streams": [{"codec_type": "video", "codec_name": "h264", "color_transfer": "bt709"}]})
+    assert sdr_meta["is_hdr"] is False and sdr_meta["warn_untagged_bt2020"] is False
+    vf_sdr, tm_sdr = build_ffmpeg_extract_vf(1281, color_transfer=sdr_meta["color_transfer"])
+    assert tm_sdr is False
+    assert vf_sdr.startswith("fps=8,scale=") and "min(1280,iw)" in vf_sdr
+    assert "zscale" not in vf_sdr and "tonemap" not in vf_sdr
+
+    untagged_bt2020 = detect_hdr_stream(
+        {"streams": [{"codec_type": "video", "codec_name": "hevc", "pix_fmt": "yuv420p10le", "color_primaries": "bt2020"}]}
+    )
+    assert untagged_bt2020["is_hdr"] is False and untagged_bt2020["warn_untagged_bt2020"] is True
+
+    vf_fb, tm_fb = build_ffmpeg_extract_vf(1600, color_transfer="arib-std-b67", enable_hdr_tonemap=False)
+    assert tm_fb is False and "zscale" not in vf_fb
+    with pytest.raises(ValueError, match="No video stream"):
+        detect_hdr_stream({"streams": [{"codec_type": "audio"}]})
+
+    # 4. COLMAP matcher threshold
+    assert choose_colmap_matcher(80) == "exhaustive"
+    assert choose_colmap_matcher(150) == "exhaustive"
+    assert choose_colmap_matcher(151) == "sequential"
+
+    # 5. GPU presets (T4 < 20 GB vs L4/A100 >= 20 GB) + explicit non-zero overrides
+    p_t4 = resolve_gpu_preset("auto", vram_gb=14.6, cpu_count=2)
+    assert p_t4["effective_preset"] == "t4_fast"
+    assert (p_t4["max_dim"], p_t4["target_frames"], p_t4["iterations"], p_t4["max_jobs"]) == (1280, 80, 7000, 2)
+
+    p_t4_8cpu = resolve_gpu_preset("auto", vram_gb=15.0, cpu_count=8)
+    assert p_t4_8cpu["max_jobs"] == 4
+
+    p_l4 = resolve_gpu_preset("auto", vram_gb=22.0, cpu_count=12)
+    assert p_l4["effective_preset"] == "l4_a100_hq"
+    assert (p_l4["max_dim"], p_l4["target_frames"], p_l4["iterations"], p_l4["max_jobs"]) == (1600, 100, 10000, 8)
+
+    p_a100_fast = resolve_gpu_preset("t4_fast", vram_gb=40.0, cpu_count=12)
+    assert p_a100_fast["effective_preset"] == "t4_fast"
+    assert (p_a100_fast["max_dim"], p_a100_fast["target_frames"], p_a100_fast["iterations"], p_a100_fast["max_jobs"]) == (1280, 80, 7000, 4)
+
+    p_override = resolve_gpu_preset("auto", vram_gb=14.6, cpu_count=2, max_dim=1440, target_frames=90, iterations=8500)
+    assert (p_override["max_dim"], p_override["target_frames"], p_override["iterations"]) == (1440, 90, 8500)
+
+    p_partial = resolve_gpu_preset("l4_a100_hq", vram_gb=22.0, cpu_count=12, max_dim=1280, target_frames=0, iterations=5000)
+    assert (p_partial["max_dim"], p_partial["target_frames"], p_partial["iterations"]) == (1280, 100, 5000)
+
+    with pytest.raises(ValueError, match="Unsupported GPU_PRESET"):
+        resolve_gpu_preset("h200_turbo", vram_gb=80.0)
+    with pytest.raises(ValueError, match=">= 0"):
+        resolve_gpu_preset("auto", vram_gb=22.0, max_dim=-1)
+
+
+def test_colab_outlier_camera_pruning_scene_scale_and_lr_decay() -> None:
+    ns = _load_colab_pure_helpers()
+    prune_outlier_cameras = ns["prune_outlier_cameras"]
+    compute_robust_scene_scale = ns["compute_robust_scene_scale"]
+    compute_means_lr = ns["compute_means_lr"]
+
+    # 1. Survives real Kareiviu Run-1 failure mode: 99 normal walk cameras + 1 camera at 12,000 units
+    t = np.linspace(-5.0, 5.0, 99)
+    good_cams = np.column_stack([t, np.sin(t) * 0.2, t * 0.4])
+    cams_with_outlier = np.vstack([good_cams, np.array([[12000.0, -3000.0, 2000.0]])])
+    keep_mask, stats = prune_outlier_cameras(cams_with_outlier)
+    assert stats["kept_count"] == 99 and stats["dropped_count"] == 1
+    assert keep_mask[:99].all() and not keep_mask[99]
+    assert stats["safety_guard_triggered"] is False
+
+    pruned_cams = cams_with_outlier[keep_mask]
+    scene_scale, cam_med = compute_robust_scene_scale(pruned_cams)
+    assert 4.0 <= scene_scale <= 7.5, f"Expected robust scene_scale ~5.6, got {scene_scale}"
+    assert np.allclose(cam_med, np.median(good_cams, axis=0), atol=1e-6)
+
+    # 2. 10% wild outliers (10 of 100 cameras at 12,000 units) are ALL dropped cleanly without contaminating p85
+    good_90 = np.column_stack([np.linspace(-5.0, 5.0, 90), np.zeros(90), np.linspace(-2.0, 2.0, 90)])
+    outliers_10 = np.tile(np.array([[12000.0, -4000.0, 3000.0]]), (10, 1))
+    keep_10pct, stats_10pct = prune_outlier_cameras(np.vstack([good_90, outliers_10]))
+    assert stats_10pct["kept_count"] == 90 and stats_10pct["dropped_count"] == 10
+    assert keep_10pct[:90].all() and not keep_10pct[90:].any()
+
+    # 3. Small trajectory (8 good + 1 12,000-unit outlier) uses p75 so single outlier cannot contaminate threshold
+    small_cams = np.vstack([np.column_stack([np.linspace(-2.0, 2.0, 8), np.zeros(8), np.zeros(8)]), [[12000.0, 0.0, 0.0]]])
+    keep_small, stats_small = prune_outlier_cameras(small_cams)
+    assert stats_small["kept_count"] == 8 and keep_small[:8].all() and not keep_small[8]
+
+    # 3. Valid pause-and-walk trajectory (60 clustered + 40 walking away smoothly) keeps all 100 cameras
+    paused = np.column_stack([np.linspace(-0.2, 0.2, 60), np.zeros(60), np.zeros(60)])
+    walk = np.column_stack([np.linspace(0.5, 15.0, 40), np.zeros(40), np.zeros(40)])
+    keep_valid, stats_valid = prune_outlier_cameras(np.vstack([paused, walk]))
+    assert stats_valid["dropped_count"] == 0 and keep_valid.all()
+
+    # 4. Non-finite camera is dropped cleanly; tiny camera cloud clamps scene_scale floor to 1.0
+    cams_nan = np.vstack([good_cams[:20], [[np.nan, 0.0, 0.0]]])
+    keep_nan, _ = prune_outlier_cameras(cams_nan)
+    assert keep_nan[:20].all() and not keep_nan[20]
+    tiny_scale, _ = compute_robust_scene_scale(np.zeros((10, 3)))
+    assert tiny_scale == 1.0
+
+    # 5. Exponential means LR decay: 1.6e-4 * scale -> 1.6e-6 * scale
+    lr0 = compute_means_lr(0, 10000, 6.34)
+    lr_mid = compute_means_lr(4999, 10000, 6.34)
+    lr_end = compute_means_lr(9999, 10000, 6.34)
+    assert abs(lr0 - 1.6e-4 * 6.34) < 1e-12
+    assert abs(lr_end - 1.6e-6 * 6.34) < 1e-12
+    assert abs(lr_mid - 1.6e-5 * 6.34) < 1e-7
+    assert lr0 > lr_mid > lr_end
+
+
+def test_colab_so3_horizon_leveling_and_floater_pruning() -> None:
+    from scipy.spatial.transform import Rotation
+    from pipeline.spz_preview import encode_spz_v3_bytes, load_spz_bytes, verify_spz_against_align_pts
+
+    ns = _load_colab_pure_helpers()
+    rotmat_to_quat_wxyz = ns["rotmat_to_quat_wxyz"]
+    quat_to_rotmat_wxyz = ns["quat_to_rotmat_wxyz"]
+    quat_mul_wxyz = ns["quat_mul_wxyz"]
+    compute_horizon_level_rotation = ns["compute_horizon_level_rotation"]
+    apply_level_rotation_to_scene = ns["apply_level_rotation_to_scene"]
+    prune_gaussians_for_export = ns["prune_gaussians_for_export"]
+
+    rng = np.random.default_rng(2026)
+
+    # 1. Build a handheld walk tilted by 28 deg roll + 19 deg pitch in COLMAP (-Y up / +Y down)
+    R_tilt = Rotation.from_euler("xz", [19.0, 28.0], degrees=True).as_matrix()
+    n_cams = 32
+    yaws = np.linspace(-0.35, 0.35, n_cams)
+    # Level cameras walk horizontally in XZ (y=0) with canonical camera-down = [0, 1, 0], then world is tilted by R_tilt
+    cams_flat = np.column_stack([np.linspace(-6.0, 6.0, n_cams), rng.normal(0.0, 0.05, n_cams), np.sin(yaws) * 2.0])
+    cams_tilted = cams_flat @ R_tilt.T
+    w2c_rots = []
+    sparse_cams_raw = []
+    for i, yaw in enumerate(yaws):
+        # Level camera-to-world: yaw around Y keeps camera +Y == [0, 1, 0]
+        R_c2w_flat = Rotation.from_euler("y", float(yaw), degrees=False).as_matrix()
+        R_c2w_tilted = R_tilt @ R_c2w_flat
+        R_w2c_tilted = R_c2w_tilted.T
+        t_w2c = -(R_w2c_tilted @ cams_tilted[i])
+        w2c_rots.append(R_w2c_tilted)
+        sparse_cams_raw.append(
+            {
+                "name": f"{i:04d}.jpg",
+                "camera_id": 1,
+                "model": "SIMPLE_PINHOLE",
+                "width": 900,
+                "height": 1600,
+                "params": [1360.0, 450.0, 800.0],
+                "center_xyz": cams_tilted[i].tolist(),
+                "w2c_3x4": np.hstack([R_w2c_tilted, t_w2c[:, None]]).tolist(),
+            }
+        )
+    w2c_rots_arr = np.stack(w2c_rots, axis=0)
+
+    R_level = compute_horizon_level_rotation(w2c_rots_arr, camera_centers=cams_tilted)
+    assert abs(float(np.linalg.det(R_level)) - 1.0) < 1e-10
+    assert float(np.max(np.abs(R_level.T @ R_level - np.eye(3)))) < 1e-10
+    # Mean camera-down in leveled world must align with canonical [0, 1, 0]
+    leveled_downs = np.array([R_level @ (R.T[:, 1]) for R in w2c_rots_arr])
+    mean_leveled_down = leveled_downs.mean(axis=0)
+    mean_leveled_down /= np.linalg.norm(mean_leveled_down)
+    assert np.allclose(mean_leveled_down, [0.0, 1.0, 0.0], atol=1e-6)
+
+    # 2. Verify ellipsoid covariance invariance (R(q') S^2 R(q')^T == R_level Sigma R_level^T),
+    #    sparse_cams projection invariance, AND verify_spz_against_align_pts consistency!
+    n_pts = 400
+    means_tilted = (
+        np.column_stack([rng.uniform(-6, 6, n_pts), rng.uniform(-3, 0.5, n_pts), rng.uniform(3, 9, n_pts)]) @ R_tilt.T
+    ).astype(np.float32)
+    align_pts_tilted = means_tilted[:200].copy()
+    rots_rand = Rotation.random(n_pts, random_state=rng).as_matrix()
+    quats_wxyz = np.array([rotmat_to_quat_wxyz(Rm) for Rm in rots_rand], dtype=np.float32)
+    scales_lin = rng.uniform(0.05, 0.4, size=(n_pts, 3)).astype(np.float64)
+
+    leveled = apply_level_rotation_to_scene(
+        R_level,
+        means_tilted,
+        quats_wxyz,
+        align_pts_tilted,
+        cams_tilted,
+        sparse_cams=sparse_cams_raw,
+    )
+    assert np.allclose(leveled["means"], means_tilted @ R_level.T, atol=1e-5)
+    assert np.allclose(leveled["align_pts"], align_pts_tilted @ R_level.T, atol=1e-5)
+    assert np.allclose(leveled["camera_centers"], cams_tilted @ R_level.T, atol=1e-5)
+
+    # Ellipsoid covariance invariance across sampled Gaussians (plus scipy cross-check)
+    for k in range(25):
+        R_old = quat_to_rotmat_wxyz(quats_wxyz[k])
+        R_new = quat_to_rotmat_wxyz(leveled["quats_wxyz"][k])
+        q_new_xyzw = [leveled["quats_wxyz"][k, 1], leveled["quats_wxyz"][k, 2], leveled["quats_wxyz"][k, 3], leveled["quats_wxyz"][k, 0]]
+        R_new_scipy = Rotation.from_quat(q_new_xyzw).as_matrix()
+        assert np.allclose(R_new, R_new_scipy, atol=1e-5)
+        S2 = np.diag(scales_lin[k] ** 2)
+        sigma_expected = R_level @ (R_old @ S2 @ R_old.T) @ R_level.T
+        sigma_actual = R_new @ S2 @ R_new.T
+        assert np.allclose(sigma_actual, sigma_expected, atol=1e-5)
+
+    # Every sparse_cam must keep exact camera-space projection of world points AND center_xyz == -R^T t
+    sample_w = means_tilted[:10].astype(np.float64)
+    sample_w_lev = sample_w @ R_level.T
+    for old_c, new_c in zip(sparse_cams_raw, leveled["sparse_cams"]):
+        w2c_old = np.array(old_c["w2c_3x4"], dtype=np.float64)
+        w2c_new = np.array(new_c["w2c_3x4"], dtype=np.float64)
+        c_new = np.array(new_c["center_xyz"], dtype=np.float64)
+        assert np.allclose(c_new, R_level @ np.array(old_c["center_xyz"]), atol=1e-6)
+        assert np.allclose(-(w2c_new[:, :3].T @ w2c_new[:, 3]), c_new, atol=1e-6)
+        proj_old = (sample_w @ w2c_old[:, :3].T) + w2c_old[:, 3]
+        proj_new = (sample_w_lev @ w2c_new[:, :3].T) + w2c_new[:, 3]
+        assert np.allclose(proj_new, proj_old, atol=1e-6)
+        assert np.allclose(new_c["down_xyz"], w2c_new[1, :3], atol=1e-10)
+        assert np.allclose(new_c["forward_xyz"], w2c_new[2, :3], atol=1e-10)
+    assert np.allclose(np.mean([c["down_xyz"] for c in leveled["sparse_cams"]], axis=0), [0.0, 1.0, 0.0], atol=1e-6)
+
+    # SPZ round-trip consistency check (matches review_scan.py verify_spz_against_align_pts)
+    q_xyzw_lev = np.column_stack([leveled["quats_wxyz"][:, 1:4], leveled["quats_wxyz"][:, 0]])
+    spz_bytes = encode_spz_v3_bytes(
+        leveled["means"],
+        np.log(scales_lin).astype(np.float32),
+        q_xyzw_lev.astype(np.float32),
+        np.full(n_pts, 0.9, dtype=np.float32),
+        np.full((n_pts, 3), 0.6, dtype=np.float32),
+    )
+    cloud = load_spz_bytes(spz_bytes)
+    consistency = verify_spz_against_align_pts(cloud, leveled["align_pts"])
+    assert consistency["consistent"] is True and consistency["normalized_median_nn_error"] < 0.005
+
+    # 3. Consistent upward camera pitch (10 deg) + 20 deg world roll: still SO(3) and removes roll cleanly
+    R_pitch_roll_world = Rotation.from_euler("z", 20.0, degrees=True).as_matrix()
+    R_cam_pitch = Rotation.from_euler("x", 10.0, degrees=True).as_matrix()
+    pitched_w2cs = np.stack([(R_pitch_roll_world @ Rotation.from_euler("y", float(y)).as_matrix() @ R_cam_pitch).T for y in np.linspace(-0.2, 0.2, 12)], axis=0)
+    R_level_pr = compute_horizon_level_rotation(pitched_w2cs)
+    assert abs(float(np.linalg.det(R_level_pr)) - 1.0) < 1e-10
+    pr_leveled_down = np.mean([R_level_pr @ (R.T[:, 1]) for R in pitched_w2cs], axis=0)
+    pr_leveled_down /= np.linalg.norm(pr_leveled_down)
+    assert np.allclose(pr_leveled_down, [0.0, 1.0, 0.0], atol=1e-6)
+
+    # 4. 180-deg upside-down edge case + degenerate mean-down PCA fallback
+    R_upside_down = np.diag([1.0, -1.0, -1.0])  # camera +Y points to [0, -1, 0], det=+1
+    R_flip = compute_horizon_level_rotation(np.repeat(R_upside_down[None, :, :], 5, axis=0))
+    assert abs(float(np.linalg.det(R_flip)) - 1.0) < 1e-10
+    assert np.allclose(R_flip @ np.array([0.0, -1.0, 0.0]), [0.0, 1.0, 0.0], atol=1e-10)
+
+    angles = np.linspace(0.0, 2.0 * math.pi, 8, endpoint=False)
+    ring_flat = np.column_stack([3.0 * np.cos(angles), np.zeros(8), 3.0 * np.sin(angles)])
+    ring_tilted = ring_flat @ R_tilt.T
+    # Half cameras upright, half inverted -> mean_down == [0, 0, 0] triggers camera-trajectory PCA fallback
+    deg_rots = []
+    for idx in range(8):
+        R_base = R_tilt if idx % 2 == 0 else (R_tilt @ np.diag([1.0, -1.0, -1.0]))
+        deg_rots.append(R_base.T)
+    R_pca = compute_horizon_level_rotation(np.stack(deg_rots, axis=0), camera_centers=ring_tilted)
+    assert abs(float(np.linalg.det(R_pca)) - 1.0) < 1e-10
+    assert np.allclose(R_pca @ (R_tilt @ np.array([0.0, 1.0, 0.0])), [0.0, 1.0, 0.0], atol=1e-6)
+
+    # Reject improper reflection in apply_level_rotation_to_scene
+    with pytest.raises(ValueError, match="SO\\(3\\)"):
+        apply_level_rotation_to_scene(np.diag([1.0, -1.0, 1.0]), means_tilted, quats_wxyz, align_pts_tilted, cams_tilted)
+
+    # 4. Large-floater pruning + 50% safety floor + max_gaussians cap
+    scene_scale = 6.0
+    cam_med = np.array([0.0, 0.0, 0.0])
+    n_good = 1000
+    good_m = rng.uniform(-8.0, 8.0, size=(n_good, 3))
+    good_s = np.log(rng.uniform(0.02, 0.15, size=(n_good, 3)))
+    good_o = np.full(n_good, 2.0)  # sigmoid(2.0) ~ 0.88
+
+    low_op_m, low_op_s, low_op_o = np.zeros((30, 3)), np.full((30, 3), -3.0), np.full(30, -5.0)
+    big_s_m, big_s_s, big_s_o = np.zeros((25, 3)), np.log(np.full((25, 3), 0.25 * scene_scale)), np.full(25, 3.0)
+    far_m, far_s, far_o = np.full((20, 3), 30.0), np.full((20, 3), -3.0), np.full(20, 3.0)
+    nan_m, nan_s, nan_o = np.full((5, 3), np.nan), np.full((5, 3), -3.0), np.full(5, 3.0)
+
+    all_m = np.vstack([good_m, low_op_m, big_s_m, far_m, nan_m])
+    all_s = np.vstack([good_s, low_op_s, big_s_s, far_s, nan_s])
+    all_o = np.concatenate([good_o, low_op_o, big_s_o, far_o, nan_o])
+    idx_keep, pstats = prune_gaussians_for_export(all_m, all_s, all_o, cam_median=cam_med, scene_scale=scene_scale)
+    assert pstats["safety_floor_triggered"] is False
+    assert pstats["dropped_nonfinite"] == 5
+    assert pstats["dropped_low_opacity"] == 30
+    assert pstats["dropped_large_scale"] == 25
+    assert pstats["dropped_far_dist"] == 20
+    assert len(idx_keep) == n_good and np.array_equal(idx_keep, np.arange(n_good))
+
+    # Safety floor case A: 80% of scene sits past 4*scene_scale -> relaxes dist while still dropping giant scales
+    unusual_m = np.vstack([np.zeros((150, 3)), np.full((800, 3), 40.0), np.zeros((50, 3))])
+    unusual_s = np.vstack([np.full((950, 3), -3.0), np.log(np.full((50, 3), 0.5 * scene_scale))])
+    unusual_o = np.full(1000, 2.5)
+    idx_u, ustats = prune_gaussians_for_export(unusual_m, unusual_s, unusual_o, cam_median=cam_med, scene_scale=scene_scale)
+    assert ustats["safety_floor_triggered"] is True and ustats["fallback_mode"] == "relaxed_dist"
+    assert len(idx_u) == 950  # dropped the 50 giant scales, preserved >= 50% of scene
+
+    # Safety floor case B: >50% of total Gaussians are low-opacity (alpha <= 0.05) AND opaque ones fail scale+dist:
+    # opaque-set floor keeps ALL opaque Gaussians without ever re-adding near-transparent ones!
+    mix_m = np.vstack([np.zeros((100, 3)), np.full((200, 3), 50.0), np.zeros((700, 3))])
+    mix_s = np.vstack([np.full((100, 3), -3.0), np.log(np.full((200, 3), 0.5 * scene_scale)), np.full((700, 3), -3.0)])
+    mix_o = np.concatenate([np.full(300, 3.0), np.full(700, -4.5)])  # 300 opaque, 700 transparent (alpha~0.011)
+    idx_m, mstats = prune_gaussians_for_export(mix_m, mix_s, mix_o, cam_median=cam_med, scene_scale=scene_scale)
+    assert mstats["safety_floor_triggered"] is True and mstats["fallback_mode"] == "relaxed_scale_and_dist"
+    assert len(idx_m) == 300 and np.array_equal(idx_m, np.arange(300))
+
+    # Safety floor case C: degenerate all-low-opacity cloud falls back to top 50% finite (non-empty export)
+    all_low_m = np.vstack([np.zeros((100, 3)), np.full((900, 3), 50.0)])
+    all_low_s = np.vstack([np.full((100, 3), -3.0), np.log(np.full((900, 3), 0.5 * scene_scale))])
+    all_low_o = np.concatenate([np.full(100, -3.2), np.linspace(-5.0, -3.5, 900)])
+    idx_h, hstats = prune_gaussians_for_export(all_low_m, all_low_s, all_low_o, cam_median=cam_med, scene_scale=scene_scale)
+    assert hstats["safety_floor_triggered"] is True and hstats["fallback_mode"] == "top_ranked_floor"
+    assert len(idx_h) == 500
+    assert set(range(100)).issubset(set(idx_h.tolist()))  # all 100 in-bounds finite Gaussians preserved first
+
+    # Max-Gaussian cap selects top-K by opacity
+    idx_cap, _ = prune_gaussians_for_export(good_m, good_s, np.linspace(0.5, 5.0, n_good), cam_median=cam_med, scene_scale=scene_scale, max_gaussians=120)
+    assert len(idx_cap) == 120 and idx_cap.min() >= n_good - 120
+
+    # Quick quaternion product sanity
+    q_a = rotmat_to_quat_wxyz(Rotation.from_euler("x", 37, degrees=True).as_matrix())
+    q_b = rotmat_to_quat_wxyz(Rotation.from_euler("z", -61, degrees=True).as_matrix())
+    assert np.allclose(quat_to_rotmat_wxyz(quat_mul_wxyz(q_a, q_b)), quat_to_rotmat_wxyz(q_a) @ quat_to_rotmat_wxyz(q_b), atol=1e-12)
 
 
 def test_wall_id_boundary_vertex_edit_and_courtyards() -> None:

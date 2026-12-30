@@ -39,11 +39,12 @@ Contributors run GPU reconstruction themselves using our verified Google Colab n
 
 ## 5. Bundle Format & What Never Goes Into Git
 
-A valid `*_bundle.zip` contains exactly four files (no images, no videos):
+A valid `*_bundle.zip` contains five files (no images, no videos):
 1. `<scan_id>.spz` — Niantic SPZ (`<= 20 MB`), matching `asset_sha256` in `submission_draft.json`.
-2. `align_pts.npy` — unnormalized COLMAP 3D sparse points (`float32`, finite).
-3. `camera_centers.npy` — unnormalized COLMAP camera centers (`float32`, finite).
-4. `submission_draft.json` — valid against [`schemas/submission_draft.schema.json`](schemas/submission_draft.schema.json) (must **never** include `qa_audit` or `human_privacy_signoff`).
+2. `align_pts.npy` — unnormalized (horizon-leveled) COLMAP 3D sparse points (`float32`, finite).
+3. `camera_centers.npy` — unnormalized (horizon-leveled) COLMAP camera centers (`float32`, finite).
+4. `sparse_cams.json` — leveled COLMAP camera intrinsics and poses (`w2c_3x4`, `center_xyz`, `forward_xyz`, `down_xyz`) for downstream viewers/tools.
+5. `submission_draft.json` — valid against [`schemas/submission_draft.schema.json`](schemas/submission_draft.schema.json) (must **never** include `qa_audit` or `human_privacy_signoff`).
 
 **Never commit to Git:**
 - `data/raw/`, `data/parquet/`, `data/review_out/`, `viewer/data/`
