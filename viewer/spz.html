@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Open Vilnius 3D — .spz Gaussian Splat Viewer</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230c1118'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23a855f7' fill-opacity='.35' stroke='%23a855f7' stroke-width='2'/%3E%3C/svg%3E" />
+  <!-- Same-origin vendored libraries (see viewer/vendor/manifest.json): no CDN import map at runtime. -->
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/",
-        "@sparkjsdev/spark": "https://cdn.jsdelivr.net/npm/@sparkjsdev/spark@2.5.0/dist/spark.module.js"
+        "three": "./vendor/three-0.188.0/three.module.js",
+        "three/addons/": "./vendor/three-0.188.0/addons/",
+        "@sparkjsdev/spark": "./vendor/spark-2.5.0/spark.module.js"
       }
     }
   </script>
@@ -191,6 +192,49 @@
     controls.dampingFactor = 0.08;
     controls.screenSpacePanning = true;
 
+    // Held WASD/QE fly keys (shared by renderFrame below and the keyboard listeners registered after it)
+    const keys = new Set();
+
+    // Render on demand: a frame is drawn only when something changed — OrbitControls (damping keeps requesting
+    // frames while the camera settles), held WASD/QE keys, SparkJS itself (spark.onDirty fires while it still has
+    // splat build / sort work for the current view), a resize, or a scan / up-axis switch. An idle tab does no GPU work.
+    let lastFrameMs = performance.now();
+    let framePending = false;
+    function requestRender() {
+      if (framePending) return;
+      framePending = true;
+      requestAnimationFrame(renderFrame);
+    }
+    function renderFrame(nowMs = performance.now()) {
+      framePending = false;
+      const elapsed = (nowMs - lastFrameMs) / 1000;
+      // After an idle gap use a single normal frame step instead of the clamped idle time, so a tap after idle does not jump.
+      const dt = elapsed > 0.25 ? 0.016 : Math.min(elapsed, 0.1);
+      lastFrameMs = nowMs;
+      if (keys.size > 0) {
+        const span = (currentMeta && currentMeta.framing && currentMeta.framing.robust_span) || 12;
+        const speed = span * 0.35 * dt;
+        const fwd = new THREE.Vector3();
+        camera.getWorldDirection(fwd);
+        const right = new THREE.Vector3().crossVectors(fwd, camera.up).normalize();
+        const move = new THREE.Vector3();
+        if (keys.has('KeyW')) move.addScaledVector(fwd, speed);
+        if (keys.has('KeyS')) move.addScaledVector(fwd, -speed);
+        if (keys.has('KeyD')) move.addScaledVector(right, speed);
+        if (keys.has('KeyA')) move.addScaledVector(right, -speed);
+        if (keys.has('KeyE')) move.addScaledVector(camera.up, speed);
+        if (keys.has('KeyQ')) move.addScaledVector(camera.up, -speed);
+        camera.position.add(move);
+        controls.target.add(move);
+      }
+      const cameraMoving = controls.update() === true;
+      renderer.render(scene, camera);
+      if (keys.size > 0 || cameraMoving) requestRender();
+    }
+    spark.onDirty = requestRender;
+    controls.addEventListener('change', requestRender);
+    requestRender();
+
     const splatGroup = new THREE.Group();
     scene.add(splatGroup);
 
@@ -210,6 +254,7 @@
         splatGroup.rotation.set(0, 0, 0);
       }
       splatGroup.updateMatrixWorld(true);
+      requestRender();
       if (currentMeta && currentMeta.framing && currentMeta.framing.views.length) {
         jumpToView(currentMeta.framing.views[0]);
       }
@@ -228,6 +273,7 @@
       camera.position.copy(eye);
       controls.target.copy(tgt);
       controls.update();
+      requestRender();
     }
 
     async function mountSplatUrl(url, fileType) {
@@ -278,6 +324,7 @@
           splatGroup.remove(currentMesh);
           if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
           currentMesh = null;
+          requestRender();
         }
 
         const metaResp = await fetch(metaUrl);
@@ -333,6 +380,7 @@
         window.history.replaceState({}, '', u.toString());
 
         splatGroup.add(currentMesh);
+        requestRender();
         loaderBadge.textContent = usedLoader;
         loaderBadge.classList.add('ok');
 
@@ -405,46 +453,23 @@
       }
     }
 
-    // Keyboard WASD/QE fly navigation
-    const keys = new Set();
-    window.addEventListener('keydown', e => { if (['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE'].includes(e.code)) keys.add(e.code); });
-    window.addEventListener('keyup', e => keys.delete(e.code));
+    // Keyboard WASD/QE fly navigation (each key press/release requests a frame)
+    window.addEventListener('keydown', e => {
+      if (['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE'].includes(e.code)) { keys.add(e.code); requestRender(); }
+    });
+    window.addEventListener('keyup', e => { keys.delete(e.code); requestRender(); });
+    window.addEventListener('blur', () => { keys.clear(); requestRender(); });
 
     document.querySelectorAll('button[data-up]').forEach(btn => {
-      btn.addEventListener('click', () => applyOrientation(btn.dataset.up));
+      btn.addEventListener('click', () => { applyOrientation(btn.dataset.up); requestRender(); });
     });
 
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
+      requestRender();
     });
-
-    let lastFrameMs = performance.now();
-    function animate(nowMs = performance.now()) {
-      requestAnimationFrame(animate);
-      const dt = Math.min((nowMs - lastFrameMs) / 1000, 0.1);
-      lastFrameMs = nowMs;
-      if (keys.size > 0) {
-        const span = (currentMeta && currentMeta.framing && currentMeta.framing.robust_span) || 12;
-        const speed = span * 0.35 * dt;
-        const fwd = new THREE.Vector3();
-        camera.getWorldDirection(fwd);
-        const right = new THREE.Vector3().crossVectors(fwd, camera.up).normalize();
-        const move = new THREE.Vector3();
-        if (keys.has('KeyW')) move.addScaledVector(fwd, speed);
-        if (keys.has('KeyS')) move.addScaledVector(fwd, -speed);
-        if (keys.has('KeyD')) move.addScaledVector(right, speed);
-        if (keys.has('KeyA')) move.addScaledVector(right, -speed);
-        if (keys.has('KeyE')) move.addScaledVector(camera.up, speed);
-        if (keys.has('KeyQ')) move.addScaledVector(camera.up, -speed);
-        camera.position.add(move);
-        controls.target.add(move);
-      }
-      controls.update();
-      renderer.render(scene, camera);
-    }
-    animate();
 
     async function loadLocalFile(file) {
       if (!file) return;
@@ -456,6 +481,7 @@
           splatGroup.remove(currentMesh);
           if (typeof currentMesh.dispose === 'function') currentMesh.dispose();
           currentMesh = null;
+          requestRender();
         }
         if (currentObjectUrl) {
           URL.revokeObjectURL(currentObjectUrl);
@@ -472,6 +498,7 @@
         }
         currentMesh = candidate;
         splatGroup.add(currentMesh);
+        requestRender();
         currentMeta = null;
         releaseSec.style.display = 'none';
         previewsSec.style.display = 'none';

@@ -1,0 +1,3 @@
+# Vendored third-party viewer libraries: byte-exact (no line-ending conversion, so SHA-256 checks hold on every
+# platform), excluded from language stats, and shown as collapsed diffs.
+viewer/vendor/** -text linguist-vendored linguist-generated

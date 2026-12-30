@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer pull request commit supersedes the older run; every push to main keeps its own CI result.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -16,17 +21,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: astral-sh/setup-uv@v5
+      - name: Install uv with a cached Python environment
+        uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            requirements*.txt
 
       - name: Install dev + lightweight laspy[lazrs] dependencies
         run: |
           uv venv --clear --python 3.12 .venv
           uv pip install --python .venv/bin/python -e ".[dev]" "laspy[lazrs]>=2.5.0"
 
-      - name: Run unit, schema, geoid, Sim(3), and SPZ tests
+      - name: Run unit, schema, geoid, Sim(3), SPZ, and vendored-asset tests
         run: .venv/bin/pytest -v
 
       - name: Validate example JSON Schemas
         run: .venv/bin/python -m pipeline.validate_schemas --all-examples
+
+      - name: Verify vendored viewer libraries (offline SHA-256 check)
+        run: .venv/bin/python -m pipeline.vendor_viewer_assets --check

@@ -1,21 +1,29 @@
-# Open Vilnius 3D (2.1 km² Pilot)
+# Open Vilnius 3D
 
-**Live Demo (GitHub Pages):** https://thespy.github.io/open-vilnius-3d/ *(static MapLibre 3D pilot built automatically from live Vilnius open data + client-side SparkJS `.spz` drop viewer at [`spz.html`](https://thespy.github.io/open-vilnius-3d/spz.html))*
+**Live demo: <https://thespy.github.io/open-vilnius-3d/>** — a 3D map of a 2.1 km² tile of central Vilnius (Cathedral Square, the Neris riverfront, wooden Šnipiškės, Konstitucijos pr.) built automatically from open data, plus a browser viewer for street-level 3D Gaussian Splat scans.
 
-An open-source pilot for central Vilnius (`EPSG:3346`: `E 581800..583200, N 6061500..6063000` — Cathedral Sq, Neris riverfront, wooden Šnipiškės, Konstitucijos pr.) separating **open, AI-queryable urban datasets** from **contributor-processed street-level 3D Gaussian Splat scans**.
+![Open Vilnius 3D pilot viewer: buildings with real LiDAR heights, reconstructed pitched roofs, and a published 3D Gaussian Splat street corridor](docs/img/viewer-pilot.png)
 
-## Implementation Status (Honest Boundaries)
+## What it is
 
-| Component | Status | Notes |
-| :--- | :--- | :--- |
-| **Open-data GeoParquet fetcher** (`pipeline/fetch_open_data.py`) | **Built & live-verified** | Pulls 2D GRPK building footprints and RC building uses into pure `CC-BY-4.0` GeoParquet 1.1 (`buildings.parquet`, `building_walls.parquet`) + SHA-256 manifest. |
-| **Real `Lidar_DR_LT` height enrichment & LoD2.2 roofs** (`pipeline/enrich_lidar_heights.py`, `pipeline/build_lod2.py`) | **Built & verified locally on 2025 Vilnius LiDAR** | Selectively streams only the 6 pilot 1 km² `.laz` sheets via HTTP Range (`2.14 GB` vs `9.30 GB`), enriches **972 / 995 (97.7%)** GRPK buildings with real LAS07 heights (`median 13.29 m`, `max 123.36 m` Europa Tower), and reconstructs **944 / 995** CityJSON 2.0 LoD2.2 buildings (`888` slanted, `42` horizontal, `14` multiple-horizontal roofs; `0` LoD1.2 mesh fallbacks, `51` uncovered buildings rendered via LoD1 fallback) via native `roofer 1.0.0` (`2m24s` local, `0.269 m` roofer fit residual median vs `1.542 m` flat LoD1.2), packed into `977 KB` CC-BY-4.0 [`data/derived/vilnius_lod2_2025.ovl2`](data/derived/vilnius_lod2_2025.ovl2). |
-| **JSON Schemas & validator** (`schemas/`, `pipeline/validate_schemas.py`) | **Built & unit-tested** | Draft 2020-12 with real `date`/`date-time`/`uri` format checks, strict JSON (`NaN`/`Inf` rejected), mandatory GDPR + human sign-off on merged scans. |
-| **Geoid-corrected ECEF & Sim(3) ICP gate** (`pipeline/review_scan.py`) | **Simulated-scan tested on real 2025 `Lidar_DR_LT`** | Chunk-streamed for 55M-point 2025 RIEGL tiles; tested against real Konstitucijos pr. 2025 `Lidar_DR_LT` + GRPK walls using a simulated street-walk point cloud sampled from that block (`0.42x` scale, 3D tilt, `0.04 m` noise, `8.3 m` GPS offset): **true 3D RMSE `0.97 m`**, **scale error `1.0%`**, gate residuals `0.28 m` ICP RMSE / `0.52 m` p90 / `97.3%` ground / `96.3%` facade fitness; cleanly rejects Cathedral Sq misplacement and elevated drone clips. **Not yet run on a real street-level phone walk.** |
-| **Contributor Colab notebook** (`colab/phone_to_spz_contributor.ipynb`) | **v1.2 verified on T4; L4 real-phone fixes ported (v1.3 re-run pending)** | v1.2 verified on Colab T4 (Python `3.13.18` + Torch `2.14.1+cu130`, `pycolmap 4.2.1`, mask-aware `gsplat 1.5.3` with `packed=False`, pure-C++ `nianticlabs/spz` `ply_to_spz`) on a 4K Lukiškės drill: `60/60` frames, `241,022` Gaussians, `23.64 dB` mean masked PSNR, `4.09 MB` `.spz` (`82.6 s` training / `8.0 min` cached total; `848 s` one-time CUDA JIT compile). Real Pixel 11 Pro 4K HLG HDR Kareivių g. drill verified on Colab L4 (`zscale`+`hable` HDR→BT.709 SDR, `SIMPLE_PINHOLE` + `match_exhaustive`, `p95` `scene_scale`, exponential `means` LR decay): `100/100` frames, `432,747` pre-export-pruning Gaussians, `23.85 dB` pre-prune mean masked PSNR, `7.12 MB` SPZ v4 (`139.2 s` training). v1.3 ports these fixes into the standalone contributor notebook alongside auto `GPU_PRESET` (`t4_fast` / `l4_a100_hq`), rigid `SO(3)` horizon leveling, and large-floater pruning (unit-tested and smoke-tested on the Kareivių g. SPZ; fresh end-to-end Colab T4/L4 re-run of ported v1.3 pending). |
-| **3D Pilot Viewer + Open LoD2.2 + Published `.spz` + Optional Live I3S** (`viewer/index.html`, `viewer/spz.html`, `pipeline/serve_viewer.py`, `pipeline/sync_published_scans.py`) | **Live-verified on GitHub Pages (`1b39715`)** | MapLibre GL JS 3D viewer (`995` GRPK buildings with `972 / 995` real 2025 `Lidar_DR_LT` heights via [`data/derived/lidar_heights_2025.csv`](data/derived/lidar_heights_2025.csv)), optional **Open LoD2.2 Roofs (`roofer`)** toggle (`deck.gl` `SimpleMeshLayer` decoding `977 KB` CC-BY-4.0 `vilnius_lod2_2025.ovl2` for `944` reconstructed buildings + `51` uncovered LoD1 fallback), on-map glowing violet published 3DGS corridors & clickable pin popups synced from `config/published_scans.json` (`vilnius_vilniaus_g_pixel_v13`, `scans-v0.1`), optional read-only ID Vilnius OGC I3S comparison layers, and SparkJS `/spz.html`. |
-| **Maintainer headless `.spz` decoder & preview renderer** (`pipeline/spz_preview.py`, `pipeline/review_scan.py`) | **Built & verified on real SPZ v4** | Pure-Python SPZ v2/v3/v4 decoder + `.spz`-vs-`align_pts.npy` spoof check + headless CPU multi-angle preview PNG renderer (`2.9 s` for 4 views + 2×2 sheet). |
-| **First real street-walk `.spz` & contributor intake** | **Pending 60 s phone walk** | One steady eye-level downtown phone walk + human GDPR sign-off remain before opening external contributor intake. |
+The project keeps two kinds of 3D data separate:
+
+- **Open city base (CC BY 4.0).** Building footprints from the national registry, raised to their real heights from the 2025 national airborne LiDAR survey, with optional reconstructed pitched roofs and an optional side-by-side view of the city's own 3D model. Lithuanian geoportals are the source; the data is fetched, validated, and published as GeoParquet and viewer layers.
+- **Street-level 3D Gaussian Splat scans (CC BY 4.0).** Contributors record a phone walk, reconstruct it on their own computer or a free Google Colab GPU with the project notebook, and submit a small `.spz` file. A maintainer pipeline checks each scan against the LiDAR base before it is published. Raw video is excluded from scan submissions. Contributors using Google Colab upload their footage to a hosted runtime and should verify its removal after processing, particularly following an interrupted upload.
+
+## Status (30 December 2026)
+
+| Part | State |
+| :--- | :--- |
+| Open-data fetcher, schema validator, map viewer | **Working.** The viewer is rebuilt and deployed on every push to `main` from freshly fetched footprints plus the committed LiDAR building heights and pitched-roof mesh (see below). |
+| LiDAR building heights and pitched-roof reconstruction | **Done once; results committed** in `data/derived/`. They are not rebuilt on every push. |
+| Contributor notebook (`colab/phone_to_spz_contributor.ipynb`) | **v1.3.** Earlier versions ran end to end on Colab T4 and L4 GPUs. v1.3 is unit-tested; a fresh end-to-end Colab run is still pending. |
+| Scan review gate (`pipeline/review_scan.py`) | **Runs on real scans. The one published scan does not pass it yet** (see below). |
+| External contributor intake | **Closed** until the first scan passes the review gate. |
+
+The published scan (`vilnius_vilniaus_g_pixel_v13`, Vilniaus g.) is a preview. Its review report is on hold: the alignment error against the LiDAR base is `0.41 m` where the limit is `0.35 m`, and the reconstruction looks about half the real size. It should not be treated as a correctly scaled model.
+
+Measured numbers, thresholds, and the full verification record are in [`docs/pipeline-metrics.md`](docs/pipeline-metrics.md).
 
 ## Quickstart
 
@@ -23,35 +31,40 @@ An open-source pilot for central Vilnius (`EPSG:3346`: `E 581800..583200, N 6061
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e ".[dev]"
 
-# 1. Run unit & synthetic Sim(3) tests (works on a clean clone without live data)
+# Unit tests, including the offline check of the vendored viewer libraries (works on a clean clone)
 .venv/bin/pytest -v
+.venv/bin/python -m pipeline.vendor_viewer_assets --check
 
-# 2. Fetch live unauthenticated Vilnius pilot datasets -> DuckDB-ready GeoParquet
+# Fetch the live Vilnius open-data layers into GeoParquet
 .venv/bin/python -m pipeline.fetch_open_data --config config/pilot_tile.json --out data/parquet
-
-# 3. Optional (after free geoportal.lt Lidar_DR_LT order for sheet 76/32):
-#    install .[lidar], stream only the 6 pilot 1 km² .laz sheets, and extract real LAS07 heights
-uv pip install --python .venv/bin/python -e ".[lidar]"
-.venv/bin/python -m pipeline.enrich_lidar_heights --index-zip ~/Downloads/LIDAR_DRLT_*.zip
-
-# 4. Validate JSON Schemas & generated manifest
 .venv/bin/python -m pipeline.validate_schemas --all-examples --manifest data/parquet/manifest.json
+
+# Serve the same 3D map and scan viewer locally
+.venv/bin/python -m pipeline.export_viewer_data \
+  --parquet-dir data/parquet --out viewer/data --config config/pilot_tile.json \
+  --heights-csv data/derived/lidar_heights_2025.csv --lod2-mesh data/derived/vilnius_lod2_2025.ovl2 \
+  --manifest-in data/parquet/manifest.json
+.venv/bin/python -m pipeline.sync_published_scans --catalog config/published_scans.json --out viewer/data/scans
+.venv/bin/python -m pipeline.serve_viewer --port 8787
 ```
 
-## Licensing, Privacy & Contributing
+LiDAR building heights and the roof mesh are committed derived files in `data/derived/`; the Pages deploy reuses them and only re-fetches building footprints and building uses. Rebuilding them needs the optional `.[lidar]` extra and six free `.laz` sheets ordered from [geoportal.lt](https://www.geoportal.lt/); the commands are in [`docs/pipeline-metrics.md`](docs/pipeline-metrics.md#rebuilding-the-lidar-products), and capture rules for new scans are in `CONTRIBUTING.md`.
 
-- **Code license:** MIT ([`LICENSE`](LICENSE)). Contributed scan data carries explicit per-scan licenses (`CC0-1.0` / `CC-BY-4.0`); see [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full Colab T4/L4 workflow, capture rules, and PR bundle checklist.
-- **Core open-data attributions (`CC-BY-4.0`):**
-  - **Airborne LiDAR (`Lidar_DR_LT` 2025, derived heights & LoD2.2 mesh):** `© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025` (Minister of Environment Order Nr. D1-395 Art. 20 (CC BY 4.0), Art. 21 (full graphic/print displays must also include the official NŽT logo — government logo binaries are not bundled in this MIT repository), and Art. 22 (logo-free textual form used in compact HUD / text-only / JSON manifest surfaces), and Order Nr. D1-261 Item 14.1; via [geoportal.lt](https://www.geoportal.lt/); details in [`data/derived/ATTRIBUTION.md`](data/derived/ATTRIBUTION.md)).
-  - **GRPK building footprints (`bu:BU.Building_polygon`):** `© Lietuvos Respublikos aplinkos ministerija` / VšĮ Statybos sektoriaus vystymo agentūra (SSVA) via [geoportal.lt](https://www.geoportal.lt/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) *(combined credit per project attribution policy reflecting `geoportal.lt/stac/collections` licensor and producer roles)*.
-  - **Registry Centre building points (`bu:BU.Building_point`):** VĮ Registrų centras via [inspire-geoportal.lt](https://www.inspire-geoportal.lt/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-  - **Published contributor 3DGS street scans (`config/published_scans.json`):** Maintainer privacy-reviewed, SHA-256-verified `.spz` release assets hosted on GitHub Releases under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-- **Pure `CC-BY-4.0` data boundary:** Release manifests (`schemas/manifest.schema.json` and `pipeline/validate_schemas.py`) enforce strictly `CC-BY-4.0` core 3D datasets and fail closed on share-alike (`CC-BY-SA-4.0`), revocable (`JUDU`/`stops.lt`), or non-3D transit/GTFS attributions and artifacts. Pre-cleanup local `data/parquet/manifest.json` files carrying legacy `companion_*` fields must be regenerated via `pipeline.fetch_open_data` (and stale local `transit_stops.*` / `panoramax*` files removed). Optional ID Vilnius OGC I3S overlays are streamed read-only from `3d.vilnius.lt` in the browser and never copied into `data/parquet/` or release manifests.
-- **GDPR & Freedom of Panorama:** Pre-training YOLO masking (`ultralytics`, AGPL-3.0) reduces risk but does not guarantee GDPR compliance (reflections, distant faces). External publication requires maintainer-rendered previews from the hashed `.spz`, human privacy sign-off, a takedown path, and legal review of Lithuanian freedom-of-panorama limits for commercial licenses (`CC-BY-4.0` / `CC0-1.0`) when protected architecture/sculptures are the main subject.
-- **Wall IDs:** `wall_id` (`grpk:<localid>:e<sha1[:8]>`) is scoped to `base_release`; cross-release persistence requires geometric edge matching and a published migration map.
+## Licensing
 
-## Next Milestone (Maintainer Proof-of-Concept Before Opening to Contributors)
+- **Code: MIT** (`LICENSE`) for the original project material: the Python pipeline, schemas, notebook, and viewer code. The third-party libraries in `viewer/vendor/` keep their own upstream licenses (MIT or BSD-3-Clause); see `viewer/vendor/manifest.json` and the license file inside each library directory.
+- **Data is not covered by the MIT license.** Geospatial datasets and contributed 3D scans carry their own licenses and are credited in every manifest and scan record. The open-data layers are all [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
+  - Airborne LiDAR `Lidar_DR_LT` (2025), the derived building heights, and the reconstructed roofs: © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025, via [geoportal.lt](https://www.geoportal.lt/), under Minister of Environment Order Nr. D1-395. This repository uses the order's text-only attribution form; full graphic or print displays must also show the official NŽT logo, which is not bundled here.
+  - GRPK building footprints: © Lietuvos Respublikos aplinkos ministerija / SSVA, via [geoportal.lt](https://www.geoportal.lt/).
+  - Registry Centre building points: VĮ Registrų centras, via [inspire-geoportal.lt](https://www.inspire-geoportal.lt/).
+  - Published contributor scans: each scan record in `config/published_scans.json` states its own license (`CC BY 4.0` or `CC0-1.0`); the currently published scan is CC BY 4.0.
+- Full attributions and how each derived product was made: [`data/derived/ATTRIBUTION.md`](data/derived/ATTRIBUTION.md).
+- Release manifests accept only CC BY 4.0 sources for the core 3D datasets. Share-alike, revocable, or non-3D sources are rejected.
 
-1. Log into free [geoportal.lt](https://www.geoportal.lt/geoportal/), search **`Lidar_DR_LT`**, and download the **6 one-km² M 1:2000 `.laz` sheets** covering `E 581000..584000, N 6061000..6063000` into `data/raw/lidar/` *(never commit personal download URLs)*.
-2. Install optional LiDAR + VLM extras: `uv pip install --python .venv/bin/python -e ".[lidar,ai-review]"`.
-3. Run `colab/phone_to_spz_contributor.ipynb` on 1–3 of your own Vilnius street walks and verify `review_scan.py` accepts an accurately located walk and rejects a deliberately misplaced one.
+## Privacy
+
+Street scans can contain people, faces, and licence plates. The notebook masks people and vehicles before training, but that does not guarantee GDPR compliance. A scan is published only after a maintainer checks rendered previews of the exact file that gets published. Any published scan is removed on request — open a GitHub issue.
+
+## Contributing
+
+Capture rules, the Colab workflow, the bundle format, and which sources are allowed are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
