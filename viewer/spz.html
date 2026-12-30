@@ -29,16 +29,33 @@
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
-    #viewport { position: fixed; inset: 0; width: 100%; height: 100%; }
+    #viewport { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
     .hud {
-      position: fixed; top: 14px; left: 14px; width: 325px; max-height: calc(100vh - 28px);
-      overflow-y: auto; background: var(--panel); backdrop-filter: blur(12px);
+      position: fixed; top: 14px; left: 14px; width: min(325px, calc(100vw - 28px));
+      max-height: calc(100vh - 76px); max-height: calc(100dvh - 76px);
+      overflow-y: auto; -webkit-overflow-scrolling: touch; background: var(--panel); backdrop-filter: blur(12px);
       border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
       box-shadow: 0 12px 32px rgba(0,0,0,0.48); z-index: 20;
     }
-    .top-link { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--accent); text-decoration: none; margin-bottom: 8px; font-weight: 500; }
+    .hud.is-collapsed {
+      width: auto; max-width: calc(100vw - 28px); padding: 8px 12px; overflow: hidden;
+    }
+    .hud.is-collapsed #spz-hud-body,
+    .hud.is-collapsed .hud-title-row { display: none; }
+    .hud-topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .hud-title-row { margin: 8px 0 4px; }
+    .top-link { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--accent); text-decoration: none; font-weight: 500; white-space: nowrap; }
     .top-link:hover { text-decoration: underline; }
-    h1 { margin: 0 0 4px; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .top-link-short { display: none; }
+    .hud.is-collapsed .top-link-full { display: none; }
+    .hud.is-collapsed .top-link-short { display: inline; }
+    .hud-toggle-btn {
+      flex-shrink: 0; background: rgba(30, 41, 59, 0.9); color: var(--text);
+      border: 1px solid var(--border); border-radius: 7px; padding: 5px 10px;
+      font-size: 11.5px; font-weight: 600; cursor: pointer; min-height: 30px;
+    }
+    .hud-toggle-btn:hover { background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.5); }
+    h1 { margin: 0; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .badge { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(168, 85, 247, 0.18); color: var(--purple); border: 1px solid rgba(168, 85, 247, 0.4); }
     .badge.ok { background: rgba(52, 211, 153, 0.15); color: var(--emerald); border-color: rgba(52, 211, 153, 0.35); }
     .notice {
@@ -71,8 +88,22 @@
     .kv span { text-align: right; font-variant-numeric: tabular-nums; word-break: break-all; }
     .sheet-thumb { width: 100%; border-radius: 7px; border: 1px solid var(--border); margin-top: 6px; cursor: pointer; display: block; }
     .status {
-      position: fixed; bottom: 12px; left: 14px; background: var(--panel); backdrop-filter: blur(10px);
+      position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); left: 14px;
+      max-width: calc(100vw - 28px); background: var(--panel); backdrop-filter: blur(10px);
       border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 11.5px; color: var(--muted); z-index: 20;
+    }
+    @media (max-width: 900px), (max-height: 560px) {
+      .hud {
+        top: max(10px, env(safe-area-inset-top)); left: 10px;
+        width: calc(100vw - 20px); max-width: 360px;
+        max-height: calc(100vh - 76px); max-height: calc(100dvh - 76px);
+        padding: 12px 14px;
+      }
+      .hud.is-collapsed { width: auto; max-width: calc(100vw - 20px); padding: 7px 10px; }
+      .top-link-full { display: none; }
+      .top-link-short { display: inline; }
+      .hud-toggle-btn { min-height: 34px; padding: 6px 12px; font-size: 12px; }
+      .status { left: 10px; right: 10px; max-width: none; bottom: max(10px, env(safe-area-inset-bottom)); font-size: 11px; }
     }
     .loader-overlay {
       position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -90,9 +121,13 @@
   <div id="viewport"></div>
   <div class="loader-overlay"><div class="loader-pill" id="loader">Loading .spz Gaussian Splat…</div></div>
 
-  <div class="hud">
-    <a class="top-link" href="./">← Back to 2.1 km² Pilot Map</a>
-    <h1>3DGS .spz Viewer <span class="badge" id="loader-badge">SparkJS</span></h1>
+  <aside class="hud" id="spz-hud" aria-label="3DGS viewer controls">
+    <div class="hud-topbar">
+      <a class="top-link" href="./"><span class="top-link-full">← Back to 2.1 km² Pilot Map</span><span class="top-link-short">← Map</span></a>
+      <button type="button" class="hud-toggle-btn" id="btn-toggle-hud" aria-expanded="true" aria-controls="spz-hud-body">Hide</button>
+    </div>
+    <h1 class="hud-title-row">3DGS .spz Viewer <span class="badge" id="loader-badge">SparkJS</span></h1>
+    <div id="spz-hud-body">
     <div class="notice" id="viewer-notice">
       <strong>Published &amp; local client-side viewer:</strong> Explore CC BY 4.0 release scans hosted on GitHub Pages or drag-and-drop any local <code>.spz</code> / <code>.ply</code> file directly in your browser — nothing is uploaded.
     </div>
@@ -130,7 +165,8 @@
         <img id="sheet-img" class="sheet-thumb" alt="Maintainer headless SPZ contact sheet" />
       </a>
     </div>
-  </div>
+    </div>
+  </aside>
 
   <div class="status" id="status">Left-drag: orbit · Right-drag: pan · Scroll: zoom · WASD/QE: fly</div>
 
@@ -140,9 +176,37 @@
     import { SparkRenderer, SplatMesh, SplatFileType } from '@sparkjsdev/spark';
 
     const container = document.getElementById('viewport');
+    const hudEl = document.getElementById('spz-hud');
+    const hudBodyEl = document.getElementById('spz-hud-body');
+    const btnToggleHud = document.getElementById('btn-toggle-hud');
     const loaderEl = document.getElementById('loader');
+
+    function isNarrowViewport() {
+      return Boolean(window.matchMedia && window.matchMedia('(max-width: 900px), (max-height: 560px)').matches);
+    }
+    function isTouchDevice() {
+      return Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    }
+    function navHintText() {
+      return isTouchDevice()
+        ? '1-finger orbit · 2-finger pan & pinch'
+        : 'Left-drag orbit · Right-drag pan · Scroll zoom · WASD/QE fly';
+    }
+    function setHudCollapsed(collapsed) {
+      const hadFocusInside = collapsed && hudBodyEl.contains(document.activeElement);
+      hudBodyEl.hidden = collapsed;
+      hudEl.classList.toggle('is-collapsed', collapsed);
+      btnToggleHud.textContent = collapsed ? 'Controls' : 'Hide';
+      btnToggleHud.setAttribute('aria-expanded', String(!collapsed));
+      if (hadFocusInside) btnToggleHud.focus();
+    }
+    btnToggleHud.addEventListener('click', () => setHudCollapsed(!hudEl.classList.contains('is-collapsed')));
+    if (isNarrowViewport()) {
+      setHudCollapsed(true);
+    }
     const loaderBadge = document.getElementById('loader-badge');
     const statusEl = document.getElementById('status');
+    statusEl.textContent = navHintText();
     const scanSelect = document.getElementById('scan-select');
     const scanSelectLabel = document.getElementById('scan-select-label');
     const localScanWrap = document.getElementById('local-scan-wrap');
@@ -191,6 +255,7 @@
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.screenSpacePanning = true;
+    controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
     // Held WASD/QE fly keys (shared by renderFrame below and the keyboard listeners registered after it)
     const keys = new Set();
@@ -291,6 +356,7 @@
       loaderEl.textContent = `Load error: ${msg} — drop a local .spz / .ply file to inspect`;
       loaderEl.classList.remove('hidden');
       statusEl.textContent = `Load failed (${msg}) · Drop a local .spz / .ply file anywhere to inspect`;
+      setHudCollapsed(false);
       window.__SPZ_READY__ = { error: msg };
     }
 
@@ -399,7 +465,10 @@
           const btn = document.createElement('button');
           btn.className = 'btn';
           btn.textContent = v.name.replace(/^\d+_/, '').replace(/_/g, ' ');
-          btn.addEventListener('click', () => jumpToView(v));
+          btn.addEventListener('click', () => {
+            jumpToView(v);
+            if (isNarrowViewport()) setHudCollapsed(true);
+          });
           viewButtons.appendChild(btn);
           if (idx === 0) {
             const defaultUp = (currentMeta.framing.up && currentMeta.framing.up[2] > 0.5) ? 'zup' : 'colmap';
@@ -446,7 +515,7 @@
         }
 
         loaderEl.classList.add('hidden');
-        statusEl.textContent = `Loaded ${Number(currentMeta.num_points).toLocaleString()} Gaussians (${usedLoader}) · Left-drag orbit · Right-drag pan · WASD/QE fly`;
+        statusEl.textContent = `Loaded ${Number(currentMeta.num_points).toLocaleString()} Gaussians (${usedLoader}) · ${navHintText()}`;
         window.__SPZ_READY__ = { scanId, usedLoader, numPoints: currentMeta.num_points, spzVersion: currentMeta.spz_version, published: Boolean(currentMeta.published) };
       } catch (err) {
         handleLoadError(err, mySeq);
@@ -528,7 +597,8 @@
           ['Mode', 'Client-side WebGL2 (zero upload)'],
         ].map(([k, val]) => `<div class="kv"><b>${esc(k)}</b><span>${esc(val)}</span></div>`).join('');
         loaderEl.classList.add('hidden');
-        statusEl.textContent = `Loaded ${file.name} locally · Left-drag orbit · Right-drag pan · WASD/QE fly`;
+        if (isNarrowViewport()) setHudCollapsed(true);
+        statusEl.textContent = `Loaded ${file.name} locally · ${navHintText()}`;
         window.__SPZ_READY__ = { scanId: file.name, usedLoader: loaderBadge.textContent, published: false };
       } catch (err) {
         handleLoadError(err, mySeq);
@@ -606,7 +676,10 @@
         scanSelect.appendChild(opt);
       }
       scanSelect.addEventListener('change', () => {
-        if (scanSelect.value) loadScan(scanSelect.value);
+        if (scanSelect.value) {
+          if (isNarrowViewport()) setHudCollapsed(true);
+          loadScan(scanSelect.value);
+        }
       });
       if (loadSeq === bootSeq) {
         const wanted = new URLSearchParams(window.location.search).get('scan');

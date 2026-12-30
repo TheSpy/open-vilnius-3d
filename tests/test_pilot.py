@@ -2581,14 +2581,23 @@ def test_published_scans_catalog_and_sync_pipeline(tmp_path: Path, monkeypatch: 
     assert "safeHttpsUrl" in spz_html and "download_assets" in spz_html
     assert "handleLoadError" in spz_html and "bootSeq" in spz_html and "setLocalSelectPlaceholder" in spz_html
     assert "Local file (unverified, not uploaded)" in spz_html and "u.searchParams.delete('scan')" in spz_html
+    assert 'id="btn-toggle-hud"' in spz_html and 'id="spz-hud-body"' in spz_html
+    assert "setHudCollapsed(true)" in spz_html and "setHudCollapsed(false)" in spz_html
+    assert "touch-action: none" in spz_html and "(max-width: 900px), (max-height: 560px)" in spz_html
+    assert "THREE.TOUCH.DOLLY_PAN" in spz_html
 
     # 6. Optional path_wgs84 corridor + spz_download_url + fullmatch() hardening + redesigned viewer/index.html UX
     real_cat = strict_json_loads((ROOT / "config" / "published_scans.json").read_text(encoding="utf-8"))
-    vilniaus_entry = next(s for s in real_cat["scans"] if s["scan_id"] == "vilnius_vilniaus_g_pixel_v13")
-    v_path = vilniaus_entry.get("path_wgs84")
-    assert isinstance(v_path, list) and len(v_path) >= 2
-    for lon, lat in v_path:
-        assert 25.25 <= lon <= 25.31 and 54.67 <= lat <= 54.71
+    validate_published_catalog(real_cat)
+    real_by_id = {s["scan_id"]: s for s in real_cat["scans"]}
+    assert {"vilnius_vilniaus_g_pixel_v13", "vilnius_gedimino_pr_pixel_v13"} <= set(real_by_id)
+    for sid in ("vilnius_vilniaus_g_pixel_v13", "vilnius_gedimino_pr_pixel_v13"):
+        assert isinstance(real_by_id[sid].get("path_wgs84"), list) and len(real_by_id[sid]["path_wgs84"]) >= 2
+    for entry in real_cat["scans"]:
+        v_path = entry.get("path_wgs84")
+        if v_path is not None:
+            for lon, lat in v_path:
+                assert 25.25 <= lon <= 25.31 and 54.67 <= lat <= 54.71
 
     entry_with_path = copy.deepcopy(entry_a)
     entry_with_path["path_wgs84"] = [[25.2796, 54.6870], [25.2795, 54.6864], [25.27947, 54.68595]]
