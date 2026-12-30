@@ -2634,6 +2634,7 @@ def test_published_scans_catalog_and_sync_pipeline(tmp_path: Path, monkeypatch: 
     bad_pts_cat.write_text(json.dumps({"schema_version": "1.0.0", "scans": [bad_pts_entry]}), encoding="utf-8")
     with pytest.raises(ValueError, match="consistency check"):
         sync_published_scans(bad_pts_cat, out_dir, local_cache_dir=cache_dir)
+    np.save(cache_dir / f"{scan_a}.align_pts.npy", pos[:120])
 
     # 5. Wiring & safety checks on pages.yml, viewer/spz.html, and viewer/index.html
     pages_yml = (ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
@@ -2644,3 +2645,65 @@ def test_published_scans_catalog_and_sync_pipeline(tmp_path: Path, monkeypatch: 
     assert "safeHttpsUrl" in spz_html and "download_assets" in spz_html
     assert "handleLoadError" in spz_html and "bootSeq" in spz_html and "setLocalSelectPlaceholder" in spz_html
     assert "Local file (unverified, not uploaded)" in spz_html and "u.searchParams.delete('scan')" in spz_html
+
+    # 6. Optional path_wgs84 corridor + spz_download_url + fullmatch() hardening + redesigned viewer/index.html UX
+    real_cat = strict_json_loads((ROOT / "config" / "published_scans.json").read_text(encoding="utf-8"))
+    vilniaus_entry = next(s for s in real_cat["scans"] if s["scan_id"] == "vilnius_vilniaus_g_pixel_v13")
+    v_path = vilniaus_entry.get("path_wgs84")
+    assert isinstance(v_path, list) and len(v_path) >= 2
+    for lon, lat in v_path:
+        assert 25.25 <= lon <= 25.31 and 54.67 <= lat <= 54.71
+
+    entry_with_path = copy.deepcopy(entry_a)
+    entry_with_path["path_wgs84"] = [[25.2796, 54.6870], [25.2795, 54.6864], [25.27947, 54.68595]]
+    cat_path = tmp_path / "cat_path.json"
+    cat_path.write_text(json.dumps({"schema_version": "1.0.0", "scans": [entry_with_path]}), encoding="utf-8")
+    idx_path = sync_published_scans(cat_path, out_dir, local_cache_dir=cache_dir)
+    assert idx_path["scans"][0]["path_wgs84"] == entry_with_path["path_wgs84"]
+    assert idx_path["scans"][0]["spz_download_url"] == entry_with_path["assets"]["spz"]["url"]
+    meta_path = json.loads((out_dir / scan_a / "meta.json").read_text(encoding="utf-8"))
+    assert meta_path["path_wgs84"] == entry_with_path["path_wgs84"]
+
+    # Fail-closed path_wgs84 & fullmatch() validation checks
+    for bad_path, pattern in (
+        ([[25.2795, 54.6864]], "2\\.\\.500"),
+        ([[25.2795, 54.6864]] * 501, "2\\.\\.500"),
+        ([[25.2795, 95.0], [25.2794, 54.6860]], "WGS84 bounds"),
+        ([[True, 54.6864], [25.2794, 54.6860]], "\\[lon, lat\\]"),
+        ([[float("nan"), 54.6864], [25.2794, 54.6860]], "WGS84 bounds"),
+    ):
+        bad_entry = copy.deepcopy(entry_a)
+        bad_entry["path_wgs84"] = bad_path
+        with pytest.raises(ValueError, match=pattern):
+            validate_published_catalog({"schema_version": "1.0.0", "scans": [bad_entry]})
+
+    bad_nl = copy.deepcopy(entry_a)
+    bad_nl["scan_id"] = f"{scan_a}\n"
+    with pytest.raises(ValueError, match="scan_id is invalid"):
+        validate_published_catalog({"schema_version": "1.0.0", "scans": [bad_nl]})
+
+    bad_tag_nl = copy.deepcopy(entry_a)
+    bad_tag_nl["release_tag"] = "scans-v0.1\n"
+    with pytest.raises(ValueError, match="release_tag is invalid"):
+        validate_published_catalog({"schema_version": "1.0.0", "scans": [bad_tag_nl]})
+
+    # Redesigned Map-First Floating Chrome viewer/index.html invariants
+    assert 'id="hud-spotlight"' in idx_html and 'id="hud-layers"' in idx_html
+    assert 'id="btn-toggle-layers"' in idx_html and 'id="btn-toggle-spotlight"' in idx_html
+    assert '<details class="ref-drawer" id="ref-compare-drawer">' in idx_html
+    assert 'id="lyr-scans" checked />' in idx_html and 'id="lyr-pilot-tile" checked />' in idx_html
+    assert 'id="lyr-stops" />' in idx_html and 'id="lyr-stops" checked' not in idx_html
+    assert 'id="lyr-pano" />' in idx_html and 'id="lyr-pano" checked' not in idx_html
+    assert 'id="row-live-transit" hidden' in idx_html
+    assert "published-scans-corridors" in idx_html and "scan-map-pin" in idx_html
+    assert "safeHttpsUrl" in idx_html and "safeViewerUrl" in idx_html
+    assert "@media (max-width: 900px)" in idx_html
+    # Removed legacy placeholder & duplicate-banner clutter
+    for removed in (
+        "Scan Slot: Municipality",
+        "Proposal: Žaliasis tiltas Tram",
+        "sample-scan-fill",
+        "proposal-corridor",
+        'id="height-notice"',
+    ):
+        assert removed not in idx_html, f"Legacy clutter {removed!r} must stay removed from viewer/index.html"

@@ -13,184 +13,1058 @@
     :root {
       --bg: #0c1118;
       --panel: rgba(15, 22, 33, 0.88);
+      --popover: #0f172a;
+      --control: rgba(30, 41, 59, 0.85);
       --border: rgba(148, 163, 184, 0.22);
+      --border-strong: rgba(148, 163, 184, 0.34);
+      --text-strong: #f8fafc;
       --text: #e2e8f0;
+      --text-sec: #cbd5e1;
       --muted: #94a3b8;
       --accent: #38bdf8;
-      --emerald: #10b981;
+      --emerald: #34d399;
       --purple: #a855f7;
+      --lavender: #c084fc;
+      --purple-btn: #9333ea;
+      --purple-btn-hover: #7e22ce;
+      --terracotta: #d97757;
       --amber: #f59e0b;
     }
+
     * { box-sizing: border-box; }
-    html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif; }
-    .hud {
-      position: fixed; top: 14px; left: 14px; width: 310px; max-height: calc(100vh - 28px);
-      overflow-y: auto; background: var(--panel); backdrop-filter: blur(12px);
-      border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); z-index: 10;
+    [hidden] { display: none !important; }
+
+    html, body, #map {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
     }
-    .hud h1 { margin: 0 0 2px; font-size: 15px; font-weight: 700; letter-spacing: 0.01em; display: flex; align-items: center; gap: 8px; }
-    .badge { font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 999px; background: rgba(56, 189, 248, 0.15); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
-    .sub { font-size: 11.5px; color: var(--muted); margin: 0 0 10px; line-height: 1.35; }
-    .notice {
-      font-size: 11px; line-height: 1.35; color: #cbd5e1;
-      background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3);
-      border-radius: 8px; padding: 7px 9px; margin-bottom: 12px;
+
+    .hud-glass {
+      background: var(--panel);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
     }
-    .sec { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 12px 0 6px; }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+    /* 1. Top-Left Spotlight Card (Brand + Processed 3DGS Scans Hero) */
+    .hud-spotlight.is-collapsed .spotlight-body { display: none; }
+    .hud-spotlight.is-collapsed .sub { display: none; }
+    .hud-spotlight {
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      width: 322px;
+      max-height: calc(100vh - 118px);
+      overflow-y: auto;
+      border-radius: 12px;
+      padding: 13px 14px;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      color: var(--text-strong);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      line-height: 1.3;
+    }
+
+    .sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin: 4px 0 0;
+      line-height: 1.35;
+    }
+
+    .panel-toggle-btn {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--muted);
+      background: rgba(30, 41, 59, 0.72);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 8px;
+      cursor: pointer;
+      transition: color 0.15s, border-color 0.15s, background 0.15s;
+      flex-shrink: 0;
+    }
+    .panel-toggle-btn:hover {
+      color: var(--text-strong);
+      border-color: rgba(56, 189, 248, 0.45);
+      background: rgba(56, 189, 248, 0.14);
+    }
+
+    .sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0 0 6px;
+    }
+
+    .sec-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+    }
+
+    .sec-label.violet { color: var(--lavender); }
+
+    .sec-meta {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .scans-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 250px;
+      overflow-y: auto;
+    }
+
+    .scan-hero-card {
+      background: rgba(168, 85, 247, 0.14);
+      border: 1px solid rgba(192, 132, 252, 0.42);
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .scan-card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .scan-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-strong);
+      line-height: 1.3;
+    }
+
+    .scan-id {
+      font-size: 10.5px;
+      color: var(--text-sec);
+      margin-top: 2px;
+      word-break: break-all;
+    }
+
+    .scan-orb {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--purple);
+      box-shadow: 0 0 0 4px rgba(168, 85, 247, 0.22);
+      flex-shrink: 0;
+      margin-top: 3px;
+    }
+
+    .scan-meta {
+      font-size: 10.5px;
+      color: var(--text-sec);
+      line-height: 1.35;
+    }
+
+    .scan-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .scan-actions.single { grid-template-columns: 1fr; }
+
+    .btn-ghost, .btn-violet, .btn-cyan {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 6px 9px;
+      border-radius: 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+
+    .btn-ghost {
+      background: var(--control);
+      color: var(--text);
+      border: 1px solid rgba(148, 163, 184, 0.26);
+      font-weight: 500;
+    }
+    .btn-ghost:hover {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: rgba(56, 189, 248, 0.5);
+      color: var(--text-strong);
+    }
+
+    .btn-violet {
+      background: var(--purple-btn);
+      color: var(--text-strong);
+      border: 1px solid rgba(192, 132, 252, 0.45);
+    }
+    .btn-violet:hover { background: var(--purple-btn-hover); }
+
+    .btn-cyan {
+      background: var(--control);
+      color: var(--accent);
+      border: 1px solid var(--border);
+      font-weight: 500;
+    }
+    .btn-cyan:hover {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.5);
+      color: #7dd3fc;
+    }
+
+    .spz-helper-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .spz-helper-link:hover { color: #7dd3fc; text-decoration: underline; }
+
+    /* 2. Top-Right Floating Layers & Compare Panel */
+    .hud-layers {
+      position: fixed;
+      top: 14px;
+      right: 54px;
+      width: 304px;
+      max-height: calc(100vh - 118px);
+      overflow-y: auto;
+      border-radius: 12px;
+      padding: 11px 12px;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .hud-layers.is-collapsed { width: auto; }
+
+    .layers-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .layers-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-strong);
+      white-space: nowrap;
+    }
+
+    .layers-body {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
     .toggle {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding: 5px 0; font-size: 12.5px; cursor: pointer; user-select: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 0;
+      font-size: 11.5px;
+      color: var(--text);
+      cursor: pointer;
+      user-select: none;
     }
-    .toggle left { display: flex; align-items: center; gap: 8px; }
-    .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex-shrink: 0; }
+
+    .toggle-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .toggle-label-stack {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.25;
+      min-width: 0;
+    }
+
+    .toggle-sub {
+      font-size: 9.5px;
+      color: var(--muted);
+      font-weight: 400;
+      margin-top: 1px;
+    }
+
+    .toggle-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+
+    .toggle input[type="checkbox"] {
+      width: 14px;
+      height: 14px;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .toggle input[type="checkbox"].accent-violet { accent-color: var(--purple); }
+    .toggle input[type="checkbox"].accent-terracotta { accent-color: var(--terracotta); }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
     .dot.round { border-radius: 50%; }
-    .count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-    .cam-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
+
+    .count {
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Collapsible Reference & Official Compare Drawer */
+    details.ref-drawer {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: rgba(30, 41, 59, 0.42);
+    }
+
+    details.ref-drawer summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      cursor: pointer;
+      user-select: none;
+    }
+    details.ref-drawer summary::-webkit-details-marker { display: none; }
+
+    .ref-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.25;
+    }
+
+    .ref-summary-sub {
+      font-size: 9.5px;
+      color: var(--muted);
+      margin-top: 2px;
+      line-height: 1.3;
+    }
+
+    .drawer-chevron {
+      width: 15px;
+      height: 15px;
+      color: var(--muted);
+      transition: transform 0.16s ease;
+      flex-shrink: 0;
+    }
+    details.ref-drawer[open] .drawer-chevron { transform: rotate(180deg); }
+
+    .ref-body {
+      padding: 6px 9px 9px;
+      border-top: 1px solid rgba(148, 163, 184, 0.16);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .ref-subhead {
+      font-size: 9.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin: 7px 0 3px;
+    }
+
+    .i3s-note {
+      font-size: 10px;
+      line-height: 1.35;
+      color: var(--muted);
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      border-radius: 6px;
+      padding: 5px 7px;
+      margin-bottom: 4px;
+    }
+    .i3s-note a { color: var(--accent); text-decoration: none; }
+    .i3s-note a:hover { text-decoration: underline; }
+
+    .legend {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 8px;
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .legend span { display: flex; align-items: center; gap: 5px; }
+
+    .attr-footer {
+      border-top: 1px solid rgba(148, 163, 184, 0.16);
+      padding-top: 8px;
+      font-size: 10px;
+      line-height: 1.38;
+      color: var(--muted);
+    }
+    .attr-footer strong { color: var(--text-sec); font-weight: 600; }
+    .attr-footer a { color: var(--accent); text-decoration: none; }
+    .attr-footer a:hover { text-decoration: underline; }
+
+    /* 3. Floating Bottom-Center Camera View Dock */
+    .cam-dock {
+      position: fixed;
+      bottom: 52px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      border-radius: 12px;
+      padding: 6px 9px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      max-width: calc(100vw - 28px);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .cam-dock::-webkit-scrollbar { display: none; }
+
+    .dock-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+      padding: 0 4px;
+      flex-shrink: 0;
+    }
+
     button.cam {
-      background: rgba(30, 41, 59, 0.85); color: var(--text); border: 1px solid var(--border);
-      border-radius: 7px; padding: 6px 8px; font-size: 11.5px; font-weight: 500; cursor: pointer;
-      transition: background 0.15s, border-color 0.15s;
+      background: var(--control);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+      flex-shrink: 0;
     }
-    button.cam:hover { background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.5); }
-    .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; font-size: 11px; color: var(--muted); margin-top: 4px; }
-    .legend span { display: flex; align-items: center; gap: 6px; }
+    button.cam:hover {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: rgba(56, 189, 248, 0.5);
+      color: var(--text-strong);
+    }
+    button.cam.cam-primary {
+      background: rgba(168, 85, 247, 0.24);
+      border-color: rgba(192, 132, 252, 0.6);
+      color: var(--text-strong);
+      font-weight: 600;
+    }
+    button.cam.cam-primary:hover {
+      background: rgba(168, 85, 247, 0.34);
+      border-color: var(--lavender);
+    }
+    button.cam.is-active {
+      border-color: rgba(56, 189, 248, 0.65);
+      color: var(--text-strong);
+      background: rgba(56, 189, 248, 0.18);
+    }
+    button.cam.cam-primary.is-active {
+      background: rgba(168, 85, 247, 0.34);
+      border-color: var(--lavender);
+    }
+
+    /* 4. Bottom-Left Status Pill + Attribution Popover Trigger */
+    .bottom-left-bar {
+      position: fixed;
+      bottom: 12px;
+      left: 14px;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      max-width: calc(100vw - 260px);
+    }
+
     .status-bar {
-      position: fixed; bottom: 12px; left: 14px; background: var(--panel); backdrop-filter: blur(10px);
-      border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 11px; color: var(--muted); z-index: 10;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 11px;
+      color: var(--text-sec);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    /* Above MapLibre control corners (z-index: 2, where deck.gl MapboxOverlay mounts) and below .hud (10) */
+
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--emerald);
+      flex-shrink: 0;
+    }
+
+    details.attr-chip {
+      position: relative;
+      flex-shrink: 0;
+    }
+    details.attr-chip summary {
+      list-style: none;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--accent);
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    details.attr-chip summary::-webkit-details-marker { display: none; }
+    details.attr-chip summary:hover { color: #7dd3fc; }
+
+    .attr-popover {
+      position: absolute;
+      bottom: 38px;
+      left: 0;
+      width: min(370px, calc(100vw - 28px));
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 10.5px;
+      line-height: 1.42;
+      color: var(--text-sec);
+      z-index: 12;
+    }
+    .attr-popover a { color: var(--accent); text-decoration: none; }
+    .attr-popover a:hover { text-decoration: underline; }
+
+    /* Interactive Glowing 3DGS Pin Marker (inner button scales cleanly without fighting MapLibre transform) */
+    .scan-map-pin-anchor {
+      z-index: 4;
+    }
+    .scan-map-pin {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.95);
+      border: 1px solid var(--lavender);
+      color: var(--text-strong);
+      font-size: 11.5px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      box-shadow: 0 0 0 4px rgba(168, 85, 247, 0.28), 0 0 20px rgba(168, 85, 247, 0.82);
+      transition: background 0.15s, transform 0.15s;
+      white-space: nowrap;
+    }
+    .scan-map-pin:hover {
+      background: #1e1b4b;
+      transform: scale(1.04);
+    }
+    .scan-map-pin-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--lavender);
+      flex-shrink: 0;
+    }
+
+    /* Dark Glass Theme for MapLibre Native Controls */
+    .maplibregl-ctrl-group {
+      background: var(--panel) !important;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border) !important;
+      border-radius: 8px !important;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45) !important;
+      overflow: hidden;
+    }
+    .maplibregl-ctrl-group button {
+      background: transparent !important;
+      border-bottom-color: var(--border) !important;
+      width: 32px !important;
+      height: 32px !important;
+    }
+    .maplibregl-ctrl-group button:hover { background: rgba(56, 189, 248, 0.16) !important; }
+    .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(0.92) hue-rotate(180deg); }
+    .maplibregl-ctrl-scale {
+      background: rgba(15, 22, 33, 0.82) !important;
+      color: var(--text) !important;
+      border-color: var(--border-strong) !important;
+      border-radius: 0 0 4px 4px;
+      font-size: 10px !important;
+      font-variant-numeric: tabular-nums;
+    }
+    .maplibregl-ctrl-attrib {
+      background: rgba(15, 22, 33, 0.82) !important;
+      color: var(--muted) !important;
+      border: 1px solid var(--border);
+      border-radius: 999px !important;
+      padding: 2px 8px !important;
+      font-size: 10px !important;
+    }
+    .maplibregl-ctrl-attrib a { color: var(--text-sec) !important; }
+    .maplibregl-ctrl-attrib-button { filter: invert(0.85); }
+
+    /* Above MapLibre control corners (z-index: 2, where deck.gl MapboxOverlay mounts) and below HUD (10) */
     .maplibregl-popup { z-index: 6; }
     .maplibregl-popup-content {
-      background: #0f172a !important; color: #e2e8f0 !important;
-      border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 10px !important;
-      padding: 10px 12px !important; font-size: 12px; max-width: 280px;
-      box-shadow: 0 10px 28px rgba(0,0,0,0.55) !important;
+      background: var(--popover) !important;
+      color: var(--text) !important;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 10px !important;
+      padding: 11px 12px !important;
+      font-size: 12px;
+      max-width: 284px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.58) !important;
     }
-    .maplibregl-popup-tip { border-top-color: #0f172a !important; border-bottom-color: #0f172a !important; }
-    .maplibregl-popup-close-button { color: #94a3b8 !important; font-size: 16px; padding: 4px 8px; }
-    .pop-title { font-weight: 700; font-size: 13px; margin-bottom: 4px; color: #f8fafc; }
-    .pop-kv { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; border-bottom: 1px solid rgba(148,163,184,0.12); }
-    .pop-kv b { color: #94a3b8; font-weight: 500; }
-    .pop-kv span { text-align: right; color: #e2e8f0; word-break: break-all; }
-    .pop-img { width: 100%; max-height: 150px; object-fit: cover; border-radius: 6px; margin-top: 6px; border: 1px solid rgba(148,163,184,0.2); }
-    a.pop-link { color: #38bdf8; text-decoration: none; display: inline-block; margin-top: 6px; font-weight: 500; }
+    .maplibregl-popup-tip {
+      border-top-color: var(--popover) !important;
+      border-bottom-color: var(--popover) !important;
+    }
+    .maplibregl-popup-close-button {
+      color: var(--muted) !important;
+      font-size: 17px;
+      padding: 4px 8px;
+      line-height: 1;
+    }
+    .maplibregl-popup-close-button:hover { color: var(--text-strong) !important; background: transparent !important; }
+    .pop-title { font-weight: 700; font-size: 13px; margin-bottom: 2px; color: var(--text-strong); padding-right: 18px; }
+    .pop-sub { font-size: 10.5px; color: var(--muted); margin-bottom: 7px; word-break: break-all; }
+    .pop-kv { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.14); font-size: 11.5px; }
+    .pop-kv b { color: var(--muted); font-weight: 500; }
+    .pop-kv span { text-align: right; color: var(--text); word-break: break-word; font-variant-numeric: tabular-nums; }
+    .pop-license { display: inline-flex; align-items: center; gap: 5px; color: var(--emerald) !important; font-weight: 600; }
+    .pop-license-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--emerald); display: inline-block; }
+    .pop-actions { display: flex; align-items: center; gap: 7px; margin-top: 9px; }
+    .pop-actions .btn-violet { flex: 1; }
+    .pop-img { width: 100%; max-height: 150px; object-fit: cover; border-radius: 6px; margin-top: 6px; border: 1px solid rgba(148, 163, 184, 0.2); }
+    a.pop-link { color: var(--accent); text-decoration: none; display: inline-block; margin-top: 6px; font-weight: 500; }
+
+    /* Responsive Narrow-Screen Collapse (< 900px) */
+    @media (max-width: 900px) {
+      .hud-spotlight {
+        width: min(304px, calc(100vw - 148px));
+        max-height: calc(100vh - 148px);
+        padding: 10px 12px;
+      }
+      .hud-layers {
+        right: 52px;
+        width: min(296px, calc(100vw - 66px));
+        max-height: calc(100vh - 148px);
+      }
+      .hud-layers.is-collapsed { width: auto; padding: 8px 10px; }
+      .cam-dock { bottom: 48px; padding: 5px 7px; }
+      .dock-label { display: none; }
+      .bottom-left-bar {
+        left: 10px;
+        bottom: 10px;
+        max-width: calc(100vw - 20px);
+      }
+      .status-hint { display: none; }
+    }
+
+    @media (max-width: 560px) {
+      .hud-spotlight {
+        top: 10px;
+        left: 10px;
+        width: calc(100vw - 60px);
+      }
+      .hud-layers {
+        top: auto;
+        bottom: 94px;
+        right: 10px;
+        width: calc(100vw - 20px);
+        max-height: 46vh;
+      }
+      .hud-layers.is-collapsed {
+        top: auto;
+        bottom: 94px;
+        right: 10px;
+        width: auto;
+      }
+      .status-bar { display: none; }
+    }
   </style>
 </head>
 <body>
   <div id="map"></div>
-  <div class="hud">
-    <h1>Open Vilnius 3D <span class="badge">v2026.1 pilot</span></h1>
-    <p class="sub">2.1 km² tile · Cathedral Sq → Neris → Šnipiškės → Konstitucijos pr. · Live open GeoParquet</p>
-    <div class="notice" id="height-notice">
-      <strong>3D heights:</strong> Currently use-estimated from Registry Centre classes until the 6 <code>Lidar_DR_LT</code> LAZ sheets are dropped into <code>data/raw/lidar/</code>.
-    </div>
 
-    <div class="sec">Layers</div>
-    <label class="toggle">
-      <span><span class="dot" style="background:#60a5fa"></span> GRPK 3D Buildings (LoD1)</span>
-      <span class="count" id="cnt-buildings">…</span>
-      <input type="checkbox" id="lyr-buildings" checked />
-    </label>
-    <label class="toggle" title="Open CityJSON 2.0 LoD2.2 pitched roofs reconstructed via 3DBAG roofer from Lidar_DR_LT (© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025) + GRPK (© Lietuvos Respublikos aplinkos ministerija / SSVA), CC BY 4.0">
-      <span><span class="dot" style="background:#d97757"></span> Open LoD2.2 Roofs (roofer)</span>
-      <span class="count" id="cnt-lod2">off</span>
-      <input type="checkbox" id="lyr-lod2" />
-    </label>
-    <label class="toggle" title="Static Vilnius GTFS stops from Lietuvos transporto saugos administracija (LTSA) / visimarsrutai.lt (data.gov.lt/datasets/1929/, CC BY 4.0)">
-      <span><span class="dot round" style="background:#22d3ee"></span> GTFS Transit Stops</span>
-      <span class="count" id="cnt-stops">…</span>
-      <input type="checkbox" id="lyr-stops" checked />
-    </label>
-    <label class="toggle" title="Local live-fetch proxy, 5s memory cache from stops.lt/vilnius/gps_full.txt (never persisted or included in release artifacts)">
-      <span><span class="dot round" style="background:#ef4444"></span> Live Vilnius Buses/Trolleys</span>
-      <span class="count" id="cnt-live">…</span>
-      <input type="checkbox" id="lyr-live" checked />
-    </label>
-    <label class="toggle" title="Panoramax street-level imagery metadata (CC-BY-SA-4.0 companion layer, segregated from CC-BY-4.0 core datasets)">
-      <span><span class="dot round" style="background:#f59e0b"></span> Panoramax Street Photos</span>
-      <span class="count" id="cnt-pano">…</span>
-      <input type="checkbox" id="lyr-pano" checked />
-    </label>
-    <label class="toggle">
-      <span><span class="dot" style="background:#10b981"></span> Proposal: Žaliasis tiltas Tram</span>
-      <span class="count">sample PR</span>
-      <input type="checkbox" id="lyr-proposal" checked />
-    </label>
-    <label class="toggle">
-      <span><span class="dot" style="background:#a855f7"></span> Scan Slot: Municipality (.spz)</span>
-      <span class="count">placeholder</span>
-      <input type="checkbox" id="lyr-scan" checked />
-    </label>
-
-    <div class="sec">Live ID Vilnius 3D (OGC I3S · Read-Only)</div>
-    <div style="font-size:10.5px;line-height:1.35;color:#94a3b8;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.22);border-radius:7px;padding:6px 8px;margin-bottom:6px;">
-      Streamed directly from <a href="https://3d.vilnius.lt/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none;">3d.vilnius.lt</a> (Vilnius Municipality / ID Vilnius). Never copied into <code>data/parquet/</code>; architectural proposals remain copyright of their authors.
-    </div>
-    <label class="toggle">
-      <span><span class="dot" style="background:#e2e8f0"></span> Pastatai 3D (LoD2)</span>
-      <span class="count" id="cnt-i3s-pastatai">off</span>
-      <input type="checkbox" id="lyr-i3s-pastatai" />
-    </label>
-    <label class="toggle">
-      <span><span class="dot" style="background:#fb7185"></span> BP 2021 Max Height Zoning</span>
-      <span class="count" id="cnt-i3s-bp2021">off</span>
-      <input type="checkbox" id="lyr-i3s-bp2021" />
-    </label>
-    <label class="toggle">
-      <span><span class="dot" style="background:#facc15"></span> Projektiniai pasiūlymai 3D</span>
-      <span class="count" id="cnt-i3s-projektiniai">off</span>
-      <input type="checkbox" id="lyr-i3s-projektiniai" />
-    </label>
-    <div id="i3s-z-wrap" style="display:none;margin-top:4px;font-size:11px;color:#94a3b8;">
-      <div style="display:flex;justify-content:space-between;">
-        <span>I3S Z-shift (ASL → flat map)</span>
-        <span id="i3s-z-val">-95 m</span>
+  <!-- 1. Top-Left Spotlight: Brand + Processed 3DGS Scans Hero -->
+  <section class="hud-glass hud-spotlight" id="hud-spotlight" aria-label="Open Vilnius 3D Spotlight">
+    <header>
+      <div class="brand-row">
+        <h1 class="brand-title">Open Vilnius 3D <span class="badge">v2026.1 pilot</span></h1>
+        <button type="button" class="panel-toggle-btn" id="btn-toggle-spotlight" aria-expanded="true" aria-controls="spotlight-body">Hide</button>
       </div>
-      <input type="range" id="i3s-z-slider" min="-145" max="0" step="5" value="-95" style="width:100%;accent-color:#38bdf8;" />
+      <p class="sub">2.1 km² LiDAR tile · Open GeoParquet &amp; 3DGS</p>
+    </header>
+
+    <div class="spotlight-body" id="spotlight-body">
+      <div class="sec-head">
+        <span class="sec-label violet">Processed 3DGS Scans</span>
+        <span class="sec-meta tabular" id="cnt-scans-hdr">loading…</span>
+      </div>
+      <div class="scans-list" id="processed-scans-list">
+        <div style="font-size:11.5px;color:var(--muted);">Loading published scans…</div>
+      </div>
+      <a class="spz-helper-link" href="spz.html">Open .spz Viewer / Drop local file ↗</a>
+    </div>
+  </section>
+
+  <!-- 2. Top-Right Floating Layers & Compare Panel (Clear of MapLibre Zoom Controls) -->
+  <aside class="hud-glass hud-layers" id="hud-layers" aria-label="Layers and Compare">
+    <div class="layers-head">
+      <div class="layers-title">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+          <polyline points="2 12 12 17 22 12"></polyline>
+          <polyline points="2 17 12 22 22 17"></polyline>
+        </svg>
+        <span>Layers &amp; Compare</span>
+      </div>
+      <button type="button" class="panel-toggle-btn" id="btn-toggle-layers" aria-expanded="true" aria-controls="layers-drawer-body">Hide</button>
     </div>
 
-    <div class="sec">Building Uses (RC Registry)</div>
-    <div class="legend">
-      <span><i class="dot" style="background:#60a5fa"></i>Multi-apartment</span>
-      <span><i class="dot" style="background:#818cf8"></i>Administrative</span>
-      <span><i class="dot" style="background:#f472b6"></i>Culture</span>
-      <span><i class="dot" style="background:#fb923c"></i>Trade / Hotels</span>
-      <span><i class="dot" style="background:#34d399"></i>Science</span>
-      <span><i class="dot" style="background:#64748b"></i>Other / Unmapped</span>
+    <div class="layers-body" id="layers-drawer-body">
+      <div>
+        <div class="sec-head" style="margin-bottom:4px;">
+          <span class="sec-label">Open 3D Base</span>
+        </div>
+
+        <label class="toggle" title="Published and local 3D Gaussian Splatting street corridors and clickable scan pins">
+          <span class="toggle-left">
+            <span class="dot" style="background:#a855f7"></span>
+            <span>Processed 3DGS Scans</span>
+          </span>
+          <span class="toggle-right">
+            <span class="count" id="cnt-scans">0</span>
+            <input type="checkbox" class="accent-violet" id="lyr-scans" checked />
+          </span>
+        </label>
+
+        <label class="toggle" title="GRPK building footprints extruded from 2025 Lidar_DR_LT airborne LiDAR roof heights (CC BY 4.0)">
+          <span class="toggle-left">
+            <span class="dot" style="background:#60a5fa"></span>
+            <span class="toggle-label-stack">
+              <span>GRPK 3D Buildings (LoD1)</span>
+              <span class="toggle-sub tabular" id="lidar-height-sub">Loading LiDAR heights…</span>
+            </span>
+          </span>
+          <span class="toggle-right">
+            <span class="count" id="cnt-buildings">…</span>
+            <input type="checkbox" id="lyr-buildings" checked />
+          </span>
+        </label>
+
+        <label class="toggle" title="Open CityJSON 2.0 LoD2.2 pitched roofs reconstructed via 3DBAG roofer from Lidar_DR_LT (© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025) + GRPK (© Lietuvos Respublikos aplinkos ministerija / SSVA), CC BY 4.0">
+          <span class="toggle-left">
+            <span class="dot" style="background:#d97757"></span>
+            <span>Open LoD2.2 Roofs (roofer)</span>
+          </span>
+          <span class="toggle-right">
+            <span class="count" id="cnt-lod2">off</span>
+            <input type="checkbox" class="accent-terracotta" id="lyr-lod2" />
+          </span>
+        </label>
+
+        <label class="toggle" title="2.1 km² LiDAR and open GeoParquet pilot coverage boundary (EPSG:3346 sheets E 581..584 km × N 6061..6063 km)">
+          <span class="toggle-left">
+            <span class="dot" style="background:#38bdf8"></span>
+            <span>2.1 km² LiDAR Pilot Boundary</span>
+          </span>
+          <span class="toggle-right">
+            <span class="count">2.1 km²</span>
+            <input type="checkbox" id="lyr-pilot-tile" checked />
+          </span>
+        </label>
+      </div>
+
+      <!-- Collapsed Reference & Official Compare Drawer -->
+      <details class="ref-drawer" id="ref-compare-drawer">
+        <summary>
+          <div style="min-width:0;">
+            <div class="ref-title">Reference &amp; Official Compare</div>
+            <div class="ref-summary-sub tabular" id="ref-summary-sub">GTFS · Panoramax · ID Vilnius I3S · Legend</div>
+          </div>
+          <svg class="drawer-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </summary>
+
+        <div class="ref-body">
+          <label class="toggle" title="Static Vilnius GTFS stops from Lietuvos transporto saugos administracija (LTSA) / visimarsrutai.lt (data.gov.lt/datasets/1929/, CC BY 4.0)">
+            <span class="toggle-left"><span class="dot round" style="background:#22d3ee"></span><span>GTFS Transit Stops</span></span>
+            <span class="toggle-right"><span class="count" id="cnt-stops">…</span><input type="checkbox" id="lyr-stops" /></span>
+          </label>
+
+          <label class="toggle" title="Panoramax street-level imagery metadata (CC-BY-SA-4.0 companion layer, segregated from CC-BY-4.0 core datasets)">
+            <span class="toggle-left"><span class="dot round" style="background:#f59e0b"></span><span>Panoramax Street Photos</span></span>
+            <span class="toggle-right"><span class="count" id="cnt-pano">…</span><input type="checkbox" id="lyr-pano" /></span>
+          </label>
+
+          <label class="toggle" id="row-live-transit" hidden title="Local live-fetch proxy, 5s memory cache from stops.lt/vilnius/gps_full.txt (never persisted or included in release artifacts)">
+            <span class="toggle-left"><span class="dot round" style="background:#ef4444"></span><span>Live Vilnius Buses/Trolleys</span></span>
+            <span class="toggle-right"><span class="count" id="cnt-live">off</span><input type="checkbox" id="lyr-live" /></span>
+          </label>
+
+          <div class="ref-subhead">Official ID Vilnius 3D (OGC I3S · Read-Only)</div>
+          <div class="i3s-note">
+            Streamed directly from <a href="https://3d.vilnius.lt/" target="_blank" rel="noopener">3d.vilnius.lt</a> (Vilnius Municipality / ID Vilnius). Never copied into <code>data/parquet/</code>; architectural proposals remain copyright of their authors.
+          </div>
+
+          <label class="toggle">
+            <span class="toggle-left"><span class="dot" style="background:#e2e8f0"></span><span>Pastatai 3D (LoD2)</span></span>
+            <span class="toggle-right"><span class="count" id="cnt-i3s-pastatai">off</span><input type="checkbox" id="lyr-i3s-pastatai" /></span>
+          </label>
+
+          <label class="toggle">
+            <span class="toggle-left"><span class="dot" style="background:#fb7185"></span><span>BP 2021 Max Height Zoning</span></span>
+            <span class="toggle-right"><span class="count" id="cnt-i3s-bp2021">off</span><input type="checkbox" id="lyr-i3s-bp2021" /></span>
+          </label>
+
+          <label class="toggle">
+            <span class="toggle-left"><span class="dot" style="background:#facc15"></span><span>Projektiniai pasiūlymai 3D</span></span>
+            <span class="toggle-right"><span class="count" id="cnt-i3s-projektiniai">off</span><input type="checkbox" id="lyr-i3s-projektiniai" /></span>
+          </label>
+
+          <div id="i3s-z-wrap" style="display:none;margin-top:4px;font-size:10.5px;color:var(--muted);">
+            <div style="display:flex;justify-content:space-between;">
+              <span>I3S Z-shift (ASL → flat map)</span>
+              <span class="tabular" id="i3s-z-val">-95 m</span>
+            </div>
+            <input type="range" id="i3s-z-slider" min="-145" max="0" step="5" value="-95" style="width:100%;accent-color:#38bdf8;" />
+          </div>
+
+          <div class="ref-subhead">Building Uses (RC Registry)</div>
+          <div class="legend">
+            <span><i class="dot" style="background:#60a5fa"></i>Multi-apartment</span>
+            <span><i class="dot" style="background:#818cf8"></i>Administrative</span>
+            <span><i class="dot" style="background:#f472b6"></i>Culture</span>
+            <span><i class="dot" style="background:#fb923c"></i>Trade / Hotels</span>
+            <span><i class="dot" style="background:#34d399"></i>Science</span>
+            <span><i class="dot" style="background:#64748b"></i>Other / Unmapped</span>
+          </div>
+        </div>
+      </details>
+
+      <!-- Full Open Data Attribution (Consolidated; replaces duplicate top notice box) -->
+      <div class="attr-footer" id="data-attribution">
+        <strong>Core (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>):</strong> Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025; GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA; RC VĮ Registrų centras; GTFS <a href="https://data.gov.lt/datasets/1929/" target="_blank" rel="noopener">Lietuvos transporto saugos administracija (LTSA) / visimarsrutai.lt</a>.<br />
+        <strong>Companion (CC-BY-SA-4.0):</strong> Panoramax Contributors (segregated from CC BY 4.0 core) · <a href="data/manifest.json" target="_blank" rel="noopener" style="white-space:nowrap;">Provenance manifest&nbsp;↗</a>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 3. Floating Bottom-Center Camera View Dock -->
+  <nav class="hud-glass cam-dock" aria-label="Camera View Dock">
+    <span class="dock-label">Camera</span>
+    <button type="button" class="cam cam-primary" data-view="vilniaus_3dgs">Vilniaus g. 3DGS</button>
+    <button type="button" class="cam is-active" data-view="overview">Overview 3D</button>
+    <button type="button" class="cam" data-view="cathedral">Cathedral Sq</button>
+    <button type="button" class="cam" data-view="cbd">Konstitucijos CBD</button>
+    <button type="button" class="cam" data-view="zaliasis">Žaliasis tiltas</button>
+    <button type="button" class="cam" data-view="top2d">Top-Down 2D</button>
+  </nav>
+
+  <!-- 4. Bottom-Left Status Pill + Compact Provenance Popover Trigger (Zero Overlap) -->
+  <div class="bottom-left-bar">
+    <div class="hud-glass status-bar tabular" id="status">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="status-text">Loading live GeoParquet exports…</span>
     </div>
 
-    <div class="sec">Camera Views</div>
-    <div class="cam-grid">
-      <button class="cam" data-view="overview">Overview 3D</button>
-      <button class="cam" data-view="zaliasis">Žaliasis tiltas</button>
-      <button class="cam" data-view="cbd">Konstitucijos CBD</button>
-      <button class="cam" data-view="cathedral">Cathedral Sq</button>
-      <button class="cam" data-view="lukiskes">Lukiškės (4K test)</button>
-      <button class="cam" data-view="top2d">Top-Down 2D</button>
-    </div>
-
-    <div class="sec">Local 3DGS .spz Preview</div>
-    <div id="local-spz-box" style="font-size:11.5px;color:#94a3b8;">Checking local drills…</div>
-
-    <div class="sec">Open Data Attribution</div>
-    <div id="data-attribution" style="font-size:10.5px;line-height:1.38;color:#94a3b8;">
-      <strong>Core (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none;">CC BY 4.0</a>):</strong> Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025; GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA; RC VĮ Registrų centras; GTFS <a href="https://data.gov.lt/datasets/1929/" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none;">Lietuvos transporto saugos administracija (LTSA) / visimarsrutai.lt</a>.<br />
-      <strong>Companion (CC-BY-SA-4.0):</strong> Panoramax Contributors (segregated from CC BY 4.0 core) · <a href="data/manifest.json" target="_blank" rel="noopener" style="color:#38bdf8;text-decoration:none;">Provenance manifest ↗</a>
-    </div>
+    <details class="attr-chip" id="attr-popover-wrap">
+      <summary class="hud-glass">CC BY 4.0 · Provenance ↗</summary>
+      <div class="hud-glass attr-popover">
+        <strong>Core (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>):</strong> Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025; GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA; RC VĮ Registrų centras; GTFS <a href="https://data.gov.lt/datasets/1929/" target="_blank" rel="noopener">LTSA / visimarsrutai.lt</a>.<br />
+        <strong>Companion (CC-BY-SA-4.0):</strong> Panoramax Contributors · <a href="data/manifest.json" target="_blank" rel="noopener">Provenance manifest ↗</a>
+      </div>
+    </details>
   </div>
-
-  <div class="status-bar" id="status">Loading live GeoParquet exports…</div>
 
   <script>
     const VIEWS = {
-      overview:  { center: [25.2796, 54.6904], zoom: 15.1, pitch: 54, bearing: -18 },
-      zaliasis:  { center: [25.2803, 54.6922], zoom: 16.6, pitch: 60, bearing: 14 },
-      cbd:       { center: [25.2768, 54.6948], zoom: 16.5, pitch: 58, bearing: -28 },
-      cathedral: { center: [25.2868, 54.6860], zoom: 16.4, pitch: 55, bearing: 20 },
-      lukiskes:  { center: [25.2718, 54.6913], zoom: 16.8, pitch: 60, bearing: 145 },
-      top2d:     { center: [25.2796, 54.6900], zoom: 14.8, pitch: 0, bearing: 0 }
+      vilniaus_3dgs: { center: [25.2795, 54.6865], zoom: 17.0, pitch: 58, bearing: -14 },
+      overview:      { center: [25.2796, 54.6884], zoom: 15.3, pitch: 54, bearing: -16 },
+      cathedral:     { center: [25.2868, 54.6860], zoom: 16.4, pitch: 55, bearing: 20 },
+      cbd:           { center: [25.2768, 54.6948], zoom: 16.5, pitch: 58, bearing: -28 },
+      zaliasis:      { center: [25.2803, 54.6922], zoom: 16.6, pitch: 60, bearing: 14 },
+      top2d:         { center: [25.2796, 54.6900], zoom: 14.8, pitch: 0, bearing: 0 }
     };
+
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+    function safeHttpsUrl(url) {
+      if (typeof url !== 'string' || !url.trim()) return null;
+      try {
+        const u = new URL(url.trim());
+        return u.protocol === 'https:' ? u.href : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function safeViewerUrl(url, scanId) {
+      const fallback = scanId ? `spz.html?scan=${encodeURIComponent(String(scanId))}` : 'spz.html';
+      if (typeof url !== 'string' || !url.trim()) return fallback;
+      const cleaned = url.trim().replace(/^\/+/, '');
+      if (/^spz\.html(\?[a-zA-Z0-9_=&%.-]+)?$/.test(cleaned)) return cleaned;
+      return fallback;
+    }
+
+    function isValidWgs84Pair(pair) {
+      return Array.isArray(pair) && pair.length === 2
+        && typeof pair[0] === 'number' && typeof pair[1] === 'number'
+        && Number.isFinite(pair[0]) && Number.isFinite(pair[1])
+        && pair[0] >= -180 && pair[0] <= 180 && pair[1] >= -90 && pair[1] <= 90;
+    }
+
+    function validPathCoords(path) {
+      if (!Array.isArray(path) || path.length < 2) return null;
+      const pts = path.filter(isValidWgs84Pair);
+      return pts.length >= 2 ? pts : null;
+    }
+
+    function scanAnchorPoint(scan) {
+      const path = validPathCoords(scan.path_wgs84);
+      if (path) {
+        const mid = Math.floor(path.length / 2);
+        return path[mid];
+      }
+      if (isValidWgs84Pair(scan.gps_prior_wgs84)) return scan.gps_prior_wgs84;
+      return null;
+    }
+
+    function scanShortLabel(scan) {
+      const raw = String(scan.title || scan.scan_id || '3DGS Scan').trim();
+      const streetMatch = raw.match(/^([A-Za-zĄČĘĖĮŠŲŪŽąčęėįšųūž0-9 .-]+?\b(?:g\.|pr\.|al\.|skg\.|a\.))/);
+      if (streetMatch && streetMatch[1].length <= 22) return `3DGS · ${streetMatch[1]}`;
+      const short = raw.length > 20 ? `${raw.slice(0, 19).trim()}…` : raw;
+      return `3DGS · ${short}`;
+    }
+
+    function formatCompactPoints(n) {
+      const num = Number(n);
+      if (!Number.isFinite(num) || num <= 0) return '';
+      if (num >= 1e6) return `${(num / 1e6).toFixed(2)}M Gaussians`;
+      if (num >= 1e3) return `${Math.round(num / 1e3)}k Gaussians`;
+      return `${num} Gaussians`;
+    }
+
+    // Panel collapse controls + responsive narrow-screen default collapse (< 900px)
+    const layersAside = document.getElementById('hud-layers');
+    const layersBody = document.getElementById('layers-drawer-body');
+    const btnToggleLayers = document.getElementById('btn-toggle-layers');
+    const spotlightPanel = document.getElementById('hud-spotlight');
+    const spotlightBody = document.getElementById('spotlight-body');
+    const btnToggleSpotlight = document.getElementById('btn-toggle-spotlight');
+
+    function isNarrowViewport() {
+      return Boolean(window.matchMedia && window.matchMedia('(max-width: 900px)').matches);
+    }
+
+    function setLayersCollapsed(collapsed) {
+      layersBody.hidden = collapsed;
+      layersAside.classList.toggle('is-collapsed', collapsed);
+      btnToggleLayers.textContent = collapsed ? 'Show' : 'Hide';
+      btnToggleLayers.setAttribute('aria-expanded', String(!collapsed));
+      if (!collapsed && isNarrowViewport()) setSpotlightCollapsed(true);
+    }
+
+    function setSpotlightCollapsed(collapsed) {
+      spotlightBody.hidden = collapsed;
+      spotlightPanel.classList.toggle('is-collapsed', collapsed);
+      btnToggleSpotlight.textContent = collapsed ? 'Show' : 'Hide';
+      btnToggleSpotlight.setAttribute('aria-expanded', String(!collapsed));
+      if (!collapsed && isNarrowViewport()) setLayersCollapsed(true);
+    }
+
+    btnToggleLayers.addEventListener('click', () => setLayersCollapsed(!layersBody.hidden));
+    btnToggleSpotlight.addEventListener('click', () => setSpotlightCollapsed(!spotlightPanel.classList.contains('is-collapsed')));
+
+    if (isNarrowViewport()) {
+      setLayersCollapsed(true);
+    }
+
+    const attrPopoverWrap = document.getElementById('attr-popover-wrap');
+    document.addEventListener('click', (ev) => {
+      if (attrPopoverWrap && attrPopoverWrap.open && !attrPopoverWrap.contains(ev.target)) {
+        attrPopoverWrap.open = false;
+      }
+    });
 
     const map = new maplibregl.Map({
       container: 'map',
@@ -203,23 +1077,15 @@
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 
-    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     const IS_LOCAL_SERVER = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
     const LIVE_API_PARAM = new URLSearchParams(window.location.search).get('liveApi');
     const LIVE_TRANSIT_URL = (LIVE_API_PARAM && /^https:\/\//.test(LIVE_API_PARAM))
       ? LIVE_API_PARAM
       : (IS_LOCAL_SERVER ? '/api/live-transit.geojson' : null);
+    let liveTransitTimer = null;
 
     async function loadLiveTransit() {
-      if (!LIVE_TRANSIT_URL) {
-        const cnt = document.getElementById('cnt-live');
-        const cb = document.getElementById('lyr-live');
-        cnt.textContent = 'local only';
-        cb.checked = false;
-        cb.disabled = true;
-        cb.closest('label').title = 'Live stops.lt GPS lacks browser CORS headers — run pipeline.serve_viewer locally or pass ?liveApi=https://<worker>';
-        return;
-      }
+      if (!LIVE_TRANSIT_URL) return;
       try {
         const resp = await fetch(LIVE_TRANSIT_URL);
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -227,665 +1093,912 @@
         const src = map.getSource('live-transit');
         if (src) src.setData(gj);
         document.getElementById('cnt-live').textContent = gj.features.length;
-      } catch (e) {
-        document.getElementById('cnt-live').textContent = 'off';
+      } catch (_) {
+        document.getElementById('cnt-live').textContent = 'err';
       }
     }
 
     map.on('load', async () => {
-      const [buildings, stops, pano, overlays] = await Promise.all([
-        fetch('data/buildings.geojson').then(r => r.json()),
-        fetch('data/transit_stops.geojson').then(r => r.json()),
-        fetch('data/panoramax.geojson').then(r => r.json()),
-        fetch('data/overlays.json').then(r => r.json())
-      ]);
+      try {
+        const emptyFc = { type: 'FeatureCollection', features: [] };
+        const [buildings, stops, pano, overlays] = await Promise.all([
+          fetch('data/buildings.geojson').then(r => { if (!r.ok) throw new Error('buildings HTTP ' + r.status); return r.json(); }),
+          fetch('data/transit_stops.geojson').then(r => (r.ok ? r.json() : emptyFc)).catch(() => emptyFc),
+          fetch('data/panoramax.geojson').then(r => (r.ok ? r.json() : emptyFc)).catch(() => emptyFc),
+          fetch('data/overlays.json').then(r => { if (!r.ok) throw new Error('overlays HTTP ' + r.status); return r.json(); })
+        ]);
 
-      document.getElementById('cnt-buildings').textContent = buildings.features.length;
-      document.getElementById('cnt-stops').textContent = stops.features.length;
-      document.getElementById('cnt-pano').textContent = pano.features.length;
+        document.getElementById('cnt-buildings').textContent = buildings.features.length;
+        document.getElementById('cnt-stops').textContent = stops.features.length;
+        document.getElementById('cnt-pano').textContent = pano.features.length;
+        document.getElementById('ref-summary-sub').textContent =
+          `GTFS ${stops.features.length} · Panoramax ${pano.features.length} · ID Vilnius I3S · Legend`;
 
-      const lidarHeightCount = buildings.features.filter(f => f.properties && f.properties.height_source === 'lidar_dr_lt').length;
-      if (lidarHeightCount > 0) {
-        const noticeEl = document.getElementById('height-notice');
-        noticeEl.style.background = 'rgba(16, 185, 129, 0.14)';
-        noticeEl.style.borderColor = 'rgba(16, 185, 129, 0.38)';
-        noticeEl.innerHTML = `<strong>3D heights (Lidar_DR_LT 2025):</strong> ${lidarHeightCount} / ${buildings.features.length} GRPK buildings extruded from airborne LiDAR (LAS07 roof p90 − ground · Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025; GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA via <a href="https://www.geoportal.lt/" target="_blank" rel="noopener" style="color:#34d399;text-decoration:none;">geoportal.lt</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener" style="color:#34d399;text-decoration:none;">CC BY 4.0</a>).`;
-      }
+        const lidarHeightCount = buildings.features.filter(f => f.properties && f.properties.height_source === 'lidar_dr_lt').length;
+        document.getElementById('lidar-height-sub').textContent = lidarHeightCount > 0
+          ? `${lidarHeightCount} LiDAR heights`
+          : 'Estimated heights (pending LiDAR)';
 
-      // Pilot tile boundary
-      map.addSource('pilot-tile', { type: 'geojson', data: overlays.pilot_tile });
-      map.addLayer({
-        id: 'pilot-tile-line', type: 'line', source: 'pilot-tile',
-        paint: { 'line-color': '#38bdf8', 'line-width': 2, 'line-dasharray': [4, 3], 'line-opacity': 0.85 }
-      });
-
-      // GRPK 3D buildings (LoD1 base layer + fallback layer keeping uncovered buildings visible when LoD2.2 is on)
-      const BUILDING_COLOR_EXPR = [
-        'match', ['get', 'rc_use_title'],
-        'Multi-apartment', '#60a5fa',
-        'Administrative', '#818cf8',
-        'Culture', '#f472b6',
-        'Culture and education', '#f472b6',
-        'Trade', '#fb923c',
-        'Hotels', '#fbbf24',
-        'Science', '#34d399',
-        'Religious', '#c084fc',
-        '#475569'
-      ];
-      map.addSource('buildings', { type: 'geojson', data: buildings });
-      map.addLayer({
-        id: 'buildings-3d', type: 'fill-extrusion', source: 'buildings',
-        paint: {
-          'fill-extrusion-color': BUILDING_COLOR_EXPR,
-          'fill-extrusion-height': ['get', 'est_height_m'],
-          'fill-extrusion-base': 0,
-          'fill-extrusion-opacity': 0.84
-        }
-      });
-      const uncoveredLod2Ids = (overlays.lod2_mesh && Array.isArray(overlays.lod2_mesh.uncovered_building_ids))
-        ? overlays.lod2_mesh.uncovered_building_ids
-        : [];
-      map.addLayer({
-        id: 'buildings-3d-lod2-fallback', type: 'fill-extrusion', source: 'buildings',
-        filter: ['in', ['get', 'building_id'], ['literal', uncoveredLod2Ids]],
-        layout: { visibility: 'none' },
-        paint: {
-          'fill-extrusion-color': BUILDING_COLOR_EXPR,
-          'fill-extrusion-height': ['get', 'est_height_m'],
-          'fill-extrusion-base': 0,
-          'fill-extrusion-opacity': 0.84
-        }
-      });
-
-      // Sample scan footprint placeholder
-      map.addSource('sample-scan', { type: 'geojson', data: overlays.sample_scan });
-      map.addLayer({
-        id: 'sample-scan-fill', type: 'fill', source: 'sample-scan',
-        paint: { 'fill-color': '#a855f7', 'fill-opacity': 0.22 }
-      });
-      map.addLayer({
-        id: 'sample-scan-line', type: 'line', source: 'sample-scan',
-        paint: { 'line-color': '#c084fc', 'line-width': 2.5, 'line-dasharray': [3, 2] }
-      });
-
-      // Sample proposal PR overlay (Žaliasis tiltas tram interchange)
-      map.addSource('proposal', { type: 'geojson', data: overlays.proposal });
-      map.addLayer({
-        id: 'proposal-volume', type: 'fill-extrusion', source: 'proposal',
-        filter: ['==', ['get', 'kind'], 'clip_volume'],
-        paint: { 'fill-extrusion-color': '#10b981', 'fill-extrusion-height': ['get', 'height_m'], 'fill-extrusion-opacity': 0.42 }
-      });
-      map.addLayer({
-        id: 'proposal-corridor', type: 'line', source: 'proposal',
-        filter: ['==', ['get', 'kind'], 'corridor'],
-        paint: { 'line-color': '#10b981', 'line-width': 5, 'line-opacity': 0.9 }
-      });
-
-      // Panoramax street imagery points
-      map.addSource('panoramax', { type: 'geojson', data: pano });
-      map.addLayer({
-        id: 'pano-pts', type: 'circle', source: 'panoramax',
-        paint: {
-          'circle-color': '#f59e0b',
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 3, 17, 6],
-          'circle-stroke-color': '#0f172a',
-          'circle-stroke-width': 1.2,
-          'circle-opacity': 0.92
-        }
-      });
-
-      // GTFS transit stops
-      map.addSource('stops', { type: 'geojson', data: stops });
-      map.addLayer({
-        id: 'stops-pts', type: 'circle', source: 'stops',
-        paint: {
-          'circle-color': '#22d3ee',
-          'circle-radius': ['interpolate', ['linear'], ['get', 'route_count'], 1, 5, 25, 11],
-          'circle-stroke-color': '#083344',
-          'circle-stroke-width': 2,
-          'circle-opacity': 0.95
-        }
-      });
-
-      // Live Vilnius buses/trolleybuses
-      map.addSource('live-transit', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-      map.addLayer({
-        id: 'live-pts', type: 'circle', source: 'live-transit',
-        paint: {
-          'circle-color': ['match', ['get', 'kind'], 'trolleybus', '#ef4444', '#22c55e'],
-          'circle-radius': 6.5,
-          'circle-stroke-color': '#ffffff',
-          'circle-stroke-width': 1.5
-        }
-      });
-      await loadLiveTransit();
-      if (LIVE_TRANSIT_URL) setInterval(loadLiveTransit, 10000);
-
-      // Click popups
-      const bindPopup = (layerId, renderHtml) => {
-        map.on('click', layerId, (e) => {
-          const f = e.features && e.features[0];
-          if (!f) return;
-          new maplibregl.Popup({ offset: 12 }).setLngLat(e.lngLat).setHTML(renderHtml(f.properties)).addTo(map);
+        // Pilot tile 2.1 km² coverage boundary
+        map.addSource('pilot-tile', { type: 'geojson', data: overlays.pilot_tile });
+        map.addLayer({
+          id: 'pilot-tile-line', type: 'line', source: 'pilot-tile',
+          paint: { 'line-color': '#38bdf8', 'line-width': 2, 'line-dasharray': [4, 3], 'line-opacity': 0.78 }
         });
-        map.on('mouseenter', layerId, () => { map.getCanvas().style.cursor = 'pointer'; });
-        map.on('mouseleave', layerId, () => { map.getCanvas().style.cursor = ''; });
-      };
 
-      bindPopup('buildings-3d', p => `
-        <div class="pop-title">${esc(p.rc_use_title)}</div>
-        <div class="pop-kv"><b>Building ID</b><span>${esc(p.building_id)}</span></div>
-        <div class="pop-kv"><b>Footprint</b><span>${esc(p.footprint_area_m2)} m²</span></div>
-        <div class="pop-kv"><b>Exterior Walls</b><span>${esc(p.wall_count)}</span></div>
-        <div class="pop-kv"><b>Dwellings</b><span>${esc(p.number_of_dwellings ?? '—')}</span></div>
-        ${p.height_source === 'lidar_dr_lt'
-          ? `<div class="pop-kv"><b>Height (Lidar_DR_LT)</b><span>${esc(p.height_m)} m</span></div>
-             <div class="pop-kv"><b>Roof p90 / Ground</b><span>${esc(p.z_roof_p90_las07_m)} / ${esc(p.z_ground_las07_m)} m LAS07</span></div>
-             <div class="pop-kv"><b>LiDAR Roof Pts</b><span>${esc(p.lidar_point_count)}</span></div>`
-          : `<div class="pop-kv"><b>Height</b><span>~${esc(p.est_height_m)} m (${p.height_source === 'estimated_from_rc_use' ? 'est. · no LiDAR roof pts' : 'est. pending LiDAR'})</span></div>`}
-      `);
-
-      bindPopup('stops-pts', p => `
-        <div class="pop-title">🚏 ${esc(p.stop_name)}</div>
-        <div class="pop-kv"><b>Stop ID</b><span>${esc(p.stop_id)}</span></div>
-        <div class="pop-kv"><b>Routes (${esc(p.route_count)})</b><span>${esc(p.routes_csv)}</span></div>
-        <div class="pop-kv"><b>Scheduled events</b><span>${esc(p.scheduled_stop_events)}</span></div>
-      `);
-
-      bindPopup('live-pts', p => `
-        <div class="pop-title">${p.kind === 'trolleybus' ? '🚎 Trolleybus' : '🚌 Bus'} ${esc(p.route)}</div>
-        <div class="pop-kv"><b>Destination</b><span>${esc(p.destination)}</span></div>
-        <div class="pop-kv"><b>Speed</b><span>${esc(p.speed_kmh)} km/h</span></div>
-        <div class="pop-kv"><b>Vehicle #</b><span>${esc(p.vehicle_no)}</span></div>
-      `);
-
-      bindPopup('pano-pts', p => `
-        <div class="pop-title">📷 Panoramax Photo</div>
-        <div class="pop-kv"><b>Captured</b><span>${esc(p.captured_at)}</span></div>
-        <div class="pop-kv"><b>Producer</b><span>${esc(p.producer)}</span></div>
-        <div class="pop-kv"><b>License</b><span>${esc(p.license)}</span></div>
-        <div class="pop-kv"><b>Azimuth</b><span>${esc(p.azimuth_deg ?? '—')}°</span></div>
-        ${p.asset_hd_url ? `<img class="pop-img" src="${esc(p.asset_hd_url)}" alt="Panoramax street view" /><a class="pop-link" href="${esc(p.asset_hd_url)}" target="_blank" rel="noopener">Open full HD image ↗</a>` : ''}
-      `);
-
-      bindPopup('proposal-volume', p => `
-        <div class="pop-title">✨ ${esc(p.title)}</div>
-        <p style="margin:4px 0;color:#cbd5e1;line-height:1.35">${esc(p.summary)}</p>
-        <div class="pop-kv"><b>Clip Z (LAS07)</b><span>${esc(p.z_min_m)}–${esc(p.z_max_m)} m</span></div>
-      `);
-
-      bindPopup('sample-scan-fill', p => `
-        <div class="pop-title">📦 Sample Scan Slot</div>
-        <div class="pop-kv"><b>Scan ID</b><span>${esc(p.scan_id)}</span></div>
-        <div class="pop-kv"><b>Method</b><span>${esc(p.capture_method)}</span></div>
-        <div class="pop-kv"><b>Status</b><span>Placeholder until real .spz + LiDAR</span></div>
-      `);
-
-      // Layer toggles
-      const toggleMap = {
-        'lyr-buildings': ['buildings-3d'],
-        'lyr-stops': ['stops-pts'],
-        'lyr-live': ['live-pts'],
-        'lyr-pano': ['pano-pts'],
-        'lyr-proposal': ['proposal-volume', 'proposal-corridor'],
-        'lyr-scan': ['sample-scan-fill', 'sample-scan-line']
-      };
-      for (const [id, layers] of Object.entries(toggleMap)) {
-        document.getElementById(id).addEventListener('change', (e) => {
-          const vis = e.target.checked ? 'visible' : 'none';
-          for (const lid of layers) map.setLayoutProperty(lid, 'visibility', vis);
-        });
-      }
-
-      // Optional live-streamed OGC I3S read-only layers (off by default, lazy-mounted on toggle)
-      const I3S_DEFS = {
-        pastatai: {
-          checkboxId: 'lyr-i3s-pastatai',
-          countId: 'cnt-i3s-pastatai',
-          url: 'https://opencity.idvilnius.lt/server/rest/services/Hosted/Pastatai_3D/SceneServer/layers/0',
-          opacity: 0.92,
-          color: null,
-        },
-        bp2021: {
-          checkboxId: 'lyr-i3s-bp2021',
-          countId: 'cnt-i3s-bp2021',
-          url: 'https://opencity.idvilnius.lt/server/rest/services/Hosted/BP_2021_pagal_maksimalu_aukstinguma_3D/SceneServer/layers/0',
-          opacity: 0.22,
-          color: [251, 113, 133, 90],
-        },
-        projektiniai: {
-          checkboxId: 'lyr-i3s-projektiniai',
-          countId: 'cnt-i3s-projektiniai',
-          url: 'https://opencity.idvilnius.lt/server/rest/services/Hosted/Projektiniai_pasiulymai_3D/SceneServer/layers/0',
-          opacity: 0.95,
-          color: null,
-        },
-      };
-
-      const i3sEnabled = { pastatai: false, bp2021: false, projektiniai: false };
-      const i3sTileCounts = { pastatai: 0, bp2021: 0, projektiniai: 0 };
-      const i3sErrors = {};
-      let i3sZShiftM = -95;
-      let deckOverlay = null;
-      const i3sZWrap = document.getElementById('i3s-z-wrap');
-      const i3sZSlider = document.getElementById('i3s-z-slider');
-      const i3sZVal = document.getElementById('i3s-z-val');
-
-      // Open CC BY 4.0 LoD2.2 pitched-roof mesh (reconstructed via 3DBAG roofer from 2025 Lidar_DR_LT + GRPK)
-      const OVL2_PALETTE = [
-        [208, 112, 82, 255],   // 0: pitched/slanted roof (warm terracotta)
-        [124, 141, 166, 255],  // 1: flat roof (architectural slate)
-        [96, 165, 250, 255],   // 2: wall - Multi-apartment
-        [129, 140, 248, 255],  // 3: wall - Administrative
-        [244, 114, 182, 255],  // 4: wall - Culture
-        [251, 146, 60, 255],   // 5: wall - Trade
-        [251, 191, 36, 255],   // 6: wall - Hotels
-        [52, 211, 153, 255],   // 7: wall - Science
-        [192, 132, 252, 255],  // 8: wall - Religious
-        [100, 116, 139, 255],  // 9: wall - Other/Unmapped
-      ];
-      const lod2Checkbox = document.getElementById('lyr-lod2');
-      const lod2CountEl = document.getElementById('cnt-lod2');
-      let lod2Enabled = false;
-      let lod2Decoded = null;
-      let lod2Loading = false;
-      let lod2ActiveInOverlay = false;
-      let lod2Rendered = false;
-      let lod2RenderError = null;
-      if (!overlays.lod2_mesh) {
-        lod2Checkbox.disabled = true;
-        lod2CountEl.textContent = 'n/a';
-      }
-
-      function syncLod2BaseVisibility() {
-        const active = lod2Enabled && lod2ActiveInOverlay && lod2Rendered && !lod2RenderError;
-        map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', active ? 0.01 : 0.84);
-        map.setLayoutProperty(
-          'buildings-3d-lod2-fallback',
-          'visibility',
-          active && uncoveredLod2Ids.length > 0 && document.getElementById('lyr-buildings').checked ? 'visible' : 'none'
-        );
-        window.__LOD2_STATE__ = {
-          enabled: lod2Enabled,
-          loaded: Boolean(lod2Decoded),
-          mounted: lod2ActiveInOverlay,
-          rendered: active,
-          renderError: lod2RenderError,
-          triangles: lod2Decoded ? lod2Decoded.nTris : 0,
-          buckets: lod2Decoded ? lod2Decoded.buckets.length : 0,
-          uncoveredFallbackCount: uncoveredLod2Ids.length,
-        };
-      }
-
-      function handleDeckError(err, layer) {
-        const lid = layer && layer.id ? String(layer.id) : '';
-        console.error('[deck.gl]', lid || 'global', err);
-        const isLod2Err = lid.startsWith('open-lod2-') || (!lid && lod2ActiveInOverlay);
-        if (isLod2Err && lod2ActiveInOverlay) {
-          lod2RenderError = String(err || 'render error');
-          lod2Rendered = false;
-          lod2ActiveInOverlay = false;
-          lod2CountEl.textContent = 'render err';
-          // Remove only open-lod2-* layers while preserving independently enabled I3S layers.
-          rebuildDeckLayers();
-        }
-      }
-
-      function ensureDeckOverlay() {
-        if (!deckOverlay) {
-          const effects = [];
-          if (window.deck.LightingEffect && window.deck.AmbientLight && window.deck.DirectionalLight) {
-            effects.push(new window.deck.LightingEffect({
-              ambientLight: new window.deck.AmbientLight({ color: [230, 238, 252], intensity: 0.72 }),
-              dirLight1: new window.deck.DirectionalLight({ color: [255, 248, 236], intensity: 1.05, direction: [-1, -2, -3] }),
-              dirLight2: new window.deck.DirectionalLight({ color: [165, 200, 255], intensity: 0.45, direction: [2, 1, -2] }),
-            }));
+        // GRPK 3D buildings (LoD1 base layer + fallback layer keeping uncovered buildings visible when LoD2.2 is on)
+        const BUILDING_COLOR_EXPR = [
+          'match', ['get', 'rc_use_title'],
+          'Multi-apartment', '#60a5fa',
+          'Administrative', '#818cf8',
+          'Culture', '#f472b6',
+          'Culture and education', '#f472b6',
+          'Trade', '#fb923c',
+          'Hotels', '#fbbf24',
+          'Science', '#34d399',
+          'Religious', '#c084fc',
+          '#475569'
+        ];
+        map.addSource('buildings', { type: 'geojson', data: buildings });
+        map.addLayer({
+          id: 'buildings-3d', type: 'fill-extrusion', source: 'buildings',
+          paint: {
+            'fill-extrusion-color': BUILDING_COLOR_EXPR,
+            'fill-extrusion-height': ['get', 'est_height_m'],
+            'fill-extrusion-base': 0,
+            'fill-extrusion-opacity': 0.84
           }
-          const overlay = new window.deck.MapboxOverlay({
-            interleaved: false,
-            effects,
-            layers: [],
-            onError: (err, layer) => handleDeckError(err, layer),
-            onAfterRender: () => {
-              if (lod2Enabled && lod2ActiveInOverlay && !lod2RenderError && !lod2Rendered) {
-                lod2Rendered = true;
-                syncLod2BaseVisibility();
-              }
-            },
-          });
-          map.addControl(overlay);
-          deckOverlay = overlay;
-          window.__DECK_OVERLAY__ = overlay;
-        }
-        return deckOverlay;
-      }
+        });
+        const uncoveredLod2Ids = (overlays.lod2_mesh && Array.isArray(overlays.lod2_mesh.uncovered_building_ids))
+          ? overlays.lod2_mesh.uncovered_building_ids
+          : [];
+        map.addLayer({
+          id: 'buildings-3d-lod2-fallback', type: 'fill-extrusion', source: 'buildings',
+          filter: ['in', ['get', 'building_id'], ['literal', uncoveredLod2Ids]],
+          layout: { visibility: 'none' },
+          paint: {
+            'fill-extrusion-color': BUILDING_COLOR_EXPR,
+            'fill-extrusion-height': ['get', 'est_height_m'],
+            'fill-extrusion-base': 0,
+            'fill-extrusion-opacity': 0.84
+          }
+        });
 
-      async function loadOvl2Mesh(url) {
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        let buf = await resp.arrayBuffer();
-        if (buf.byteLength < 2) throw new Error('Truncated OVL2 mesh');
-        const peek = new Uint8Array(buf, 0, 2);
-        if (peek[0] === 0x1f && peek[1] === 0x8b) {
-          const ds = new DecompressionStream('gzip');
-          buf = await new Response(new Blob([buf]).stream().pipeThrough(ds)).arrayBuffer();
-        }
-        if (buf.byteLength < 40) throw new Error('Truncated OVL2 header');
-        const dv = new DataView(buf);
-        const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
-        const version = dv.getUint32(4, true);
-        if (magic !== 'OVL2' || version !== 1) throw new Error('Invalid OVL2 mesh');
-        const nVerts = dv.getUint32(8, true);
-        const nTris = dv.getUint32(12, true);
-        const originLon = dv.getFloat64(16, true);
-        const originLat = dv.getFloat64(24, true);
-        const xyScale = dv.getFloat32(32, true);
-        const zScale = dv.getFloat32(36, true);
-        if (nVerts === 0 || nTris === 0) throw new Error('Empty OVL2 mesh');
-        if (!Number.isFinite(originLon) || !Number.isFinite(originLat) || !Number.isFinite(xyScale) || !Number.isFinite(zScale)) {
-          throw new Error('Non-finite OVL2 header');
-        }
-        if (originLon < -180 || originLon > 180 || originLat < -85.051129 || originLat > 85.051129) {
-          throw new Error('Invalid OVL2 origin');
-        }
-        if (xyScale <= 0 || zScale <= 0) throw new Error('Invalid OVL2 scale');
+        // Reference companion layers (off by default inside closed Reference & Official Compare drawer)
+        map.addSource('panoramax', { type: 'geojson', data: pano });
+        map.addLayer({
+          id: 'pano-pts', type: 'circle', source: 'panoramax',
+          layout: { visibility: 'none' },
+          paint: {
+            'circle-color': '#f59e0b',
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 3, 17, 6],
+            'circle-stroke-color': '#0f172a',
+            'circle-stroke-width': 1.2,
+            'circle-opacity': 0.92
+          }
+        });
 
-        const pad = (4 - ((nVerts * 6) % 4)) % 4;
-        const expectedLen = 40 + nVerts * 6 + pad + nTris * 13;
-        if (buf.byteLength !== expectedLen) throw new Error('OVL2 byte length mismatch');
+        map.addSource('stops', { type: 'geojson', data: stops });
+        map.addLayer({
+          id: 'stops-pts', type: 'circle', source: 'stops',
+          layout: { visibility: 'none' },
+          paint: {
+            'circle-color': '#22d3ee',
+            'circle-radius': ['interpolate', ['linear'], ['get', 'route_count'], 1, 5, 25, 11],
+            'circle-stroke-color': '#083344',
+            'circle-stroke-width': 2,
+            'circle-opacity': 0.95
+          }
+        });
 
-        let off = 40;
-        const qxy = new Int16Array(buf, off, nVerts * 2); off += nVerts * 4;
-        const qz = new Uint16Array(buf, off, nVerts); off += nVerts * 2;
-        off += pad;
-        const tris = new Uint32Array(buf, off, nTris * 3); off += nTris * 12;
-        const mats = new Uint8Array(buf, off, nTris);
+        map.addSource('live-transit', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addLayer({
+          id: 'live-pts', type: 'circle', source: 'live-transit',
+          layout: { visibility: 'none' },
+          paint: {
+            'circle-color': ['match', ['get', 'kind'], 'trolleybus', '#ef4444', '#22c55e'],
+            'circle-radius': 6.5,
+            'circle-stroke-color': '#ffffff',
+            'circle-stroke-width': 1.5
+          }
+        });
 
-        // Validate indices/materials and count triangles per material bucket
-        const bucketCounts = new Uint32Array(OVL2_PALETTE.length);
-        for (let t = 0; t < nTris; t++) {
-          const m = mats[t];
-          if (m >= OVL2_PALETTE.length) throw new Error('OVL2 material index out of range');
-          bucketCounts[m]++;
-        }
-        const buckets = OVL2_PALETTE.map((rgba, m) => ({
-          mat: m,
-          rgba,
-          pos: new Float32Array(bucketCounts[m] * 9),
-          norm: new Float32Array(bucketCounts[m] * 9),
-          cursor: 0,
-        }));
-
-        for (let t = 0; t < nTris; t++) {
-          const i0 = tris[t * 3], i1 = tris[t * 3 + 1], i2 = tris[t * 3 + 2];
-          if (i0 >= nVerts || i1 >= nVerts || i2 >= nVerts) throw new Error('OVL2 triangle index out of bounds');
-          const x0 = qxy[i0 * 2] * xyScale, y0 = qxy[i0 * 2 + 1] * xyScale, z0 = qz[i0] * zScale;
-          const x1 = qxy[i1 * 2] * xyScale, y1 = qxy[i1 * 2 + 1] * xyScale, z1 = qz[i1] * zScale;
-          const x2 = qxy[i2 * 2] * xyScale, y2 = qxy[i2 * 2 + 1] * xyScale, z2 = qz[i2] * zScale;
-          const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
-          const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
-          let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-          const nl = Math.hypot(nx, ny, nz) || 1.0;
-          nx /= nl; ny /= nl; nz /= nl;
-
-          const b = buckets[mats[t]];
-          const c = b.cursor;
-          b.pos[c] = x0; b.pos[c + 1] = y0; b.pos[c + 2] = z0;
-          b.pos[c + 3] = x1; b.pos[c + 4] = y1; b.pos[c + 5] = z1;
-          b.pos[c + 6] = x2; b.pos[c + 7] = y2; b.pos[c + 8] = z2;
-          b.norm[c] = nx; b.norm[c + 1] = ny; b.norm[c + 2] = nz;
-          b.norm[c + 3] = nx; b.norm[c + 4] = ny; b.norm[c + 5] = nz;
-          b.norm[c + 6] = nx; b.norm[c + 7] = ny; b.norm[c + 8] = nz;
-          b.cursor = c + 9;
-        }
-        const activeBuckets = buckets
-          .filter(b => b.cursor > 0)
-          .map(b => ({
-            mat: b.mat,
-            rgba: b.rgba,
-            mesh: {
-              attributes: {
-                POSITION: { value: b.pos, size: 3 },
-                NORMAL: { value: b.norm, size: 3 },
-              },
-            },
-          }));
-        return { originLon, originLat, nVerts, nTris, buckets: activeBuckets };
-      }
-
-      function getI3SLoader() {
-        return (window.loaders && window.loaders.I3SLoader) || (window.deck && window.deck.I3SLoader) || null;
-      }
-
-      function rebuildDeckLayers() {
-        const activeKeys = Object.keys(I3S_DEFS).filter(k => i3sEnabled[k]);
-        i3sZWrap.style.display = activeKeys.length ? 'block' : 'none';
-        const lod2Layers = [];
-        const i3sLayers = [];
-
-        if (lod2Enabled && lod2Decoded && !lod2RenderError) {
-          if (!window.deck || !window.deck.MapboxOverlay || !window.deck.SimpleMeshLayer) {
-            lod2CountEl.textContent = 'loader err';
-            lod2ActiveInOverlay = false;
-            lod2Rendered = false;
-          } else {
-            try {
-              for (const b of lod2Decoded.buckets) {
-                lod2Layers.push(new window.deck.SimpleMeshLayer({
-                  id: `open-lod2-m${b.mat}`,
-                  data: [{ position: [0, 0, 0] }],
-                  coordinateSystem: window.deck.COORDINATE_SYSTEM.METER_OFFSETS,
-                  coordinateOrigin: [lod2Decoded.originLon, lod2Decoded.originLat, 0],
-                  mesh: b.mesh,
-                  getPosition: d => d.position,
-                  getColor: b.rgba,
-                  getOrientation: [0, 0, 0],
-                  material: { ambient: 0.38, diffuse: 0.62, shininess: 14 },
-                  pickable: false,
-                }));
-              }
-              lod2ActiveInOverlay = lod2Layers.length > 0;
-            } catch (err) {
-              lod2RenderError = String(err || 'layer init error');
-              lod2ActiveInOverlay = false;
-              lod2Rendered = false;
-              lod2CountEl.textContent = 'render err';
+        // Show Live Vilnius Transit row ONLY when a local proxy or explicit ?liveApi=https://... is active
+        const liveRow = document.getElementById('row-live-transit');
+        const liveCheckbox = document.getElementById('lyr-live');
+        if (LIVE_TRANSIT_URL) {
+          liveRow.hidden = false;
+          liveCheckbox.addEventListener('change', async (e) => {
+            const on = e.target.checked;
+            map.setLayoutProperty('live-pts', 'visibility', on ? 'visible' : 'none');
+            if (on) {
+              document.getElementById('cnt-live').textContent = '…';
+              await loadLiveTransit();
+              if (!liveTransitTimer) liveTransitTimer = setInterval(loadLiveTransit, 10000);
+            } else {
+              document.getElementById('cnt-live').textContent = 'off';
+              if (liveTransitTimer) { clearInterval(liveTransitTimer); liveTransitTimer = null; }
             }
-          }
-        } else {
-          lod2ActiveInOverlay = false;
-          lod2Rendered = false;
+          });
         }
 
-        if (activeKeys.length) {
-          const I3SLoaderObj = getI3SLoader();
-          if (!window.deck || !window.deck.MapboxOverlay || !window.deck.Tile3DLayer || !I3SLoaderObj) {
-            for (const k of activeKeys) document.getElementById(I3S_DEFS[k].countId).textContent = 'loader err';
-          } else {
-            for (const key of activeKeys) {
-              const def = I3S_DEFS[key];
-              const subProps = {
-                mesh: {
-                  material: { ambient: 0.45, diffuse: 0.65, shininess: 24 },
-                  ...(def.color ? { getColor: def.color } : {}),
-                },
-              };
-              i3sLayers.push(new window.deck.Tile3DLayer({
-                id: `i3s-${key}-${i3sZShiftM}`,
-                data: def.url,
-                loader: I3SLoaderObj,
-                opacity: def.opacity,
-                pickable: false,
-                loadOptions: {
-                  worker: false,
-                  i3s: {
-                    useDracoGeometry: false,
-                    useCompressedTextures: false,
-                    coordinateSystem: window.deck.COORDINATE_SYSTEM.LNGLAT_OFFSETS,
-                  },
-                },
-                _subLayerProps: subProps,
-                onTilesetLoad: () => {
-                  document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
-                  window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
-                },
-                onTileLoad: (tile) => {
-                  if (tile && tile.content && tile.content.cartographicOrigin) {
-                    if (tile.content._origZ === undefined) {
-                      tile.content._origZ = tile.content.cartographicOrigin[2];
-                    }
-                    tile.content.cartographicOrigin[2] = tile.content._origZ + i3sZShiftM;
-                  }
-                  i3sTileCounts[key] += 1;
-                  document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
-                  window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
-                },
-                onTileError: (_tile, _url, err) => {
-                  i3sErrors[key] = String(err || 'tile error');
-                },
+        // Processed 3DGS Scans on-map corridors + glowing endpoint dots
+        map.addSource('published-scans-corridors', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        map.addSource('published-scans-endpoints', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+
+        map.addLayer({
+          id: 'published-scans-glow', type: 'line', source: 'published-scans-corridors',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#a855f7', 'line-width': 15, 'line-blur': 8, 'line-opacity': 0.45 }
+        });
+        map.addLayer({
+          id: 'published-scans-line', type: 'line', source: 'published-scans-corridors',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#c084fc', 'line-width': 4.5, 'line-opacity': 0.98 }
+        });
+        map.addLayer({
+          id: 'published-scans-hit', type: 'line', source: 'published-scans-corridors',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': '#a855f7', 'line-width': 22, 'line-opacity': 0 }
+        });
+        map.addLayer({
+          id: 'published-scans-dots', type: 'circle', source: 'published-scans-endpoints',
+          paint: {
+            'circle-color': '#f8fafc',
+            'circle-radius': 5,
+            'circle-stroke-color': '#a855f7',
+            'circle-stroke-width': 2.5
+          }
+        });
+
+        // Click popups for base & companion layers
+        const bindPopup = (layerId, renderHtml, shouldSkip) => {
+          map.on('click', layerId, (e) => {
+            if (shouldSkip && shouldSkip(e)) return;
+            const f = e.features && e.features[0];
+            if (!f) return;
+            new maplibregl.Popup({ offset: 12 }).setLngLat(e.lngLat).setHTML(renderHtml(f.properties)).addTo(map);
+          });
+          map.on('mouseenter', layerId, () => { map.getCanvas().style.cursor = 'pointer'; });
+          map.on('mouseleave', layerId, () => { map.getCanvas().style.cursor = ''; });
+        };
+
+        bindPopup('buildings-3d', p => `
+          <div class="pop-title">${esc(p.rc_use_title)}</div>
+          <div class="pop-kv"><b>Building ID</b><span>${esc(p.building_id)}</span></div>
+          <div class="pop-kv"><b>Footprint</b><span>${esc(p.footprint_area_m2)} m²</span></div>
+          <div class="pop-kv"><b>Exterior Walls</b><span>${esc(p.wall_count)}</span></div>
+          <div class="pop-kv"><b>Dwellings</b><span>${esc(p.number_of_dwellings ?? '—')}</span></div>
+          ${p.height_source === 'lidar_dr_lt'
+            ? `<div class="pop-kv"><b>Height (Lidar_DR_LT)</b><span>${esc(p.height_m)} m</span></div>
+               <div class="pop-kv"><b>Roof p90 / Ground</b><span>${esc(p.z_roof_p90_las07_m)} / ${esc(p.z_ground_las07_m)} m LAS07</span></div>
+               <div class="pop-kv"><b>LiDAR Roof Pts</b><span>${esc(p.lidar_point_count)}</span></div>`
+            : `<div class="pop-kv"><b>Height</b><span>~${esc(p.est_height_m)} m (${p.height_source === 'estimated_from_rc_use' ? 'est. · no LiDAR roof pts' : 'est. pending LiDAR'})</span></div>`}
+        `, (e) => Boolean(map.getLayer('published-scans-hit') && map.queryRenderedFeatures(e.point, { layers: ['published-scans-hit'] }).length));
+
+        bindPopup('stops-pts', p => `
+          <div class="pop-title">🚏 ${esc(p.stop_name)}</div>
+          <div class="pop-kv"><b>Stop ID</b><span>${esc(p.stop_id)}</span></div>
+          <div class="pop-kv"><b>Routes (${esc(p.route_count)})</b><span>${esc(p.routes_csv)}</span></div>
+          <div class="pop-kv"><b>Scheduled events</b><span>${esc(p.scheduled_stop_events)}</span></div>
+        `);
+
+        bindPopup('live-pts', p => `
+          <div class="pop-title">${p.kind === 'trolleybus' ? '🚎 Trolleybus' : '🚌 Bus'} ${esc(p.route)}</div>
+          <div class="pop-kv"><b>Destination</b><span>${esc(p.destination)}</span></div>
+          <div class="pop-kv"><b>Speed</b><span>${esc(p.speed_kmh)} km/h</span></div>
+          <div class="pop-kv"><b>Vehicle #</b><span>${esc(p.vehicle_no)}</span></div>
+        `);
+
+        bindPopup('pano-pts', p => {
+          const hdUrl = safeHttpsUrl(p.asset_hd_url);
+          return `
+            <div class="pop-title">📷 Panoramax Photo</div>
+            <div class="pop-kv"><b>Captured</b><span>${esc(p.captured_at)}</span></div>
+            <div class="pop-kv"><b>Producer</b><span>${esc(p.producer)}</span></div>
+            <div class="pop-kv"><b>License</b><span>${esc(p.license)}</span></div>
+            <div class="pop-kv"><b>Azimuth</b><span>${esc(p.azimuth_deg ?? '—')}°</span></div>
+            ${hdUrl ? `<img class="pop-img" src="${esc(hdUrl)}" alt="Panoramax street view" /><a class="pop-link" href="${esc(hdUrl)}" target="_blank" rel="noopener">Open full HD image ↗</a>` : ''}
+          `;
+        });
+
+        // Standard layer toggles
+        const toggleMap = {
+          'lyr-buildings': ['buildings-3d'],
+          'lyr-pilot-tile': ['pilot-tile-line'],
+          'lyr-stops': ['stops-pts'],
+          'lyr-pano': ['pano-pts']
+        };
+        for (const [id, layers] of Object.entries(toggleMap)) {
+          document.getElementById(id).addEventListener('change', (e) => {
+            const vis = e.target.checked ? 'visible' : 'none';
+            for (const lid of layers) map.setLayoutProperty(lid, 'visibility', vis);
+          });
+        }
+
+        // Optional live-streamed OGC I3S read-only layers (off by default, lazy-mounted on toggle)
+        const I3S_DEFS = {
+          pastatai: {
+            checkboxId: 'lyr-i3s-pastatai',
+            countId: 'cnt-i3s-pastatai',
+            url: 'https://opencity.idvilnius.lt/server/rest/services/Hosted/Pastatai_3D/SceneServer/layers/0',
+            opacity: 0.92,
+            color: null,
+          },
+          bp2021: {
+            checkboxId: 'lyr-i3s-bp2021',
+            countId: 'cnt-i3s-bp2021',
+            url: 'https://opencity.idvilnius.lt/server/rest/services/Hosted/BP_2021_pagal_maksimalu_aukstinguma_3D/SceneServer/layers/0',
+            opacity: 0.22,
+            color: [251, 113, 133, 90],
+          },
+          projektiniai: {
+            checkboxId: 'lyr-i3s-projektiniai',
+            countId: 'cnt-i3s-projektiniai',
+            url: 'https://opencity.idvilnius.lt/server/rest/services/Hosted/Projektiniai_pasiulymai_3D/SceneServer/layers/0',
+            opacity: 0.95,
+            color: null,
+          },
+        };
+
+        const i3sEnabled = { pastatai: false, bp2021: false, projektiniai: false };
+        const i3sTileCounts = { pastatai: 0, bp2021: 0, projektiniai: 0 };
+        const i3sErrors = {};
+        let i3sZShiftM = -95;
+        let deckOverlay = null;
+        const i3sZWrap = document.getElementById('i3s-z-wrap');
+        const i3sZSlider = document.getElementById('i3s-z-slider');
+        const i3sZVal = document.getElementById('i3s-z-val');
+
+        // Open CC BY 4.0 LoD2.2 pitched-roof mesh (reconstructed via 3DBAG roofer from 2025 Lidar_DR_LT + GRPK)
+        const OVL2_PALETTE = [
+          [208, 112, 82, 255],   // 0: pitched/slanted roof (warm terracotta)
+          [124, 141, 166, 255],  // 1: flat roof (architectural slate)
+          [96, 165, 250, 255],   // 2: wall - Multi-apartment
+          [129, 140, 248, 255],  // 3: wall - Administrative
+          [244, 114, 182, 255],  // 4: wall - Culture
+          [251, 146, 60, 255],   // 5: wall - Trade
+          [251, 191, 36, 255],   // 6: wall - Hotels
+          [52, 211, 153, 255],   // 7: wall - Science
+          [192, 132, 252, 255],  // 8: wall - Religious
+          [100, 116, 139, 255],  // 9: wall - Other/Unmapped
+        ];
+        const lod2Checkbox = document.getElementById('lyr-lod2');
+        const lod2CountEl = document.getElementById('cnt-lod2');
+        let lod2Enabled = false;
+        let lod2Decoded = null;
+        let lod2Loading = false;
+        let lod2ActiveInOverlay = false;
+        let lod2Rendered = false;
+        let lod2RenderError = null;
+        if (!overlays.lod2_mesh) {
+          lod2Checkbox.disabled = true;
+          lod2CountEl.textContent = 'n/a';
+        }
+
+        function syncLod2BaseVisibility() {
+          const active = lod2Enabled && lod2ActiveInOverlay && lod2Rendered && !lod2RenderError;
+          map.setPaintProperty('buildings-3d', 'fill-extrusion-opacity', active ? 0.01 : 0.84);
+          map.setLayoutProperty(
+            'buildings-3d-lod2-fallback',
+            'visibility',
+            active && uncoveredLod2Ids.length > 0 && document.getElementById('lyr-buildings').checked ? 'visible' : 'none'
+          );
+          window.__LOD2_STATE__ = {
+            enabled: lod2Enabled,
+            loaded: Boolean(lod2Decoded),
+            mounted: lod2ActiveInOverlay,
+            rendered: active,
+            renderError: lod2RenderError,
+            triangles: lod2Decoded ? lod2Decoded.nTris : 0,
+            buckets: lod2Decoded ? lod2Decoded.buckets.length : 0,
+            uncoveredFallbackCount: uncoveredLod2Ids.length,
+          };
+        }
+
+        function handleDeckError(err, layer) {
+          const lid = layer && layer.id ? String(layer.id) : '';
+          console.error('[deck.gl]', lid || 'global', err);
+          const isLod2Err = lid.startsWith('open-lod2-') || (!lid && lod2ActiveInOverlay);
+          if (isLod2Err && lod2ActiveInOverlay) {
+            lod2RenderError = String(err || 'render error');
+            lod2Rendered = false;
+            lod2ActiveInOverlay = false;
+            lod2CountEl.textContent = 'render err';
+            rebuildDeckLayers();
+          }
+        }
+
+        function ensureDeckOverlay() {
+          if (!deckOverlay) {
+            const effects = [];
+            if (window.deck.LightingEffect && window.deck.AmbientLight && window.deck.DirectionalLight) {
+              effects.push(new window.deck.LightingEffect({
+                ambientLight: new window.deck.AmbientLight({ color: [230, 238, 252], intensity: 0.72 }),
+                dirLight1: new window.deck.DirectionalLight({ color: [255, 248, 236], intensity: 1.05, direction: [-1, -2, -3] }),
+                dirLight2: new window.deck.DirectionalLight({ color: [165, 200, 255], intensity: 0.45, direction: [2, 1, -2] }),
               }));
             }
+            const overlay = new window.deck.MapboxOverlay({
+              interleaved: false,
+              effects,
+              layers: [],
+              onError: (err, layer) => handleDeckError(err, layer),
+              onAfterRender: () => {
+                if (lod2Enabled && lod2ActiveInOverlay && !lod2RenderError && !lod2Rendered) {
+                  lod2Rendered = true;
+                  syncLod2BaseVisibility();
+                }
+              },
+            });
+            map.addControl(overlay);
+            deckOverlay = overlay;
+            window.__DECK_OVERLAY__ = overlay;
           }
+          return deckOverlay;
         }
 
-        const layers = [...lod2Layers, ...i3sLayers];
-        if (!layers.length) {
-          if (deckOverlay) deckOverlay.setProps({ layers: [] });
-        } else if (window.deck && window.deck.MapboxOverlay) {
-          try {
-            ensureDeckOverlay().setProps({ layers });
-            map.triggerRepaint();
-          } catch (err) {
-            console.error('[deck.gl setProps]', err);
-            if (lod2ActiveInOverlay) {
-              lod2RenderError = String(err || 'overlay mount error');
+        async function loadOvl2Mesh(url) {
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          let buf = await resp.arrayBuffer();
+          if (buf.byteLength < 2) throw new Error('Truncated OVL2 mesh');
+          const peek = new Uint8Array(buf, 0, 2);
+          if (peek[0] === 0x1f && peek[1] === 0x8b) {
+            const ds = new DecompressionStream('gzip');
+            buf = await new Response(new Blob([buf]).stream().pipeThrough(ds)).arrayBuffer();
+          }
+          if (buf.byteLength < 40) throw new Error('Truncated OVL2 header');
+          const dv = new DataView(buf);
+          const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+          const version = dv.getUint32(4, true);
+          if (magic !== 'OVL2' || version !== 1) throw new Error('Invalid OVL2 mesh');
+          const nVerts = dv.getUint32(8, true);
+          const nTris = dv.getUint32(12, true);
+          const originLon = dv.getFloat64(16, true);
+          const originLat = dv.getFloat64(24, true);
+          const xyScale = dv.getFloat32(32, true);
+          const zScale = dv.getFloat32(36, true);
+          if (nVerts === 0 || nTris === 0) throw new Error('Empty OVL2 mesh');
+          if (!Number.isFinite(originLon) || !Number.isFinite(originLat) || !Number.isFinite(xyScale) || !Number.isFinite(zScale)) {
+            throw new Error('Non-finite OVL2 header');
+          }
+          if (originLon < -180 || originLon > 180 || originLat < -85.051129 || originLat > 85.051129) {
+            throw new Error('Invalid OVL2 origin');
+          }
+          if (xyScale <= 0 || zScale <= 0) throw new Error('Invalid OVL2 scale');
+
+          const pad = (4 - ((nVerts * 6) % 4)) % 4;
+          const expectedLen = 40 + nVerts * 6 + pad + nTris * 13;
+          if (buf.byteLength !== expectedLen) throw new Error('OVL2 byte length mismatch');
+
+          let off = 40;
+          const qxy = new Int16Array(buf, off, nVerts * 2); off += nVerts * 4;
+          const qz = new Uint16Array(buf, off, nVerts); off += nVerts * 2;
+          off += pad;
+          const tris = new Uint32Array(buf, off, nTris * 3); off += nTris * 12;
+          const mats = new Uint8Array(buf, off, nTris);
+
+          const bucketCounts = new Uint32Array(OVL2_PALETTE.length);
+          for (let t = 0; t < nTris; t++) {
+            const m = mats[t];
+            if (m >= OVL2_PALETTE.length) throw new Error('OVL2 material index out of range');
+            bucketCounts[m]++;
+          }
+          const buckets = OVL2_PALETTE.map((rgba, m) => ({
+            mat: m,
+            rgba,
+            pos: new Float32Array(bucketCounts[m] * 9),
+            norm: new Float32Array(bucketCounts[m] * 9),
+            cursor: 0,
+          }));
+
+          for (let t = 0; t < nTris; t++) {
+            const i0 = tris[t * 3], i1 = tris[t * 3 + 1], i2 = tris[t * 3 + 2];
+            if (i0 >= nVerts || i1 >= nVerts || i2 >= nVerts) throw new Error('OVL2 triangle index out of bounds');
+            const x0 = qxy[i0 * 2] * xyScale, y0 = qxy[i0 * 2 + 1] * xyScale, z0 = qz[i0] * zScale;
+            const x1 = qxy[i1 * 2] * xyScale, y1 = qxy[i1 * 2 + 1] * xyScale, z1 = qz[i1] * zScale;
+            const x2 = qxy[i2 * 2] * xyScale, y2 = qxy[i2 * 2 + 1] * xyScale, z2 = qz[i2] * zScale;
+            const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+            const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+            let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+            const nl = Math.hypot(nx, ny, nz) || 1.0;
+            nx /= nl; ny /= nl; nz /= nl;
+
+            const b = buckets[mats[t]];
+            const c = b.cursor;
+            b.pos[c] = x0; b.pos[c + 1] = y0; b.pos[c + 2] = z0;
+            b.pos[c + 3] = x1; b.pos[c + 4] = y1; b.pos[c + 5] = z1;
+            b.pos[c + 6] = x2; b.pos[c + 7] = y2; b.pos[c + 8] = z2;
+            b.norm[c] = nx; b.norm[c + 1] = ny; b.norm[c + 2] = nz;
+            b.norm[c + 3] = nx; b.norm[c + 4] = ny; b.norm[c + 5] = nz;
+            b.norm[c + 6] = nx; b.norm[c + 7] = ny; b.norm[c + 8] = nz;
+            b.cursor = c + 9;
+          }
+          const activeBuckets = buckets
+            .filter(b => b.cursor > 0)
+            .map(b => ({
+              mat: b.mat,
+              rgba: b.rgba,
+              mesh: {
+                attributes: {
+                  POSITION: { value: b.pos, size: 3 },
+                  NORMAL: { value: b.norm, size: 3 },
+                },
+              },
+            }));
+          return { originLon, originLat, nVerts, nTris, buckets: activeBuckets };
+        }
+
+        function getI3SLoader() {
+          return (window.loaders && window.loaders.I3SLoader) || (window.deck && window.deck.I3SLoader) || null;
+        }
+
+        function rebuildDeckLayers() {
+          const activeKeys = Object.keys(I3S_DEFS).filter(k => i3sEnabled[k]);
+          i3sZWrap.style.display = activeKeys.length ? 'block' : 'none';
+          const lod2Layers = [];
+          const i3sLayers = [];
+
+          if (lod2Enabled && lod2Decoded && !lod2RenderError) {
+            if (!window.deck || !window.deck.MapboxOverlay || !window.deck.SimpleMeshLayer) {
+              lod2CountEl.textContent = 'loader err';
               lod2ActiveInOverlay = false;
               lod2Rendered = false;
-              lod2CountEl.textContent = 'render err';
-              if (deckOverlay) deckOverlay.setProps({ layers: i3sLayers });
+            } else {
+              try {
+                for (const b of lod2Decoded.buckets) {
+                  lod2Layers.push(new window.deck.SimpleMeshLayer({
+                    id: `open-lod2-m${b.mat}`,
+                    data: [{ position: [0, 0, 0] }],
+                    coordinateSystem: window.deck.COORDINATE_SYSTEM.METER_OFFSETS,
+                    coordinateOrigin: [lod2Decoded.originLon, lod2Decoded.originLat, 0],
+                    mesh: b.mesh,
+                    getPosition: d => d.position,
+                    getColor: b.rgba,
+                    getOrientation: [0, 0, 0],
+                    material: { ambient: 0.38, diffuse: 0.62, shininess: 14 },
+                    pickable: false,
+                  }));
+                }
+                lod2ActiveInOverlay = lod2Layers.length > 0;
+              } catch (err) {
+                lod2RenderError = String(err || 'layer init error');
+                lod2ActiveInOverlay = false;
+                lod2Rendered = false;
+                lod2CountEl.textContent = 'render err';
+              }
             }
-          }
-        }
-        window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
-        // Base extrusions stay fully visible until deck.gl onAfterRender confirms LoD2 rendered cleanly.
-        syncLod2BaseVisibility();
-      }
-
-      document.getElementById('lyr-buildings').addEventListener('change', () => {
-        if (lod2Enabled) syncLod2BaseVisibility();
-      });
-
-      lod2Checkbox.addEventListener('change', async (e) => {
-        lod2Enabled = e.target.checked;
-        lod2RenderError = null;
-        if (!lod2Enabled) {
-          lod2Rendered = false;
-          lod2ActiveInOverlay = false;
-          lod2CountEl.textContent = 'off';
-          rebuildDeckLayers();
-          return;
-        }
-        if (!lod2Decoded && !lod2Loading && overlays.lod2_mesh) {
-          lod2Loading = true;
-          lod2CountEl.textContent = 'loading…';
-          try {
-            lod2Decoded = await loadOvl2Mesh(overlays.lod2_mesh.file);
-            if (!lod2Enabled) {
-              lod2CountEl.textContent = 'off';
-              return;
-            }
-            lod2CountEl.textContent = `${Math.round(lod2Decoded.nTris / 1000)}k tris`;
-          } catch (err) {
-            if (!lod2Enabled) {
-              lod2CountEl.textContent = 'off';
-              return;
-            }
-            lod2CountEl.textContent = 'err';
-            lod2Enabled = false;
-            lod2Checkbox.checked = false;
-          } finally {
-            lod2Loading = false;
-          }
-        } else if (lod2Decoded) {
-          lod2CountEl.textContent = `${Math.round(lod2Decoded.nTris / 1000)}k tris`;
-        }
-        rebuildDeckLayers();
-      });
-
-      for (const [key, def] of Object.entries(I3S_DEFS)) {
-        document.getElementById(def.checkboxId).addEventListener('change', (e) => {
-          i3sEnabled[key] = e.target.checked;
-          if (!e.target.checked) {
-            i3sTileCounts[key] = 0;
-            document.getElementById(def.countId).textContent = 'off';
           } else {
-            i3sTileCounts[key] = 0;
-            document.getElementById(def.countId).textContent = 'loading…';
+            lod2ActiveInOverlay = false;
+            lod2Rendered = false;
+          }
+
+          if (activeKeys.length) {
+            const I3SLoaderObj = getI3SLoader();
+            if (!window.deck || !window.deck.MapboxOverlay || !window.deck.Tile3DLayer || !I3SLoaderObj) {
+              for (const k of activeKeys) document.getElementById(I3S_DEFS[k].countId).textContent = 'loader err';
+            } else {
+              for (const key of activeKeys) {
+                const def = I3S_DEFS[key];
+                const subProps = {
+                  mesh: {
+                    material: { ambient: 0.45, diffuse: 0.65, shininess: 24 },
+                    ...(def.color ? { getColor: def.color } : {}),
+                  },
+                };
+                i3sLayers.push(new window.deck.Tile3DLayer({
+                  id: `i3s-${key}-${i3sZShiftM}`,
+                  data: def.url,
+                  loader: I3SLoaderObj,
+                  opacity: def.opacity,
+                  pickable: false,
+                  loadOptions: {
+                    worker: false,
+                    i3s: {
+                      useDracoGeometry: false,
+                      useCompressedTextures: false,
+                      coordinateSystem: window.deck.COORDINATE_SYSTEM.LNGLAT_OFFSETS,
+                    },
+                  },
+                  _subLayerProps: subProps,
+                  onTilesetLoad: () => {
+                    document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
+                    window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+                  },
+                  onTileLoad: (tile) => {
+                    if (tile && tile.content && tile.content.cartographicOrigin) {
+                      if (tile.content._origZ === undefined) {
+                        tile.content._origZ = tile.content.cartographicOrigin[2];
+                      }
+                      tile.content.cartographicOrigin[2] = tile.content._origZ + i3sZShiftM;
+                    }
+                    i3sTileCounts[key] += 1;
+                    document.getElementById(def.countId).textContent = `${i3sTileCounts[key]} tiles`;
+                    window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+                  },
+                  onTileError: (_tile, _url, err) => {
+                    i3sErrors[key] = String(err || 'tile error');
+                  },
+                }));
+              }
+            }
+          }
+
+          const layers = [...lod2Layers, ...i3sLayers];
+          if (!layers.length) {
+            if (deckOverlay) deckOverlay.setProps({ layers: [] });
+          } else if (window.deck && window.deck.MapboxOverlay) {
+            try {
+              ensureDeckOverlay().setProps({ layers });
+              map.triggerRepaint();
+            } catch (err) {
+              console.error('[deck.gl setProps]', err);
+              if (lod2ActiveInOverlay) {
+                lod2RenderError = String(err || 'overlay mount error');
+                lod2ActiveInOverlay = false;
+                lod2Rendered = false;
+                lod2CountEl.textContent = 'render err';
+                if (deckOverlay) deckOverlay.setProps({ layers: i3sLayers });
+              }
+            }
+          }
+          window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: { ...i3sErrors }, zShiftM: i3sZShiftM };
+          syncLod2BaseVisibility();
+        }
+
+        document.getElementById('lyr-buildings').addEventListener('change', () => {
+          if (lod2Enabled) syncLod2BaseVisibility();
+        });
+
+        lod2Checkbox.addEventListener('change', async (e) => {
+          lod2Enabled = e.target.checked;
+          lod2RenderError = null;
+          if (!lod2Enabled) {
+            lod2Rendered = false;
+            lod2ActiveInOverlay = false;
+            lod2CountEl.textContent = 'off';
+            rebuildDeckLayers();
+            return;
+          }
+          if (!lod2Decoded && !lod2Loading && overlays.lod2_mesh) {
+            lod2Loading = true;
+            lod2CountEl.textContent = 'loading…';
+            try {
+              lod2Decoded = await loadOvl2Mesh(overlays.lod2_mesh.file);
+              if (!lod2Enabled) {
+                lod2CountEl.textContent = 'off';
+                return;
+              }
+              lod2CountEl.textContent = `${Math.round(lod2Decoded.nTris / 1000)}k tris`;
+            } catch (_) {
+              if (!lod2Enabled) {
+                lod2CountEl.textContent = 'off';
+                return;
+              }
+              lod2CountEl.textContent = 'err';
+              lod2Enabled = false;
+              lod2Checkbox.checked = false;
+            } finally {
+              lod2Loading = false;
+            }
+          } else if (lod2Decoded) {
+            lod2CountEl.textContent = `${Math.round(lod2Decoded.nTris / 1000)}k tris`;
           }
           rebuildDeckLayers();
         });
-      }
 
-      i3sZSlider.addEventListener('input', (e) => {
-        i3sZShiftM = Number(e.target.value);
-        i3sZVal.textContent = `${i3sZShiftM} m`;
-      });
-      i3sZSlider.addEventListener('change', () => {
-        for (const k of Object.keys(I3S_DEFS)) {
-          if (i3sEnabled[k]) {
-            i3sTileCounts[k] = 0;
-            document.getElementById(I3S_DEFS[k].countId).textContent = 'loading…';
-          }
+        for (const [key, def] of Object.entries(I3S_DEFS)) {
+          document.getElementById(def.checkboxId).addEventListener('change', (e) => {
+            i3sEnabled[key] = e.target.checked;
+            if (!e.target.checked) {
+              i3sTileCounts[key] = 0;
+              document.getElementById(def.countId).textContent = 'off';
+            } else {
+              i3sTileCounts[key] = 0;
+              document.getElementById(def.countId).textContent = 'loading…';
+            }
+            rebuildDeckLayers();
+          });
         }
-        rebuildDeckLayers();
-      });
-      window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: {}, zShiftM: i3sZShiftM };
-      window.__LOD2_STATE__ = { enabled: false, loaded: false, triangles: 0, buckets: 0 };
 
-      // Camera preset buttons
-      document.querySelectorAll('button.cam').forEach(btn => {
-        btn.addEventListener('click', () => map.flyTo({ ...VIEWS[btn.dataset.view], duration: 1100 }));
-      });
-
-      document.getElementById('status').textContent =
-        `Loaded ${buildings.features.length} GRPK buildings · ${stops.features.length} GTFS stops · ${pano.features.length} Panoramax · Right-drag to pitch/orbit`;
-
-      const box = document.getElementById('local-spz-box');
-      const spzScans = [];
-      const seenSpzIds = new Set();
-      try {
-        const pubResp = await fetch('./data/scans/index.json');
-        if (pubResp.ok) {
-          const pub = await pubResp.json();
-          for (const s of (pub.scans || [])) {
-            if (s && s.scan_id && !seenSpzIds.has(s.scan_id)) {
-              seenSpzIds.add(s.scan_id);
-              spzScans.push({ ...s, badge: s.release_tag || 'CC BY 4.0', viewer_url: `spz.html?scan=${encodeURIComponent(s.scan_id)}` });
+        i3sZSlider.addEventListener('input', (e) => {
+          i3sZShiftM = Number(e.target.value);
+          i3sZVal.textContent = `${i3sZShiftM} m`;
+        });
+        i3sZSlider.addEventListener('change', () => {
+          for (const k of Object.keys(I3S_DEFS)) {
+            if (i3sEnabled[k]) {
+              i3sTileCounts[k] = 0;
+              document.getElementById(I3S_DEFS[k].countId).textContent = 'loading…';
             }
           }
-        }
-      } catch (_) {}
-      if (IS_LOCAL_SERVER) {
+          rebuildDeckLayers();
+        });
+        window.__I3S_STATE__ = { enabled: { ...i3sEnabled }, tileCounts: { ...i3sTileCounts }, errors: {}, zShiftM: i3sZShiftM };
+        window.__LOD2_STATE__ = { enabled: false, loaded: false, triangles: 0, buckets: 0 };
+
+        // Load published (and optional local) 3DGS scans & mount on-map corridors + pins + Spotlight cards
+        const spzScans = [];
+        const seenSpzIds = new Set();
         try {
-          const resp = await fetch('/api/local-scans');
-          if (resp.ok) {
-            const sc = await resp.json();
-            for (const s of (sc.scans || [])) {
+          const pubResp = await fetch('./data/scans/index.json');
+          if (pubResp.ok) {
+            const pub = await pubResp.json();
+            for (const s of (pub.scans || [])) {
               if (s && s.scan_id && !seenSpzIds.has(s.scan_id)) {
                 seenSpzIds.add(s.scan_id);
-                spzScans.push({ ...s, badge: 'local', viewer_url: String(s.viewer_url || `spz.html?scan=${encodeURIComponent(s.scan_id)}`).replace(/^\//, '') });
+                spzScans.push({
+                  ...s,
+                  published: true,
+                  badge: s.release_tag || 'CC BY 4.0',
+                  viewer_url: safeViewerUrl(s.viewer_url, s.scan_id),
+                });
               }
             }
           }
         } catch (_) {}
-      }
-      if (spzScans.length) {
-        box.innerHTML = spzScans.map(s => `
-          <a href="${esc(s.viewer_url)}" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">
-            Inspect ${esc(s.scan_id)} (${esc(s.size_mb)} MB · ${esc(s.badge)}) ↗
-          </a>`).join('');
-      } else {
-        box.innerHTML = `<a href="spz.html" style="display:block;padding:7px 9px;margin-top:4px;border-radius:8px;background:rgba(168,85,247,0.16);border:1px solid rgba(192,132,252,0.42);color:#f5f3ff;text-decoration:none;font-weight:600;font-size:11.5px;">Open 3DGS .spz Viewer (Drop Local .spz) ↗</a>`;
+
+        if (IS_LOCAL_SERVER) {
+          try {
+            const resp = await fetch('/api/local-scans');
+            if (resp.ok) {
+              const sc = await resp.json();
+              for (const s of (sc.scans || [])) {
+                if (s && s.scan_id && !seenSpzIds.has(s.scan_id)) {
+                  seenSpzIds.add(s.scan_id);
+                  spzScans.push({
+                    ...s,
+                    published: false,
+                    badge: 'local',
+                    viewer_url: safeViewerUrl(s.viewer_url, s.scan_id),
+                  });
+                }
+              }
+            }
+          } catch (_) {}
+        }
+
+        const scanById = new Map(spzScans.map(s => [s.scan_id, s]));
+        const scanMarkers = [];
+        let activeScanPopup = null;
+        let activeScanPopupId = null;
+        let primaryScan = null;
+
+        function renderScanPopupHtml(s) {
+          const viewerHref = safeViewerUrl(s.viewer_url, s.scan_id);
+          const dlHref = safeHttpsUrl(s.spz_download_url);
+          const spzVer = s.spz_version ? ` v${s.spz_version}` : '';
+          const ptsRow = Number.isFinite(Number(s.num_points)) && Number(s.num_points) > 0
+            ? `<div class="pop-kv"><b>Gaussians</b><span>${esc(Number(s.num_points).toLocaleString('en-US'))}</span></div>`
+            : '';
+          const licText = s.license || (s.published ? 'CC-BY-4.0' : 'Local drill');
+          return `
+            <div class="pop-title">${esc(s.title || s.scan_id)}</div>
+            <div class="pop-sub mono">${esc(s.scan_id)}</div>
+            ${ptsRow}
+            <div class="pop-kv"><b>Format</b><span>${esc(s.size_mb)} MB (.spz${esc(spzVer)})</span></div>
+            <div class="pop-kv"><b>License</b><span class="pop-license"><i class="pop-license-dot"></i>${esc(licText)}</span></div>
+            <div class="pop-actions">
+              <a class="btn-violet" href="${esc(viewerHref)}">Open 3D Walk ↗</a>
+              ${dlHref ? `<a class="btn-cyan" href="${esc(dlHref)}" target="_blank" rel="noopener">Download .spz</a>` : ''}
+            </div>
+          `;
+        }
+
+        function openScanPopup(scan, lngLat) {
+          const pt = lngLat || scanAnchorPoint(scan);
+          if (!pt) return;
+          if (activeScanPopup) activeScanPopup.remove();
+          const popup = new maplibregl.Popup({ offset: 16, maxWidth: '286px' })
+            .setLngLat(pt)
+            .setHTML(renderScanPopupHtml(scan))
+            .addTo(map);
+          activeScanPopup = popup;
+          activeScanPopupId = scan.scan_id;
+          popup.on('close', () => {
+            if (activeScanPopup === popup) {
+              activeScanPopup = null;
+              activeScanPopupId = null;
+            }
+          });
+        }
+
+        function flyToScan(scan) {
+          const anchor = scanAnchorPoint(scan);
+          if (!anchor) return;
+          const scansCheckbox = document.getElementById('lyr-scans');
+          if (scansCheckbox && !scansCheckbox.checked) {
+            scansCheckbox.checked = true;
+            setScansVisibility(true);
+          }
+          map.flyTo({ center: anchor, zoom: 17.0, pitch: 58, bearing: -14, duration: 1000 });
+          openScanPopup(scan, anchor);
+          document.querySelectorAll('button.cam').forEach(b => {
+            b.classList.toggle('is-active', Boolean(primaryScan && scan.scan_id === primaryScan.scan_id && b.dataset.view === 'vilniaus_3dgs'));
+          });
+        }
+
+        const corridorFeatures = [];
+        const endpointFeatures = [];
+
+        for (const s of spzScans) {
+          const path = validPathCoords(s.path_wgs84);
+          if (path) {
+            corridorFeatures.push({
+              type: 'Feature',
+              properties: { scan_id: s.scan_id },
+              geometry: { type: 'LineString', coordinates: path }
+            });
+            endpointFeatures.push(
+              { type: 'Feature', properties: { scan_id: s.scan_id }, geometry: { type: 'Point', coordinates: path[0] } },
+              { type: 'Feature', properties: { scan_id: s.scan_id }, geometry: { type: 'Point', coordinates: path[path.length - 1] } }
+            );
+          } else if (isValidWgs84Pair(s.gps_prior_wgs84)) {
+            endpointFeatures.push({
+              type: 'Feature',
+              properties: { scan_id: s.scan_id },
+              geometry: { type: 'Point', coordinates: s.gps_prior_wgs84 }
+            });
+          }
+
+          const anchor = scanAnchorPoint(s);
+          if (anchor) {
+            const pinWrap = document.createElement('div');
+            pinWrap.className = 'scan-map-pin-anchor';
+            const pinBtn = document.createElement('button');
+            pinBtn.type = 'button';
+            pinBtn.className = 'scan-map-pin';
+            pinBtn.setAttribute('aria-label', `Inspect 3DGS scan ${s.title || s.scan_id}`);
+            pinBtn.innerHTML = `<span class="scan-map-pin-dot" aria-hidden="true"></span><span>${esc(scanShortLabel(s))}</span>`;
+            pinBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              if (activeScanPopup && activeScanPopupId === s.scan_id) {
+                activeScanPopup.remove();
+              } else {
+                openScanPopup(s, anchor);
+              }
+            });
+            pinWrap.appendChild(pinBtn);
+            const marker = new maplibregl.Marker({ element: pinWrap, anchor: 'center' })
+              .setLngLat(anchor)
+              .addTo(map);
+            scanMarkers.push({ marker, el: pinWrap, scan_id: s.scan_id });
+          }
+        }
+
+        map.getSource('published-scans-corridors').setData({ type: 'FeatureCollection', features: corridorFeatures });
+        map.getSource('published-scans-endpoints').setData({ type: 'FeatureCollection', features: endpointFeatures });
+
+        map.on('click', 'published-scans-hit', (e) => {
+          const f = e.features && e.features[0];
+          const s = f && scanById.get(f.properties.scan_id);
+          if (s) openScanPopup(s, e.lngLat);
+        });
+        map.on('mouseenter', 'published-scans-hit', () => { map.getCanvas().style.cursor = 'pointer'; });
+        map.on('mouseleave', 'published-scans-hit', () => { map.getCanvas().style.cursor = ''; });
+
+        function setScansVisibility(visible) {
+          const vis = visible ? 'visible' : 'none';
+          for (const lid of ['published-scans-glow', 'published-scans-line', 'published-scans-hit', 'published-scans-dots']) {
+            map.setLayoutProperty(lid, 'visibility', vis);
+          }
+          for (const m of scanMarkers) {
+            m.el.style.display = visible ? 'block' : 'none';
+          }
+          if (!visible && activeScanPopup) {
+            activeScanPopup.remove();
+            activeScanPopup = null;
+          }
+        }
+
+        document.getElementById('lyr-scans').addEventListener('change', (e) => {
+          setScansVisibility(e.target.checked);
+        });
+
+        // Update primary 3DGS camera preset & dock label to match first georeferenced scan if available
+        primaryScan = spzScans.find(s => Boolean(scanAnchorPoint(s))) || null;
+        if (primaryScan) {
+          const anchor = scanAnchorPoint(primaryScan);
+          VIEWS.vilniaus_3dgs = { center: anchor, zoom: 17.0, pitch: 58, bearing: -14 };
+          const primaryDockBtn = document.querySelector('button.cam[data-view="vilniaus_3dgs"]');
+          if (primaryDockBtn) {
+            primaryDockBtn.textContent = `${scanShortLabel(primaryScan).replace(/^3DGS · /, '')} 3DGS`;
+          }
+        }
+
+        // Render top-left Spotlight Processed 3DGS Scans list
+        const publishedCount = spzScans.filter(s => s.published).length;
+        document.getElementById('cnt-scans').textContent = spzScans.length;
+        document.getElementById('cnt-scans-hdr').textContent = publishedCount > 0
+          ? `${publishedCount} published${spzScans.length > publishedCount ? ` · ${spzScans.length - publishedCount} local` : ''}`
+          : (spzScans.length > 0 ? `${spzScans.length} local` : '0 published');
+
+        const listEl = document.getElementById('processed-scans-list');
+        if (spzScans.length) {
+          listEl.innerHTML = spzScans.map(s => {
+            const hasAnchor = Boolean(scanAnchorPoint(s));
+            const ptsStr = formatCompactPoints(s.num_points);
+            const metaParts = [
+              `${s.size_mb} MB .spz`,
+              ptsStr,
+              s.license ? String(s.license).replace(/-/g, ' ') : '',
+              s.badge
+            ].filter(Boolean);
+            const viewerHref = safeViewerUrl(s.viewer_url, s.scan_id);
+            return `
+              <article class="scan-hero-card" data-scan-id="${esc(s.scan_id)}">
+                <div class="scan-card-top">
+                  <div style="min-width:0;">
+                    <div class="scan-title">${esc(s.title || s.scan_id)}</div>
+                    <div class="scan-id mono">${esc(s.scan_id)}</div>
+                  </div>
+                  <span class="scan-orb" aria-hidden="true"></span>
+                </div>
+                <div class="scan-meta tabular">${metaParts.map(p => `<span style="white-space:nowrap;">${esc(p)}</span>`).join(' · ')}</div>
+                <div class="scan-actions ${hasAnchor ? '' : 'single'}">
+                  ${hasAnchor ? `<button type="button" class="btn-ghost" data-fly-scan="${esc(s.scan_id)}">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3m0 14v3M2 12h3m14 0h3"></path></svg>
+                    <span>Fly to</span>
+                  </button>` : ''}
+                  <a class="btn-violet" href="${esc(viewerHref)}">Open 3D Walk ↗</a>
+                </div>
+              </article>
+            `;
+          }).join('');
+
+          listEl.querySelectorAll('[data-fly-scan]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const s = scanById.get(btn.dataset.flyScan);
+              if (s) flyToScan(s);
+            });
+          });
+        } else {
+          listEl.innerHTML = `
+            <div class="scan-hero-card">
+              <div class="scan-title">No published 3DGS scans yet</div>
+              <div class="scan-meta">Drop any local <code>.spz</code> or <code>.ply</code> scan directly into the client-side SparkJS viewer.</div>
+              <div class="scan-actions single">
+                <a class="btn-violet" href="spz.html">Open .spz Viewer ↗</a>
+              </div>
+            </div>
+          `;
+        }
+
+        // Camera dock preset buttons
+        const camBtns = Array.from(document.querySelectorAll('button.cam'));
+        camBtns.forEach(btn => {
+          btn.addEventListener('click', () => {
+            const viewKey = btn.dataset.view;
+            camBtns.forEach(b => b.classList.toggle('is-active', b === btn));
+            if (viewKey === 'vilniaus_3dgs' && primaryScan) {
+              flyToScan(primaryScan);
+            } else if (VIEWS[viewKey]) {
+              map.flyTo({ ...VIEWS[viewKey], duration: 1050 });
+            }
+          });
+        });
+
+        const scanWord = spzScans.length === 1 ? '3DGS scan' : '3DGS scans';
+        const lidarPart = lidarHeightCount > 0 ? ` (${lidarHeightCount} LiDAR)` : '';
+        document.getElementById('status-text').innerHTML =
+          `${esc(spzScans.length)} ${scanWord} · ${esc(buildings.features.length)} GRPK buildings${esc(lidarPart)}<span class="status-hint"> · Right-drag to pitch/orbit</span>`;
+
+        window.__SCANS_STATE__ = {
+          count: spzScans.length,
+          publishedCount,
+          corridorCount: corridorFeatures.length,
+          markerCount: scanMarkers.length,
+          scanIds: spzScans.map(s => s.scan_id),
+        };
+      } catch (err) {
+        console.error('[viewer boot]', err);
+        const msg = err && err.message ? err.message : String(err);
+        document.getElementById('status-text').textContent = `Viewer load error: ${msg}`;
+        const listEl = document.getElementById('processed-scans-list');
+        if (listEl) {
+          listEl.innerHTML = `<div class="scan-hero-card"><div class="scan-title">Viewer load error</div><div class="scan-meta">${esc(msg)}</div></div>`;
+        }
       }
     });
   </script>
