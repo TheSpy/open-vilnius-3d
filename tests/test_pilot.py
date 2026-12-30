@@ -2585,6 +2585,28 @@ def test_published_scans_catalog_and_sync_pipeline(tmp_path: Path, monkeypatch: 
     assert "setHudCollapsed(true)" in spz_html and "setHudCollapsed(false)" in spz_html
     assert "touch-action: none" in spz_html and "(max-width: 900px), (max-height: 560px)" in spz_html
     assert "THREE.TOUCH.DOLLY_PAN" in spz_html
+    assert 'id="walk-dock"' in spz_html and 'id="walk-slider"' in spz_html
+    assert 'id="btn-walk-play"' in spz_html and 'id="btn-walk-fwd"' in spz_html and 'id="btn-walk-back"' in spz_html
+    assert "applyWalkProgress" in spz_html and "rebuildWalkPath" in spz_html and "visibilitychange" in spz_html
+    assert "Array.isArray(framing.walk_path)" in spz_html and "v.name !== '03_end_overview'" in spz_html
+    assert "nearestWalkT" in spz_html and "e.pointerType === 'mouse' && e.button !== 0" in spz_html
+
+    # Verify estimate_viewer_framing exports monotonic walk_path (forward, reversed, 3-cam, and [] without cameras)
+    from pipeline.spz_preview import estimate_viewer_framing as _evf, load_spz_bytes as _lsb
+    _cloud = _lsb((cache_dir / f"{scan_a}.spz").read_bytes())
+    _cams_40 = np.column_stack([np.zeros(40), np.full(40, -1.5), np.linspace(0.0, 20.0, 40)])
+    _fr_with = _evf(_cloud, camera_centers=_cams_40)
+    assert isinstance(_fr_with.get("walk_path"), list) and len(_fr_with["walk_path"]) == 32
+    _z_fwd = [p[2] for p in _fr_with["walk_path"]]
+    assert all(_z_fwd[i] <= _z_fwd[i + 1] for i in range(len(_z_fwd) - 1)) and _z_fwd[0] < _z_fwd[-1]
+    _fr_rev = _evf(_cloud, camera_centers=_cams_40[::-1])
+    _z_rev = [p[2] for p in _fr_rev["walk_path"]]
+    assert len(_z_rev) == 32 and all(_z_rev[i] >= _z_rev[i + 1] for i in range(len(_z_rev) - 1)) and _z_rev[0] > _z_rev[-1]
+    _fr_3 = _evf(_cloud, camera_centers=_cams_40[:3])
+    assert len(_fr_3.get("walk_path", [])) == 3
+    _fr_without = _evf(_cloud, camera_centers=None)
+    assert _fr_without.get("walk_path") == []
+    assert all(not v["name"].endswith("end_overview") for v in _fr_without["views"])
 
     # 6. Optional path_wgs84 corridor + spz_download_url + fullmatch() hardening + redesigned viewer/index.html UX
     real_cat = strict_json_loads((ROOT / "config" / "published_scans.json").read_text(encoding="utf-8"))

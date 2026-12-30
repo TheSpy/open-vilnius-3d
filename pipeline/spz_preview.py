@@ -439,17 +439,26 @@ def estimate_viewer_framing(
         cams = None
 
     views: list[dict[str, Any]] = []
+    walk_path: list[list[float]] = []
     if cams is not None and len(cams) >= 4:
         # Order cameras along their principal motion axis so start -> mid_a -> mid_b traverse the capture path
         c_mean = cams.mean(axis=0)
         centered = cams - c_mean
         _, _, vh = np.linalg.svd(centered, full_matrices=False)
-        order = np.argsort(centered @ vh[0])
+        axis = vh[0]
+        if float(np.dot(cams[-1] - cams[0], axis)) < 0.0:
+            axis = -axis
+        order = np.argsort(centered @ axis)
         cams_ord = cams[order]
         idx_start = 0
         idx_mid_a = len(cams_ord) // 3
         idx_mid_b = (2 * len(cams_ord)) // 3
         idx_end = len(cams_ord) - 1
+
+        # Evenly resampled corridor trajectory (<= 32 pts) for smooth street-walk scrubbing in viewer/spz.html
+        n_walk = min(len(cams_ord), 32)
+        walk_idx = np.linspace(0, len(cams_ord) - 1, n_walk).round().astype(int)
+        walk_path = [[round(float(v), 4) for v in pt] for pt in cams_ord[walk_idx]]
 
         # Push overview slightly back and elevated along `up`
         mean_dir = c_mean - target
@@ -464,6 +473,8 @@ def estimate_viewer_framing(
             {"name": "03_end_overview", "eye": (0.5 * cams_ord[idx_end] + 0.5 * overview_eye).tolist(), "target": target.tolist()},
         ]
     else:
+        if cams is not None and len(cams) >= 2:
+            walk_path = [[round(float(v), 4) for v in pt] for pt in cams]
         r = 0.85 * span
         for i, ang in enumerate((0.0, 60.0, 120.0, 210.0)):
             rad = math.radians(ang)
@@ -478,6 +489,7 @@ def estimate_viewer_framing(
         "target": target.tolist(),
         "robust_span": round(span, 3),
         "views": views,
+        "walk_path": walk_path,
     }
 
 

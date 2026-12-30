@@ -87,23 +87,66 @@
     .kv b { color: var(--muted); font-weight: 500; }
     .kv span { text-align: right; font-variant-numeric: tabular-nums; word-break: break-all; }
     .sheet-thumb { width: 100%; border-radius: 7px; border: 1px solid var(--border); margin-top: 6px; cursor: pointer; display: block; }
+    .walk-dock {
+      position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); right: 14px;
+      display: flex; align-items: center; gap: 8px;
+      background: var(--panel); backdrop-filter: blur(12px);
+      border: 1px solid var(--border); border-radius: 12px; padding: 7px 10px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.45); z-index: 21;
+      max-width: calc(100vw - 28px);
+    }
+    .walk-rail { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 170px; }
+    .walk-rail[hidden] { display: none; }
+    .walk-btn {
+      flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+      min-width: 36px; min-height: 36px; padding: 0 10px;
+      background: rgba(30, 41, 59, 0.92); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      font-size: 13px; font-weight: 700; cursor: pointer;
+      user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none;
+    }
+    .walk-btn:hover { background: rgba(56, 189, 248, 0.2); border-color: rgba(56, 189, 248, 0.55); }
+    .walk-btn.active { background: rgba(168, 85, 247, 0.28); border-color: rgba(192, 132, 252, 0.7); color: #f5f3ff; }
+    .walk-slider {
+      flex: 1 1 auto; width: 140px; min-width: 90px; accent-color: var(--purple);
+      cursor: pointer; touch-action: none; height: 28px;
+    }
+    .walk-pct {
+      font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+      min-width: 30px; text-align: right; flex-shrink: 0;
+    }
+    .walk-steps { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
     .status {
       position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); left: 14px;
-      max-width: calc(100vw - 28px); background: var(--panel); backdrop-filter: blur(10px);
+      max-width: min(520px, calc(100vw - 440px)); background: var(--panel); backdrop-filter: blur(10px);
       border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 11.5px; color: var(--muted); z-index: 20;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
     @media (max-width: 900px), (max-height: 560px) {
       .hud {
         top: max(10px, env(safe-area-inset-top)); left: 10px;
         width: calc(100vw - 20px); max-width: 360px;
-        max-height: calc(100vh - 76px); max-height: calc(100dvh - 76px);
+        max-height: calc(100vh - 118px - env(safe-area-inset-bottom));
+        max-height: calc(100dvh - 118px - env(safe-area-inset-bottom));
         padding: 12px 14px;
       }
       .hud.is-collapsed { width: auto; max-width: calc(100vw - 20px); padding: 7px 10px; }
       .top-link-full { display: none; }
       .top-link-short { display: inline; }
       .hud-toggle-btn { min-height: 34px; padding: 6px 12px; font-size: 12px; }
-      .status { left: 10px; right: 10px; max-width: none; bottom: max(10px, env(safe-area-inset-bottom)); font-size: 11px; }
+      .walk-dock {
+        left: 10px; right: 10px; max-width: none;
+        bottom: max(10px, env(safe-area-inset-bottom));
+        padding: 7px 9px; gap: 7px;
+      }
+      .walk-rail { min-width: 0; }
+      .walk-slider { width: 100%; min-width: 64px; }
+      .walk-btn { min-width: 40px; min-height: 38px; font-size: 14px; }
+      .status {
+        left: 10px; right: 10px; max-width: none;
+        bottom: calc(max(10px, env(safe-area-inset-bottom)) + 60px);
+        padding: 4px 9px; font-size: 10.5px;
+      }
     }
     .loader-overlay {
       position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -168,7 +211,19 @@
     </div>
   </aside>
 
-  <div class="status" id="status">Left-drag: orbit · Right-drag: pan · Scroll: zoom · WASD/QE: fly</div>
+  <div class="walk-dock" id="walk-dock" role="region" aria-label="Street walk controls">
+    <div class="walk-rail" id="walk-rail-group" hidden>
+      <button type="button" class="walk-btn" id="btn-walk-play" aria-label="Play street walk" aria-pressed="false" title="Play / Pause street walk">▶</button>
+      <input type="range" class="walk-slider" id="walk-slider" min="0" max="1000" value="0" step="1" aria-label="Walk along street corridor" />
+      <span class="walk-pct" id="walk-pct">0%</span>
+    </div>
+    <div class="walk-steps">
+      <button type="button" class="walk-btn" id="btn-walk-back" aria-label="Hold to walk backward" title="Hold to walk backward">▼</button>
+      <button type="button" class="walk-btn" id="btn-walk-fwd" aria-label="Hold to walk forward" title="Hold to walk forward">▲</button>
+    </div>
+  </div>
+
+  <div class="status" id="status">Drag: orbit · Scroll: zoom · WASD/QE or Walk bar</div>
 
   <script type="module">
     import * as THREE from 'three';
@@ -189,8 +244,8 @@
     }
     function navHintText() {
       return isTouchDevice()
-        ? '1-finger orbit · 2-finger pan & pinch'
-        : 'Left-drag orbit · Right-drag pan · Scroll zoom · WASD/QE fly';
+        ? '1-finger look · Drag slider or hold ▲/▼ to walk'
+        : 'Left-drag orbit · Right-drag pan · Scroll zoom · WASD/QE or Walk bar';
     }
     function setHudCollapsed(collapsed) {
       const hadFocusInside = collapsed && hudBodyEl.contains(document.activeElement);
@@ -206,6 +261,12 @@
     }
     const loaderBadge = document.getElementById('loader-badge');
     const statusEl = document.getElementById('status');
+    const walkRailGroup = document.getElementById('walk-rail-group');
+    const btnWalkPlay = document.getElementById('btn-walk-play');
+    const walkSlider = document.getElementById('walk-slider');
+    const walkPctEl = document.getElementById('walk-pct');
+    const btnWalkBack = document.getElementById('btn-walk-back');
+    const btnWalkFwd = document.getElementById('btn-walk-fwd');
     statusEl.textContent = navHintText();
     const scanSelect = document.getElementById('scan-select');
     const scanSelectLabel = document.getElementById('scan-select-label');
@@ -257,12 +318,164 @@
     controls.screenSpacePanning = true;
     controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
 
-    // Held WASD/QE fly keys (shared by renderFrame below and the keyboard listeners registered after it)
+    // Held WASD/QE fly keys and mobile walk dock state (shared by renderFrame and input handlers)
     const keys = new Set();
+    const WALK_DURATION_SEC = 22.0;
+    let walkPointsScene = [];
+    let walkCumLen = [];
+    let walkTotalLen = 0;
+    let walkT = 0;
+    let walkPlaying = false;
+    let walkMoveDir = 0;
+    let walkAnchored = false;
+
+    function updateWalkSliderUi(t) {
+      const clamped = Math.max(0, Math.min(1, t));
+      walkSlider.value = String(Math.round(clamped * 1000));
+      walkPctEl.textContent = `${Math.round(clamped * 100)}%`;
+    }
+
+    function setWalkPlaying(playing) {
+      walkPlaying = Boolean(playing && walkPointsScene.length >= 2 && walkTotalLen > 1e-4);
+      btnWalkPlay.textContent = walkPlaying ? '❚❚' : '▶';
+      btnWalkPlay.classList.toggle('active', walkPlaying);
+      btnWalkPlay.setAttribute('aria-pressed', String(walkPlaying));
+      btnWalkPlay.setAttribute('aria-label', walkPlaying ? 'Pause street walk' : 'Play street walk');
+      if (walkPlaying) requestRender();
+    }
+
+    function nearestWalkT(pos) {
+      if (walkPointsScene.length < 2 || walkTotalLen <= 1e-4) return 0;
+      let bestDistSq = Infinity;
+      let bestAlong = 0;
+      const ab = new THREE.Vector3();
+      const ap = new THREE.Vector3();
+      const proj = new THREE.Vector3();
+      for (let i = 1; i < walkPointsScene.length; i++) {
+        const a = walkPointsScene[i - 1];
+        const b = walkPointsScene[i];
+        ab.subVectors(b, a);
+        const lenSq = ab.lengthSq();
+        const u = lenSq > 1e-10 ? Math.max(0, Math.min(1, ap.subVectors(pos, a).dot(ab) / lenSq)) : 0;
+        proj.copy(a).addScaledVector(ab, u);
+        const dSq = proj.distanceToSquared(pos);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestAlong = walkCumLen[i - 1] + u * Math.sqrt(lenSq);
+        }
+      }
+      return Math.max(0, Math.min(1, bestAlong / walkTotalLen));
+    }
+
+    function clearWalkStep() {
+      const wasStepping = walkMoveDir !== 0;
+      walkMoveDir = 0;
+      btnWalkFwd.classList.remove('active');
+      btnWalkBack.classList.remove('active');
+      if (wasStepping && walkPointsScene.length >= 2 && walkTotalLen > 1e-4) {
+        walkT = nearestWalkT(camera.position);
+        updateWalkSliderUi(walkT);
+      }
+    }
+
+    function samplePointOnWalkPath(t) {
+      const clamped = Math.max(0, Math.min(1, t));
+      const targetDist = clamped * walkTotalLen;
+      let lo = 0;
+      let hi = walkCumLen.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (walkCumLen[mid] <= targetDist) lo = mid;
+        else hi = mid;
+      }
+      const segLen = Math.max(walkCumLen[hi] - walkCumLen[lo], 1e-9);
+      const frac = Math.max(0, Math.min(1, (targetDist - walkCumLen[lo]) / segLen));
+      return new THREE.Vector3().lerpVectors(walkPointsScene[lo], walkPointsScene[hi], frac);
+    }
+
+    function sampleWalkPose(t) {
+      const pos = samplePointOnWalkPath(t);
+      const ahead = samplePointOnWalkPath(Math.min(1, t + 0.08));
+      const behind = samplePointOnWalkPath(Math.max(0, t - 0.02));
+      const fwd = new THREE.Vector3().subVectors(ahead, behind);
+      if (fwd.lengthSq() < 1e-8) {
+        fwd.subVectors(walkPointsScene[walkPointsScene.length - 1], walkPointsScene[0]);
+      }
+      if (fwd.lengthSq() < 1e-8) fwd.set(0, 0, -1);
+      else fwd.normalize();
+      return { pos, fwd };
+    }
+
+    function applyWalkProgress(t, { preserveLook = true, render = true } = {}) {
+      if (walkPointsScene.length < 2 || walkTotalLen <= 1e-4) return;
+      walkT = Math.max(0, Math.min(1, t));
+      updateWalkSliderUi(walkT);
+      const { pos, fwd } = sampleWalkPose(walkT);
+      const span = (currentMeta && currentMeta.framing && currentMeta.framing.robust_span) || 12;
+      const lookDist = Math.max(0.5, Math.min(2.2, span * 0.14));
+      if (preserveLook && walkAnchored) {
+        const lookVec = new THREE.Vector3().subVectors(controls.target, camera.position);
+        const curDist = lookVec.length();
+        const dir = curDist > 1e-5 ? lookVec.divideScalar(curDist) : fwd;
+        const clampedDist = Math.max(0.35, Math.min(curDist || lookDist, lookDist * 1.6));
+        camera.position.copy(pos);
+        controls.target.copy(pos).addScaledVector(dir, clampedDist);
+      } else {
+        camera.position.copy(pos);
+        controls.target.copy(pos).addScaledVector(fwd, lookDist);
+        walkAnchored = true;
+      }
+      if (render) {
+        controls.update();
+        requestRender();
+      }
+    }
+
+    function rebuildWalkPath() {
+      setWalkPlaying(false);
+      clearWalkStep();
+      walkPointsScene = [];
+      walkCumLen = [];
+      walkTotalLen = 0;
+      walkT = 0;
+      walkAnchored = false;
+      updateWalkSliderUi(0);
+
+      const framing = currentMeta && currentMeta.framing;
+      let rawPts = [];
+      if (framing && Array.isArray(framing.walk_path)) {
+        // Explicit walk_path array is authoritative: [] means no camera trajectory, so hide the rail.
+        rawPts = framing.walk_path;
+      } else if (
+        framing &&
+        Array.isArray(framing.views) &&
+        framing.views.some(v => v && v.name === '03_end_overview')
+      ) {
+        // Legacy camera-derived framing without walk_path: use corridor eyes only (skip elevated overview).
+        rawPts = framing.views
+          .filter(v => v && v.name !== '03_end_overview' && v.eye)
+          .map(v => v.eye);
+      }
+      const validRaw = rawPts.filter(
+        p => Array.isArray(p) && p.length === 3 && p.every(n => typeof n === 'number' && Number.isFinite(n))
+      );
+      if (validRaw.length >= 2) {
+        walkPointsScene = validRaw.map(rawToScene);
+        walkCumLen = [0];
+        let acc = 0;
+        for (let i = 1; i < walkPointsScene.length; i++) {
+          acc += walkPointsScene[i].distanceTo(walkPointsScene[i - 1]);
+          walkCumLen.push(acc);
+        }
+        walkTotalLen = acc;
+      }
+      walkRailGroup.hidden = walkPointsScene.length < 2 || walkTotalLen <= 1e-4;
+    }
 
     // Render on demand: a frame is drawn only when something changed — OrbitControls (damping keeps requesting
-    // frames while the camera settles), held WASD/QE keys, SparkJS itself (spark.onDirty fires while it still has
-    // splat build / sort work for the current view), a resize, or a scan / up-axis switch. An idle tab does no GPU work.
+    // frames while the camera settles), held WASD/QE keys, active walk playback or step buttons, SparkJS itself
+    // (spark.onDirty fires while it still has splat build / sort work for the current view), a resize, or a scan /
+    // up-axis switch. An idle tab does no GPU work.
     let lastFrameMs = performance.now();
     let framePending = false;
     function requestRender() {
@@ -276,25 +489,35 @@
       // After an idle gap use a single normal frame step instead of the clamped idle time, so a tap after idle does not jump.
       const dt = elapsed > 0.25 ? 0.016 : Math.min(elapsed, 0.1);
       lastFrameMs = nowMs;
-      if (keys.size > 0) {
+      if (walkPlaying && walkTotalLen > 1e-4) {
+        const nextT = walkT + dt / WALK_DURATION_SEC;
+        if (nextT >= 1) {
+          applyWalkProgress(1, { preserveLook: true, render: false });
+          setWalkPlaying(false);
+        } else {
+          applyWalkProgress(nextT, { preserveLook: true, render: false });
+        }
+      }
+      if (keys.size > 0 || walkMoveDir !== 0) {
         const span = (currentMeta && currentMeta.framing && currentMeta.framing.robust_span) || 12;
         const speed = span * 0.35 * dt;
         const fwd = new THREE.Vector3();
         camera.getWorldDirection(fwd);
         const right = new THREE.Vector3().crossVectors(fwd, camera.up).normalize();
         const move = new THREE.Vector3();
-        if (keys.has('KeyW')) move.addScaledVector(fwd, speed);
-        if (keys.has('KeyS')) move.addScaledVector(fwd, -speed);
+        if (keys.has('KeyW') || walkMoveDir > 0) move.addScaledVector(fwd, speed);
+        if (keys.has('KeyS') || walkMoveDir < 0) move.addScaledVector(fwd, -speed);
         if (keys.has('KeyD')) move.addScaledVector(right, speed);
         if (keys.has('KeyA')) move.addScaledVector(right, -speed);
         if (keys.has('KeyE')) move.addScaledVector(camera.up, speed);
         if (keys.has('KeyQ')) move.addScaledVector(camera.up, -speed);
         camera.position.add(move);
         controls.target.add(move);
+        walkAnchored = false;
       }
       const cameraMoving = controls.update() === true;
       renderer.render(scene, camera);
-      if (keys.size > 0 || cameraMoving) requestRender();
+      if (keys.size > 0 || walkPlaying || walkMoveDir !== 0 || cameraMoving) requestRender();
     }
     spark.onDirty = requestRender;
     controls.addEventListener('change', requestRender);
@@ -319,6 +542,7 @@
         splatGroup.rotation.set(0, 0, 0);
       }
       splatGroup.updateMatrixWorld(true);
+      rebuildWalkPath();
       requestRender();
       if (currentMeta && currentMeta.framing && currentMeta.framing.views.length) {
         jumpToView(currentMeta.framing.views[0]);
@@ -332,12 +556,19 @@
       return v;
     }
 
-    function jumpToView(v) {
+    function jumpToView(v, viewIdx = -1, viewCount = 0) {
+      setWalkPlaying(false);
+      clearWalkStep();
+      walkAnchored = false;
       const eye = rawToScene(v.eye);
       const tgt = rawToScene(v.target);
       camera.position.copy(eye);
       controls.target.copy(tgt);
       controls.update();
+      if (viewIdx >= 0 && viewCount > 1) {
+        walkT = viewIdx / (viewCount - 1);
+        updateWalkSliderUi(walkT);
+      }
       requestRender();
     }
 
@@ -356,6 +587,12 @@
       loaderEl.textContent = `Load error: ${msg} — drop a local .spz / .ply file to inspect`;
       loaderEl.classList.remove('hidden');
       statusEl.textContent = `Load failed (${msg}) · Drop a local .spz / .ply file anywhere to inspect`;
+      setWalkPlaying(false);
+      clearWalkStep();
+      if (!currentMesh) {
+        currentMeta = null;
+        rebuildWalkPath();
+      }
       setHudCollapsed(false);
       window.__SPZ_READY__ = { error: msg };
     }
@@ -380,6 +617,8 @@
 
     async function loadScan(scanId) {
       const mySeq = ++loadSeq;
+      setWalkPlaying(false);
+      clearWalkStep();
       try {
         const entry = scanCatalog.get(scanId);
         const metaUrl = (entry && entry.meta_url) || `/api/spz/${encodeURIComponent(scanId)}/meta.json`;
@@ -466,15 +705,13 @@
           btn.className = 'btn';
           btn.textContent = v.name.replace(/^\d+_/, '').replace(/_/g, ' ');
           btn.addEventListener('click', () => {
-            jumpToView(v);
+            jumpToView(v, idx, views.length);
             if (isNarrowViewport()) setHudCollapsed(true);
           });
           viewButtons.appendChild(btn);
-          if (idx === 0) {
-            const defaultUp = (currentMeta.framing.up && currentMeta.framing.up[2] > 0.5) ? 'zup' : 'colmap';
-            applyOrientation(defaultUp);
-          }
         });
+        const defaultUp = (currentMeta.framing && currentMeta.framing.up && currentMeta.framing.up[2] > 0.5) ? 'zup' : 'colmap';
+        applyOrientation(defaultUp);
 
         // Populate telemetry
         const rows = [
@@ -522,12 +759,89 @@
       }
     }
 
+    // Street-walk dock interactions (Play/Pause, slider scrub, and hold-to-walk Forward/Back)
+    btnWalkPlay.addEventListener('click', () => {
+      if (walkPlaying) {
+        setWalkPlaying(false);
+        return;
+      }
+      clearWalkStep();
+      if (walkT >= 0.995) {
+        walkAnchored = false;
+        applyWalkProgress(0, { preserveLook: false });
+      } else if (!walkAnchored) {
+        applyWalkProgress(walkT, { preserveLook: false });
+      }
+      setWalkPlaying(true);
+    });
+
+    walkSlider.addEventListener('input', () => {
+      setWalkPlaying(false);
+      clearWalkStep();
+      applyWalkProgress(Number(walkSlider.value) / 1000, { preserveLook: walkAnchored });
+    });
+
+    function bindHoldWalkButton(btn, dir) {
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        setWalkPlaying(false);
+        walkMoveDir = dir;
+        btnWalkFwd.classList.toggle('active', dir > 0);
+        btnWalkBack.classList.toggle('active', dir < 0);
+        if (typeof btn.setPointerCapture === 'function') {
+          try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+        }
+        requestRender();
+      });
+      const stopHold = () => {
+        if (walkMoveDir === dir) clearWalkStep();
+      };
+      btn.addEventListener('pointerup', stopHold);
+      btn.addEventListener('pointercancel', stopHold);
+      btn.addEventListener('lostpointercapture', stopHold);
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setWalkPlaying(false);
+          const span = (currentMeta && currentMeta.framing && currentMeta.framing.robust_span) || 12;
+          const fwd = new THREE.Vector3();
+          camera.getWorldDirection(fwd);
+          const step = fwd.multiplyScalar(span * 0.08 * dir);
+          camera.position.add(step);
+          controls.target.add(step);
+          walkAnchored = false;
+          if (walkPointsScene.length >= 2 && walkTotalLen > 1e-4) {
+            walkT = nearestWalkT(camera.position);
+            updateWalkSliderUi(walkT);
+          }
+          controls.update();
+          requestRender();
+        }
+      });
+    }
+    bindHoldWalkButton(btnWalkFwd, 1);
+    bindHoldWalkButton(btnWalkBack, -1);
+
     // Keyboard WASD/QE fly navigation (each key press/release requests a frame)
     window.addEventListener('keydown', e => {
-      if (['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE'].includes(e.code)) { keys.add(e.code); requestRender(); }
+      if (['KeyW','KeyA','KeyS','KeyD','KeyQ','KeyE'].includes(e.code)) {
+        setWalkPlaying(false);
+        keys.add(e.code);
+        requestRender();
+      }
     });
-    window.addEventListener('keyup', e => { keys.delete(e.code); requestRender(); });
-    window.addEventListener('blur', () => { keys.clear(); requestRender(); });
+    window.addEventListener('keyup', e => {
+      if (keys.delete(e.code) && keys.size === 0 && walkPointsScene.length >= 2 && walkTotalLen > 1e-4) {
+        walkT = nearestWalkT(camera.position);
+        updateWalkSliderUi(walkT);
+      }
+      requestRender();
+    });
+    window.addEventListener('blur', () => { keys.clear(); setWalkPlaying(false); clearWalkStep(); requestRender(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { keys.clear(); setWalkPlaying(false); clearWalkStep(); }
+    });
 
     document.querySelectorAll('button[data-up]').forEach(btn => {
       btn.addEventListener('click', () => { applyOrientation(btn.dataset.up); requestRender(); });
@@ -543,6 +857,8 @@
     async function loadLocalFile(file) {
       if (!file) return;
       const mySeq = ++loadSeq;
+      setWalkPlaying(false);
+      clearWalkStep();
       try {
         loaderEl.textContent = `Loading ${file.name} (${(file.size / 1e6).toFixed(2)} MB)…`;
         loaderEl.classList.remove('hidden');
@@ -589,6 +905,7 @@
         camera.position.set(0, 2, 8);
         controls.target.set(0, 0, 0);
         controls.update();
+        requestRender();
         loaderBadge.textContent = isPly ? 'SparkJS local PLY' : 'SparkJS local SPZ';
         loaderBadge.classList.add('ok');
         statsEl.innerHTML = [
