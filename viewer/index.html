@@ -710,8 +710,6 @@
     .pop-license-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--emerald); display: inline-block; }
     .pop-actions { display: flex; align-items: center; gap: 7px; margin-top: 9px; }
     .pop-actions .btn-violet { flex: 1; }
-    .pop-img { width: 100%; max-height: 150px; object-fit: cover; border-radius: 6px; margin-top: 6px; border: 1px solid rgba(148, 163, 184, 0.2); }
-    a.pop-link { color: var(--accent); text-decoration: none; display: inline-block; margin-top: 6px; font-weight: 500; }
 
     /* Responsive Narrow-Screen Collapse (< 900px) */
     @media (max-width: 900px) {
@@ -852,12 +850,12 @@
         </label>
       </div>
 
-      <!-- Collapsed Reference & Official Compare Drawer -->
+      <!-- Collapsed Official Compare & Legend Drawer -->
       <details class="ref-drawer" id="ref-compare-drawer">
         <summary>
           <div style="min-width:0;">
-            <div class="ref-title">Reference &amp; Official Compare</div>
-            <div class="ref-summary-sub tabular" id="ref-summary-sub">GTFS · Panoramax · ID Vilnius I3S · Legend</div>
+            <div class="ref-title">Official Compare &amp; Legend</div>
+            <div class="ref-summary-sub tabular" id="ref-summary-sub">ID Vilnius OGC I3S · Building Uses</div>
           </div>
           <svg class="drawer-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="6 9 12 15 18 9"></polyline>
@@ -865,22 +863,7 @@
         </summary>
 
         <div class="ref-body">
-          <label class="toggle" title="Static Vilnius GTFS stops from Lietuvos transporto saugos administracija (LTSA) / visimarsrutai.lt (data.gov.lt/datasets/1929/, CC BY 4.0)">
-            <span class="toggle-left"><span class="dot round" style="background:#22d3ee"></span><span>GTFS Transit Stops</span></span>
-            <span class="toggle-right"><span class="count" id="cnt-stops">…</span><input type="checkbox" id="lyr-stops" /></span>
-          </label>
-
-          <label class="toggle" title="Panoramax street-level imagery metadata (CC-BY-SA-4.0 companion layer, segregated from CC-BY-4.0 core datasets)">
-            <span class="toggle-left"><span class="dot round" style="background:#f59e0b"></span><span>Panoramax Street Photos</span></span>
-            <span class="toggle-right"><span class="count" id="cnt-pano">…</span><input type="checkbox" id="lyr-pano" /></span>
-          </label>
-
-          <label class="toggle" id="row-live-transit" hidden title="Local live-fetch proxy, 5s memory cache from stops.lt/vilnius/gps_full.txt (never persisted or included in release artifacts)">
-            <span class="toggle-left"><span class="dot round" style="background:#ef4444"></span><span>Live Vilnius Buses/Trolleys</span></span>
-            <span class="toggle-right"><span class="count" id="cnt-live">off</span><input type="checkbox" id="lyr-live" /></span>
-          </label>
-
-          <div class="ref-subhead">Official ID Vilnius 3D (OGC I3S · Read-Only)</div>
+          <div class="ref-subhead" style="margin-top:2px;">Official ID Vilnius 3D (OGC I3S · Read-Only)</div>
           <div class="i3s-note">
             Streamed directly from <a href="https://3d.vilnius.lt/" target="_blank" rel="noopener">3d.vilnius.lt</a> (Vilnius Municipality / ID Vilnius). Never copied into <code>data/parquet/</code>; architectural proposals remain copyright of their authors.
           </div>
@@ -920,10 +903,9 @@
         </div>
       </details>
 
-      <!-- Full Open Data Attribution (Consolidated; replaces duplicate top notice box) -->
+      <!-- Full Open Data Attribution (Pure CC BY 4.0) -->
       <div class="attr-footer" id="data-attribution">
-        <strong>Core (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>):</strong> Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025; GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA; RC VĮ Registrų centras; GTFS <a href="https://data.gov.lt/datasets/1929/" target="_blank" rel="noopener">Lietuvos transporto saugos administracija (LTSA) / visimarsrutai.lt</a>.<br />
-        <strong>Companion (CC-BY-SA-4.0):</strong> Panoramax Contributors (segregated from CC BY 4.0 core) · <a href="data/manifest.json" target="_blank" rel="noopener" style="white-space:nowrap;">Provenance manifest&nbsp;↗</a>
+        <strong>Open 3D Data (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>):</strong> Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025; GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA; RC VĮ Registrų centras; contributor 3DGS scans · <a href="data/manifest.json" target="_blank" rel="noopener" style="white-space:nowrap;">Provenance manifest&nbsp;↗</a>
       </div>
     </div>
   </aside>
@@ -949,8 +931,7 @@
     <details class="attr-chip" id="attr-popover-wrap">
       <summary class="hud-glass">CC BY 4.0 · Provenance ↗</summary>
       <div class="hud-glass attr-popover">
-        <strong>Core (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>):</strong> Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025; GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA; RC VĮ Registrų centras; GTFS <a href="https://data.gov.lt/datasets/1929/" target="_blank" rel="noopener">LTSA / visimarsrutai.lt</a>.<br />
-        <strong>Companion (CC-BY-SA-4.0):</strong> Panoramax Contributors · <a href="data/manifest.json" target="_blank" rel="noopener">Provenance manifest ↗</a>
+        <strong>Open 3D Data (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>):</strong> Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025; GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA; RC VĮ Registrų centras; contributor 3DGS scans · <a href="data/manifest.json" target="_blank" rel="noopener">Provenance manifest&nbsp;↗</a>
       </div>
     </details>
   </div>
@@ -1078,41 +1059,15 @@
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 
     const IS_LOCAL_SERVER = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
-    const LIVE_API_PARAM = new URLSearchParams(window.location.search).get('liveApi');
-    const LIVE_TRANSIT_URL = (LIVE_API_PARAM && /^https:\/\//.test(LIVE_API_PARAM))
-      ? LIVE_API_PARAM
-      : (IS_LOCAL_SERVER ? '/api/live-transit.geojson' : null);
-    let liveTransitTimer = null;
-
-    async function loadLiveTransit() {
-      if (!LIVE_TRANSIT_URL) return;
-      try {
-        const resp = await fetch(LIVE_TRANSIT_URL);
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        const gj = await resp.json();
-        const src = map.getSource('live-transit');
-        if (src) src.setData(gj);
-        document.getElementById('cnt-live').textContent = gj.features.length;
-      } catch (_) {
-        document.getElementById('cnt-live').textContent = 'err';
-      }
-    }
 
     map.on('load', async () => {
       try {
-        const emptyFc = { type: 'FeatureCollection', features: [] };
-        const [buildings, stops, pano, overlays] = await Promise.all([
+        const [buildings, overlays] = await Promise.all([
           fetch('data/buildings.geojson').then(r => { if (!r.ok) throw new Error('buildings HTTP ' + r.status); return r.json(); }),
-          fetch('data/transit_stops.geojson').then(r => (r.ok ? r.json() : emptyFc)).catch(() => emptyFc),
-          fetch('data/panoramax.geojson').then(r => (r.ok ? r.json() : emptyFc)).catch(() => emptyFc),
           fetch('data/overlays.json').then(r => { if (!r.ok) throw new Error('overlays HTTP ' + r.status); return r.json(); })
         ]);
 
         document.getElementById('cnt-buildings').textContent = buildings.features.length;
-        document.getElementById('cnt-stops').textContent = stops.features.length;
-        document.getElementById('cnt-pano').textContent = pano.features.length;
-        document.getElementById('ref-summary-sub').textContent =
-          `GTFS ${stops.features.length} · Panoramax ${pano.features.length} · ID Vilnius I3S · Legend`;
 
         const lidarHeightCount = buildings.features.filter(f => f.properties && f.properties.height_source === 'lidar_dr_lt').length;
         document.getElementById('lidar-height-sub').textContent = lidarHeightCount > 0
@@ -1163,64 +1118,6 @@
             'fill-extrusion-opacity': 0.84
           }
         });
-
-        // Reference companion layers (off by default inside closed Reference & Official Compare drawer)
-        map.addSource('panoramax', { type: 'geojson', data: pano });
-        map.addLayer({
-          id: 'pano-pts', type: 'circle', source: 'panoramax',
-          layout: { visibility: 'none' },
-          paint: {
-            'circle-color': '#f59e0b',
-            'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, 3, 17, 6],
-            'circle-stroke-color': '#0f172a',
-            'circle-stroke-width': 1.2,
-            'circle-opacity': 0.92
-          }
-        });
-
-        map.addSource('stops', { type: 'geojson', data: stops });
-        map.addLayer({
-          id: 'stops-pts', type: 'circle', source: 'stops',
-          layout: { visibility: 'none' },
-          paint: {
-            'circle-color': '#22d3ee',
-            'circle-radius': ['interpolate', ['linear'], ['get', 'route_count'], 1, 5, 25, 11],
-            'circle-stroke-color': '#083344',
-            'circle-stroke-width': 2,
-            'circle-opacity': 0.95
-          }
-        });
-
-        map.addSource('live-transit', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-        map.addLayer({
-          id: 'live-pts', type: 'circle', source: 'live-transit',
-          layout: { visibility: 'none' },
-          paint: {
-            'circle-color': ['match', ['get', 'kind'], 'trolleybus', '#ef4444', '#22c55e'],
-            'circle-radius': 6.5,
-            'circle-stroke-color': '#ffffff',
-            'circle-stroke-width': 1.5
-          }
-        });
-
-        // Show Live Vilnius Transit row ONLY when a local proxy or explicit ?liveApi=https://... is active
-        const liveRow = document.getElementById('row-live-transit');
-        const liveCheckbox = document.getElementById('lyr-live');
-        if (LIVE_TRANSIT_URL) {
-          liveRow.hidden = false;
-          liveCheckbox.addEventListener('change', async (e) => {
-            const on = e.target.checked;
-            map.setLayoutProperty('live-pts', 'visibility', on ? 'visible' : 'none');
-            if (on) {
-              document.getElementById('cnt-live').textContent = '…';
-              await loadLiveTransit();
-              if (!liveTransitTimer) liveTransitTimer = setInterval(loadLiveTransit, 10000);
-            } else {
-              document.getElementById('cnt-live').textContent = 'off';
-              if (liveTransitTimer) { clearInterval(liveTransitTimer); liveTransitTimer = null; }
-            }
-          });
-        }
 
         // Processed 3DGS Scans on-map corridors + glowing endpoint dots
         map.addSource('published-scans-corridors', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -1276,38 +1173,10 @@
             : `<div class="pop-kv"><b>Height</b><span>~${esc(p.est_height_m)} m (${p.height_source === 'estimated_from_rc_use' ? 'est. · no LiDAR roof pts' : 'est. pending LiDAR'})</span></div>`}
         `, (e) => Boolean(map.getLayer('published-scans-hit') && map.queryRenderedFeatures(e.point, { layers: ['published-scans-hit'] }).length));
 
-        bindPopup('stops-pts', p => `
-          <div class="pop-title">🚏 ${esc(p.stop_name)}</div>
-          <div class="pop-kv"><b>Stop ID</b><span>${esc(p.stop_id)}</span></div>
-          <div class="pop-kv"><b>Routes (${esc(p.route_count)})</b><span>${esc(p.routes_csv)}</span></div>
-          <div class="pop-kv"><b>Scheduled events</b><span>${esc(p.scheduled_stop_events)}</span></div>
-        `);
-
-        bindPopup('live-pts', p => `
-          <div class="pop-title">${p.kind === 'trolleybus' ? '🚎 Trolleybus' : '🚌 Bus'} ${esc(p.route)}</div>
-          <div class="pop-kv"><b>Destination</b><span>${esc(p.destination)}</span></div>
-          <div class="pop-kv"><b>Speed</b><span>${esc(p.speed_kmh)} km/h</span></div>
-          <div class="pop-kv"><b>Vehicle #</b><span>${esc(p.vehicle_no)}</span></div>
-        `);
-
-        bindPopup('pano-pts', p => {
-          const hdUrl = safeHttpsUrl(p.asset_hd_url);
-          return `
-            <div class="pop-title">📷 Panoramax Photo</div>
-            <div class="pop-kv"><b>Captured</b><span>${esc(p.captured_at)}</span></div>
-            <div class="pop-kv"><b>Producer</b><span>${esc(p.producer)}</span></div>
-            <div class="pop-kv"><b>License</b><span>${esc(p.license)}</span></div>
-            <div class="pop-kv"><b>Azimuth</b><span>${esc(p.azimuth_deg ?? '—')}°</span></div>
-            ${hdUrl ? `<img class="pop-img" src="${esc(hdUrl)}" alt="Panoramax street view" /><a class="pop-link" href="${esc(hdUrl)}" target="_blank" rel="noopener">Open full HD image ↗</a>` : ''}
-          `;
-        });
-
         // Standard layer toggles
         const toggleMap = {
           'lyr-buildings': ['buildings-3d'],
-          'lyr-pilot-tile': ['pilot-tile-line'],
-          'lyr-stops': ['stops-pts'],
-          'lyr-pano': ['pano-pts']
+          'lyr-pilot-tile': ['pilot-tile-line']
         };
         for (const [id, layers] of Object.entries(toggleMap)) {
           document.getElementById(id).addEventListener('change', (e) => {

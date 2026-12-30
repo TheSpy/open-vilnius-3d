@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Minimal local HTTP server for open-vilnius-3d/viewer/ with live transit & local .spz preview APIs.
+"""Minimal local HTTP server for open-vilnius-3d/viewer/ with local .spz preview APIs.
 
 Serves static files from viewer/ and exposes:
-  - /api/live-transit.geojson     (stops.lt/vilnius/gps_full.txt local live-fetch proxy, 5s memory cache; never persisted or included in release artifacts)
   - /api/local-scans              (discovers local gitignored .spz scans under data/raw/drills & data/review_out)
   - /api/spz/<scan_id>.spz        (raw local .spz binary)
   - /api/spz/<scan_id>.spz3       (SPZ v3 gzip bridge for viewers that only decode v2/v3)
@@ -16,13 +15,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
-import io
 import json
 import re
-import time
-import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,67 +34,16 @@ from pipeline.spz_preview import (
 
 ROOT = Path(__file__).resolve().parent.parent
 VIEWER_DIR = ROOT / "viewer"
-CONFIG_PATH = ROOT / "config" / "pilot_tile.json"
-# Local live-fetch proxy, 5s memory cache; never persisted or included in release artifacts
-# (static GTFS stops use LTSA CC-BY-4.0 visimarsrutai.lt/gtfs/VilniausM.zip).
-LIVE_GPS_URL = "https://www.stops.lt/vilnius/gps_full.txt"
 
 SCAN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{3,63}$")
 PNG_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,80}\.png$")
 
-_CACHE: dict[str, object] = {"ts": 0.0, "payload": b'{"type":"FeatureCollection","features":[]}'}
 _SPZ_DECODE_CACHE: dict[tuple[str, int], tuple[SpzCloud, bytes | None, bytes | None]] = {}
-
-
-def fetch_live_transit_geojson(bbox_wgs84: list[float], pad_deg: float = 0.008) -> bytes:
-    now = time.monotonic()
-    if now - float(_CACHE["ts"]) < 5.0:
-        return bytes(_CACHE["payload"])  # type: ignore[arg-type]
-
-    west, south, east, north = bbox_wgs84
-    req = urllib.request.Request(LIVE_GPS_URL, headers={"User-Agent": "open-vilnius-3d-viewer/0.1"})
-    try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            text = resp.read().decode("utf-8", errors="replace")
-    except Exception:
-        return bytes(_CACHE["payload"])  # type: ignore[arg-type]
-
-    features = []
-    for row in csv.DictReader(io.StringIO(text)):
-        try:
-            lon = int(row["Ilguma"]) / 1e6
-            lat = int(row["Platuma"]) / 1e6
-        except (KeyError, ValueError, TypeError):
-            continue
-        if not (west - pad_deg <= lon <= east + pad_deg and south - pad_deg <= lat <= north + pad_deg):
-            continue
-        kind = (row.get("Transportas") or "").strip()
-        is_trolley = "trolei" in kind.lower()
-        features.append(
-            {
-                "type": "Feature",
-                "properties": {
-                    "kind": "trolleybus" if is_trolley else "bus",
-                    "kind_lt": kind,
-                    "route": (row.get("Marsrutas") or "").strip(),
-                    "vehicle_no": (row.get("MasinosNumeris") or "").strip(),
-                    "speed_kmh": int(row.get("Greitis") or 0),
-                    "azimuth": int(row.get("Azimutas") or 0),
-                    "destination": (row.get("KryptiesPavadinimas") or "").strip(),
-                },
-                "geometry": {"type": "Point", "coordinates": [round(lon, 6), round(lat, 6)]},
-            }
-        )
-
-    payload = json.dumps({"type": "FeatureCollection", "features": features}, separators=(",", ":")).encode("utf-8")
-    _CACHE["ts"] = now
-    _CACHE["payload"] = payload
-    return payload
 
 
 def resolve_local_scan_paths(scan_id: str, root: Path = ROOT) -> dict[str, Path] | None:
     """Safely locate a local gitignored .spz scan without allowing path traversal."""
-    if not SCAN_ID_RE.match(scan_id):
+    if not SCAN_ID_RE.fullmatch(scan_id):
         return None
     drills_root = (root / "data" / "raw" / "drills").resolve()
     review_root = (root / "data" / "review_out").resolve()
@@ -143,7 +87,7 @@ def list_local_scans(root: Path = ROOT) -> list[dict[str, Any]]:
         if not base.is_dir():
             continue
         for child in sorted(base.iterdir()):
-            if not child.is_dir() or not SCAN_ID_RE.match(child.name):
+            if not child.is_dir() or not SCAN_ID_RE.fullmatch(child.name):
                 continue
             scan_id = child.name
             if scan_id in found:
@@ -160,7 +104,7 @@ def list_local_scans(root: Path = ROOT) -> list[dict[str, Any]]:
                     draft = {}
             previews = []
             if "previews_dir" in paths:
-                previews = sorted(p.name for p in paths["previews_dir"].glob("*.png") if PNG_NAME_RE.match(p.name))
+                previews = sorted(p.name for p in paths["previews_dir"].glob("*.png") if PNG_NAME_RE.fullmatch(p.name))
             found[scan_id] = {
                 "scan_id": scan_id,
                 "size_bytes": spz_p.stat().st_size,
@@ -227,7 +171,7 @@ def build_scan_meta(scan_id: str, root: Path = ROOT) -> dict[str, Any] | None:
             draft = {}
     previews = []
     if "previews_dir" in paths:
-        previews = sorted(p.name for p in paths["previews_dir"].glob("*.png") if PNG_NAME_RE.match(p.name))
+        previews = sorted(p.name for p in paths["previews_dir"].glob("*.png") if PNG_NAME_RE.fullmatch(p.name))
 
     return {
         "scan_id": scan_id,
@@ -252,7 +196,6 @@ def build_scan_meta(scan_id: str, root: Path = ROOT) -> dict[str, Any] | None:
 
 
 class ViewerHandler(SimpleHTTPRequestHandler):
-    bbox_wgs84: list[float] = [25.26856, 54.683285, 25.290693, 54.69653]
     project_root: Path = ROOT
 
     def _send_bytes(self, body: bytes, content_type: str, status: int = 200) -> None:
@@ -275,11 +218,6 @@ class ViewerHandler(SimpleHTTPRequestHandler):
             qs = ("?" + self.path.split("?", 1)[1]) if "?" in self.path else ""
             self.send_header("Location", "/spz.html" + qs)
             self.end_headers()
-            return
-
-        if clean_path == "/api/live-transit.geojson":
-            body = fetch_live_transit_geojson(self.bbox_wgs84)
-            self._send_bytes(body, "application/json; charset=utf-8")
             return
 
         if clean_path == "/api/local-scans":
@@ -340,8 +278,6 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8787)
     args = ap.parse_args()
 
-    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    ViewerHandler.bbox_wgs84 = cfg["bbox_wgs84"]
     handler = partial(ViewerHandler, directory=str(VIEWER_DIR))
     server = ThreadingHTTPServer((args.host, args.port), handler)
     print(f"Open Vilnius 3D viewer listening at http://{args.host}:{args.port}/ (SPZ route: /spz.html)", flush=True)

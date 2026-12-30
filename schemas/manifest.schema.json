@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://open-vilnius-3d.example/schemas/manifest.schema.json",
   "title": "Open Vilnius 3D Versioned Base Release Manifest",
-  "description": "Pinned SHA-256 catalog of immutable CC-BY-4.0 base datasets (CityJSON, GeoParquet, 3D Tiles) hosted on object storage, with strictly segregated share-alike companion datasets.",
+  "description": "Pinned SHA-256 catalog of immutable CC-BY-4.0 3D base datasets (CityJSON, GeoParquet, 3D Tiles) hosted on object storage.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -33,7 +33,7 @@
       "items": { "type": "number" }
     },
     "attributions": {
-      "description": "Core CC-BY-4.0 base dataset attributions exclusively. Share-alike (e.g. CC-BY-SA-4.0) companion datasets must be placed in companion_attributions.",
+      "description": "Pure CC-BY-4.0 base dataset attributions exclusively.",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -49,7 +49,7 @@
       }
     },
     "artifacts": {
-      "description": "Core CC-BY-4.0 base release artifacts exclusively. Share-alike companion files (such as panoramax_images.parquet) must be placed in companion_artifacts.",
+      "description": "Pure CC-BY-4.0 base release artifacts exclusively.",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -67,43 +67,6 @@
           "size_bytes": { "type": "integer", "minimum": 1 },
           "feature_count": { "type": "integer", "minimum": 0 },
           "license": { "const": "CC-BY-4.0" }
-        }
-      }
-    },
-    "companion_attributions": {
-      "description": "Segregated attributions for share-alike companion datasets (e.g. CC-BY-SA-4.0 Panoramax street-level imagery metadata) kept strictly separate from CC-BY-4.0 core attributions.",
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["dataset", "provider", "license"],
-        "properties": {
-          "dataset": { "type": "string", "minLength": 1 },
-          "provider": { "type": "string", "minLength": 1 },
-          "license": { "enum": ["CC-BY-SA-4.0"] },
-          "version_date": { "type": "string", "minLength": 1 },
-          "isolation_note": { "type": "string", "minLength": 1 }
-        }
-      }
-    },
-    "companion_artifacts": {
-      "description": "Segregated share-alike companion artifacts (e.g. panoramax_images.parquet) excluded from the core CC-BY-4.0 release bundle.",
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "format", "url", "sha256", "size_bytes", "license"],
-        "properties": {
-          "name": { "type": "string", "minLength": 1 },
-          "format": {
-            "type": "string",
-            "enum": ["geoparquet", "cityjsonseq", "3dtiles_json", "cog_tif", "geojson"]
-          },
-          "url": { "type": "string", "minLength": 1 },
-          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "size_bytes": { "type": "integer", "minimum": 1 },
-          "feature_count": { "type": "integer", "minimum": 0 },
-          "license": { "enum": ["CC-BY-SA-4.0"] }
         }
       }
     }
