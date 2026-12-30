@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Vendor pinned third-party viewer libraries into viewer/vendor/ so the viewer never loads a CDN at runtime.
 
-viewer/index.html and viewer/spz.html reference these same-origin copies instead of unpkg / jsDelivr.
+viewer/index.html, viewer/spz.html, and viewer/city.html reference these same-origin copies instead of unpkg / jsDelivr.
 This module is the single source of truth for the pinned versions:
   - Default mode downloads every pinned file from its original CDN URL into viewer/vendor/ and rewrites
     viewer/vendor/manifest.json (package, version, license, source URL, size, SHA-256) atomically.
@@ -87,6 +87,21 @@ ASSETS: tuple[VendoredAsset, ...] = (
         "three", "0.188.0", "MIT",
         "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/controls/OrbitControls.js",
         "three-0.188.0/addons/controls/OrbitControls.js",
+    ),
+    VendoredAsset(
+        "three", "0.188.0", "MIT",
+        "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/loaders/GLTFLoader.js",
+        "three-0.188.0/addons/loaders/GLTFLoader.js",
+    ),
+    VendoredAsset(
+        "three", "0.188.0", "MIT",
+        "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/utils/BufferGeometryUtils.js",
+        "three-0.188.0/addons/utils/BufferGeometryUtils.js",
+    ),
+    VendoredAsset(
+        "three", "0.188.0", "MIT",
+        "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/utils/SkeletonUtils.js",
+        "three-0.188.0/addons/utils/SkeletonUtils.js",
     ),
     VendoredAsset(
         "three", "0.188.0", "MIT",

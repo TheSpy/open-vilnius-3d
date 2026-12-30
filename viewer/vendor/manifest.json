@@ -103,6 +103,36 @@
       "sha256": "8801a6fbfe0775849c8f2abb0708c102517168520a777ee91c7770d8fa03de01"
     },
     {
+      "file": "three-0.188.0/addons/loaders/GLTFLoader.js",
+      "package": "three",
+      "version": "0.188.0",
+      "license": "MIT",
+      "kind": "library",
+      "source_url": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/loaders/GLTFLoader.js",
+      "size_bytes": 119952,
+      "sha256": "717f702725ebd3b22b5af22f89695b6389b4e0d9c8b5c30ac2a1031f1ed4a671"
+    },
+    {
+      "file": "three-0.188.0/addons/utils/BufferGeometryUtils.js",
+      "package": "three",
+      "version": "0.188.0",
+      "license": "MIT",
+      "kind": "library",
+      "source_url": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/utils/BufferGeometryUtils.js",
+      "size_bytes": 41512,
+      "sha256": "fd5a27dce7880979e264b79395d35f123a86835a9ef5b90dc5b4db697abc40c6"
+    },
+    {
+      "file": "three-0.188.0/addons/utils/SkeletonUtils.js",
+      "package": "three",
+      "version": "0.188.0",
+      "license": "MIT",
+      "kind": "library",
+      "source_url": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/utils/SkeletonUtils.js",
+      "size_bytes": 11535,
+      "sha256": "b1632a703206c3d830de9fcbe515696770d04b71a15ee6b50afa6d2c3298c86f"
+    },
+    {
       "file": "three-0.188.0/addons/postprocessing/Pass.js",
       "package": "three",
       "version": "0.188.0",
