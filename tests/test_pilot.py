@@ -464,10 +464,14 @@ def test_github_pages_static_safety_and_workflows() -> None:
     attr_md = (ROOT / "data" / "derived" / "ATTRIBUTION.md").read_text(encoding="utf-8")
     assert "https://creativecommons.org/licenses/by/4.0/" in attr_md
     assert "vilnius_lod2_2025.ovl2" in attr_md
+    assert "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025" in attr_md
+    assert "© Lietuvos Respublikos aplinkos ministerija" in attr_md
 
     idx_html = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
     spz_html = (ROOT / "viewer" / "spz.html").read_text(encoding="utf-8")
     assert "https://creativecommons.org/licenses/by/4.0/" in idx_html
+    assert "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025" in idx_html
+    assert "© Lietuvos Respublikos aplinkos ministerija" in idx_html
     assert 'id="lyr-lod2" />' in idx_html and 'id="lyr-lod2" checked' not in idx_html
     assert "buildings-3d-lod2-fallback" in idx_html and "onAfterRender" in idx_html and "handleDeckError" in idx_html
     import re
@@ -762,10 +766,24 @@ def test_enrich_buildings_with_lidar_and_export_viewer(tmp_path: Path) -> None:
     las.classification = np.concatenate([np.full(400, 2, dtype=np.uint8), np.full(80, 6, dtype=np.uint8)])
     las.write(ldir / "synthetic_582_6062.las")
 
-    summary = enrich_buildings_with_lidar(pdir / "buildings.parquet", ldir)
+    man_path = pdir / "manifest.json"
+    base_man = strict_json_loads((ROOT / "examples" / "sample_manifest.json").read_text(encoding="utf-8"))
+    base_man["attributions"] = [a for a in base_man["attributions"] if "Lidar_DR_LT" not in a.get("dataset", "")]
+    man_path.write_text(json.dumps(base_man, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    summary = enrich_buildings_with_lidar(pdir / "buildings.parquet", ldir, manifest_path=man_path)
     assert summary["buildings_enriched_lidar"] == 1
     assert summary["buildings_fallback_estimate"] == 1
     assert summary["height_max_m"] == 18.5
+    assert summary["manifest_updated"] is True
+    assert validate_json_file(man_path, "manifest.schema.json") == []
+    updated_man = strict_json_loads(man_path.read_text(encoding="utf-8"))
+    assert any(
+        "Lidar_DR_LT" in a.get("dataset", "")
+        and "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025" in a.get("provider", "")
+        and a.get("license") == "CC-BY-4.0"
+        for a in updated_man["attributions"]
+    )
 
     export_all(pdir, vdir, ROOT / "config" / "pilot_tile.json")
     gj = json.loads((vdir / "buildings.geojson").read_text(encoding="utf-8"))
@@ -867,10 +885,15 @@ def test_derived_heights_csv_roundtrip_precedence_manifest_and_fail_closed(tmp_p
     assert by_id["grpk:B1"]["z_ground_las07_m"] == 107.8 and by_id["grpk:B1"]["lidar_point_count"] == 17220
     assert by_id["grpk:B2"]["height_source"] == "estimated_from_rc_use" and by_id["grpk:B2"]["est_height_m"] == 3.5
 
-    # Exported viewer manifest must carry SSVA CC-BY-4.0 Lidar_DR_LT attribution and pass schema validation
+    # Exported viewer manifest must carry NŽT CC-BY-4.0 derived Lidar_DR_LT attribution and pass schema validation
     assert validate_json_file(vdir / "manifest.json", "manifest.schema.json") == []
     out_man = json.loads((vdir / "manifest.json").read_text(encoding="utf-8"))
-    assert any("Lidar_DR_LT" in a.get("dataset", "") and a.get("license") == "CC-BY-4.0" for a in out_man["attributions"])
+    assert any(
+        "2025, sheet 76/32" in a.get("dataset", "")
+        and "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025" in a.get("provider", "")
+        and a.get("license") == "CC-BY-4.0"
+        for a in out_man["attributions"]
+    )
 
     # 3. Live parquet with LiDAR columns takes precedence AND never resurrects a rejected/estimated row from stale CSV
     write_geoparquet(
@@ -942,7 +965,7 @@ def test_derived_heights_csv_roundtrip_precedence_manifest_and_fail_closed(tmp_p
     man_2019["attributions"].append(
         {
             "dataset": "Legacy Lidar_DR_LT 2019 test subset",
-            "provider": "Other Provider",
+            "provider": "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2019",
             "license": "CC-BY-4.0",
             "version_date": "2019",
         }
@@ -1273,7 +1296,13 @@ def test_lod2_concave_hole_triangulation_ovl2_roundtrip_and_cityjson_pack(tmp_pa
     assert ov["lod2_mesh"]["covered_buildings"] == 1
     assert ov["lod2_mesh"]["uncovered_building_ids"] == ["grpk:UNCOVERED-1"]
     man_out = json.loads((vdir / "manifest.json").read_text(encoding="utf-8"))
-    assert any("roofer" in a.get("dataset", "") and a.get("license") == "CC-BY-4.0" for a in man_out["attributions"])
+    assert any(
+        "roofer" in a.get("dataset", "")
+        and "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025" in a.get("provider", "")
+        and "© Lietuvos Respublikos aplinkos ministerija" in a.get("provider", "")
+        and a.get("license") == "CC-BY-4.0"
+        for a in man_out["attributions"]
+    )
     assert validate_json_file(vdir / "manifest.json", "manifest.schema.json") == []
 
     with pytest.raises(FileNotFoundError, match="lod2-mesh"):
@@ -1364,3 +1393,282 @@ def test_lod2_concave_hole_triangulation_ovl2_roundtrip_and_cityjson_pack(tmp_pa
     with pytest.raises(ValueError, match="LoD2 mesh building-ID coverage gate failed"):
         export_all(pdir_disjoint, vdir_zero_cov, ROOT / "config" / "pilot_tile.json", lod2_mesh=out_ovl2, min_lod2_coverage=0.0)
     assert not (vdir_zero_cov / "buildings.geojson").exists()
+
+
+def test_legal_attribution_ltsa_gtfs_and_manifest_license_hygiene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import copy
+    import io
+
+    from pipeline.enrich_lidar_heights import LIDAR_RAW_ATTRIBUTION, enrich_buildings_with_lidar
+    from pipeline.export_viewer_data import LIDAR_DERIVED_ATTRIBUTION, LOD2_DERIVED_ATTRIBUTION, export_all
+    from pipeline.fetch_open_data import fetch_gtfs_stops_in_bbox, verify_panoramax_licenses
+    from pipeline.serve_viewer import LIVE_GPS_URL
+    from shapely.geometry import Point
+
+    nzt_credit = "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025"
+    am_credit = "© Lietuvos Respublikos aplinkos ministerija"
+
+    # 1. Mandatory NŽT + AM/SSVA attributions across code, docs, config, and viewer
+    for entry in (LIDAR_RAW_ATTRIBUTION, LIDAR_DERIVED_ATTRIBUTION, LOD2_DERIVED_ATTRIBUTION):
+        assert nzt_credit in entry["provider"]
+        assert entry["license"] == "CC-BY-4.0"
+    assert am_credit in LOD2_DERIVED_ATTRIBUTION["provider"]
+
+    for rel in (
+        "data/derived/ATTRIBUTION.md",
+        "pipeline/export_viewer_data.py",
+        "pipeline/fetch_open_data.py",
+        "pipeline/enrich_lidar_heights.py",
+        "examples/sample_manifest.json",
+        "viewer/index.html",
+        "README.md",
+    ):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert nzt_credit in text, f"Missing NŽT attribution in {rel}"
+
+    for rel in (
+        "data/derived/ATTRIBUTION.md",
+        "pipeline/export_viewer_data.py",
+        "pipeline/fetch_open_data.py",
+        "examples/sample_manifest.json",
+        "viewer/index.html",
+        "README.md",
+    ):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert am_credit in text, f"Missing AM GRPK attribution in {rel}"
+
+    # Visible mobile/touch HUD attribution + accurate local live-fetch proxy wording
+    idx_text = (ROOT / "viewer" / "index.html").read_text(encoding="utf-8")
+    assert 'id="data-attribution"' in idx_text
+    assert 'href="data/manifest.json"' in idx_text
+    assert "Lietuvos transporto saugos administracija (LTSA)" in idx_text
+    assert "Panoramax Contributors" in idx_text
+    for rel in ("pipeline/serve_viewer.py", "README.md", "viewer/index.html"):
+        rel_low = (ROOT / rel).read_text(encoding="utf-8").lower()
+        assert "local live-fetch proxy" in rel_low, f"Missing local live-fetch proxy wording in {rel}"
+        assert "client-side live-fetch" not in rel_low, f"Stale client-side live-fetch wording in {rel}"
+
+    # 2. Static GTFS uses LTSA CC-BY-4.0 (NOT JUDU stops.lt); local live GPS proxy URL stays untouched
+    cfg = strict_json_loads((ROOT / "config" / "pilot_tile.json").read_text(encoding="utf-8"))
+    assert cfg["endpoints"]["vilnius_gtfs_zip"] == "https://www.visimarsrutai.lt/gtfs/VilniausM.zip"
+    assert "stops.lt" not in cfg["endpoints"]["vilnius_gtfs_zip"]
+    assert LIVE_GPS_URL == "https://www.stops.lt/vilnius/gps_full.txt"
+
+    # Unapproved static GTFS endpoint (e.g. legacy stops.lt) must fail closed BEFORE any HTTP fetch
+    def _fail_if_called(url: str, timeout: int = 45) -> bytes:
+        raise AssertionError(f"http_get must not be called for unapproved static GTFS URL {url!r}")
+
+    monkeypatch.setattr("pipeline.fetch_open_data.http_get", _fail_if_called)
+    with pytest.raises(ValueError, match="Unapproved static GTFS URL"):
+        fetch_gtfs_stops_in_bbox("https://www.stops.lt/vilnius/vilnius/gtfs.zip", cfg["bbox_wgs84"])
+
+    # Offline test of fetch_gtfs_stops_in_bbox with realistic LTSA VilniausM.zip schema
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "stops.txt",
+            "stop_id,stop_name,stop_lat,stop_lon,stop_code,stop_desc\n"
+            "59_5244,Žaliasis tiltas,54.692340,25.280030,,link centro\n"
+            "59_1004,Televizijos bokštas,54.690920,25.214860,,outside bbox\n",
+        )
+        zf.writestr(
+            "routes.txt",
+            "agency_id,route_id,route_short_name,route_type\n"
+            "59,59_100,1G,3\n"
+            "59,59_200,10,3\n",
+        )
+        zf.writestr(
+            "trips.txt",
+            "route_id,trip_id,service_id\n"
+            "59_100,59_T1,S1\n"
+            "59_100,59_T2,S1\n"
+            "59_200,59_T3,S1\n",
+        )
+        zf.writestr(
+            "stop_times.txt",
+            "trip_id,stop_id,stop_sequence\n"
+            "59_T1,59_5244,1\n"
+            "59_T2,59_5244,1\n"
+            "59_T3,59_5244,2\n"
+            "59_T1,59_1004,3\n",
+        )
+    monkeypatch.setattr("pipeline.fetch_open_data.http_get", lambda url, timeout=45: buf.getvalue())
+    gtfs_rows = fetch_gtfs_stops_in_bbox(cfg["endpoints"]["vilnius_gtfs_zip"], cfg["bbox_wgs84"])
+    assert len(gtfs_rows) == 1
+    assert gtfs_rows[0]["stop_id"] == "59_5244"
+    assert gtfs_rows[0]["stop_name"] == "Žaliasis tiltas"
+    assert gtfs_rows[0]["stop_code"] is None
+    assert gtfs_rows[0]["route_count"] == 2
+    assert gtfs_rows[0]["routes_csv"] == "10,1G"
+    assert gtfs_rows[0]["scheduled_stop_events"] == 3
+
+    # Panoramax per-row license verification fails closed on missing, blank, or unexpected licenses
+    verify_panoramax_licenses([{"license": "CC-BY-SA-4.0"}, {"license": "CC-BY-SA-4.0"}])
+    for bad_rows in (
+        [{"license": "CC-BY-SA-4.0"}, {"license": "etalab-2.0"}],
+        [{"license": "CC-BY-SA-4.0"}, {"license": None}],
+        [{"license": "CC-BY-SA-4.0"}, {"license": ""}],
+        [{"license": "CC-BY-SA-4.0"}, {}],
+    ):
+        with pytest.raises(ValueError, match="Unexpected or missing Panoramax row license"):
+            verify_panoramax_licenses(bad_rows)
+
+    # 3. Sample manifest cleanly segregates CC-BY-SA-4.0 Panoramax from CC-BY-4.0 core
+    sample_man = strict_json_loads((ROOT / "examples" / "sample_manifest.json").read_text(encoding="utf-8"))
+    assert validate_json_file(ROOT / "examples" / "sample_manifest.json", "manifest.schema.json") == []
+    assert all(a["license"] == "CC-BY-4.0" for a in sample_man["attributions"])
+    assert all(a["license"] == "CC-BY-4.0" for a in sample_man["artifacts"])
+    assert all("panoramax" not in a["dataset"].lower() for a in sample_man["attributions"])
+    assert all("panoramax" not in a["name"].lower() for a in sample_man["artifacts"])
+    assert any("data.gov.lt/datasets/1929/" in a["provider"] for a in sample_man["attributions"])
+    assert any(
+        "panoramax" in a["dataset"].lower() and a["license"] == "CC-BY-SA-4.0"
+        for a in sample_man["companion_attributions"]
+    )
+    assert any(
+        a["name"] == "panoramax_images.parquet" and a["license"] == "CC-BY-SA-4.0"
+        for a in sample_man["companion_artifacts"]
+    )
+
+    # 4. Schema + semantic validator reject every license-contamination / bad-attribution regression with isolated rule matches
+    def _write_and_validate(mutated: dict, name: str) -> list[str]:
+        p = tmp_path / f"{name}.json"
+        p.write_text(json.dumps(mutated, indent=2, ensure_ascii=False), encoding="utf-8")
+        return validate_json_file(p, "manifest.schema.json")
+
+    def _find_attr(man: dict, needle: str) -> dict:
+        return next(a for a in man["attributions"] if needle in a["dataset"].lower())
+
+    bad_cases: list[tuple[str, dict, str, bool]] = []  # (name, payload, expected_substr, expect_single_err)
+
+    m_sa = copy.deepcopy(sample_man)
+    m_sa["attributions"].append({"dataset": "Panoramax", "provider": "Panoramax", "license": "CC-BY-SA-4.0"})
+    bad_cases.append(("cc_by_sa_in_core", m_sa, "core attribution must be CC-BY-4.0", False))
+
+    m_od = copy.deepcopy(sample_man)
+    m_od["attributions"].append({"dataset": "Vilnius GTFS", "provider": "JUDU / stops.lt", "license": "Open Data"})
+    bad_cases.append(("open_data_in_core", m_od, "core attribution must be CC-BY-4.0", False))
+
+    m_pano_fake = copy.deepcopy(sample_man)
+    m_pano_fake["attributions"].append({"dataset": "Panoramax Metadata", "provider": "Panoramax", "license": "CC-BY-4.0"})
+    bad_cases.append(("panoramax_relabelled_cc_by", m_pano_fake, "share-alike/Panoramax dataset must be in companion_attributions", True))
+
+    # Isolated Panoramax-in-core-artifacts test (no companion lists + valid CC-BY-4.0 license so ONLY the core-artifact Panoramax guard fires)
+    m_pano_art = copy.deepcopy(sample_man)
+    del m_pano_art["companion_artifacts"]
+    del m_pano_art["companion_attributions"]
+    m_pano_art["artifacts"].append(
+        {
+            "name": "panoramax_images.parquet",
+            "format": "geoparquet",
+            "url": "local://data/parquet/panoramax_images.parquet",
+            "sha256": "1" * 64,
+            "size_bytes": 100,
+            "license": "CC-BY-4.0",
+        }
+    )
+    bad_cases.append(("panoramax_artifact_in_core", m_pano_art, "share-alike Panoramax artifact", True))
+
+    m_judu = copy.deepcopy(sample_man)
+    m_judu["attributions"].append({"dataset": "Vilnius GTFS", "provider": "JUDU / stops.lt", "license": "CC-BY-4.0"})
+    bad_cases.append(("judu_stops_lt_in_core", m_judu, "revocable JUDU/stops.lt", True))
+
+    # In-place mutations isolating each NŽT and GRPK rule without dropping sibling attributions
+    m_nzt = copy.deepcopy(sample_man)
+    _find_attr(m_nzt, "lidar_dr_lt")["provider"] = "SSVA / geoportal.lt"
+    bad_cases.append(("lidar_missing_nzt", m_nzt, "Nacionalinė žemės tarnyba prie Aplinkos ministerijos", True))
+
+    m_nzt_nocopy = copy.deepcopy(sample_man)
+    _find_attr(m_nzt_nocopy, "lidar_dr_lt")["provider"] = "Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025 (via geoportal.lt)"
+    bad_cases.append(("lidar_missing_copyright", m_nzt_nocopy, "Order Nr. D1-395 Art. 21-22", True))
+
+    m_nzt_noyear = copy.deepcopy(sample_man)
+    _find_attr(m_nzt_noyear, "lidar_dr_lt")["provider"] = "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos (via geoportal.lt)"
+    bad_cases.append(("lidar_missing_year", m_nzt_noyear, "Order Nr. D1-395 Art. 21-22", True))
+
+    m_grpk_noam = copy.deepcopy(sample_man)
+    _find_attr(m_grpk_noam, "grpk")["provider"] = "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt"
+    bad_cases.append(("grpk_missing_ministry", m_grpk_noam, "Lietuvos Respublikos aplinkos ministerija", True))
+
+    m_grpk_nossva = copy.deepcopy(sample_man)
+    _find_attr(m_grpk_nossva, "grpk")["provider"] = "© Lietuvos Respublikos aplinkos ministerija (via geoportal.lt)"
+    bad_cases.append(("grpk_missing_ssva", m_grpk_nossva, "and SSVA", True))
+
+    m_missing_grpk = copy.deepcopy(sample_man)
+    m_missing_grpk["attributions"] = [a for a in m_missing_grpk["attributions"] if "grpk" not in a["dataset"].lower()]
+    bad_cases.append(("missing_grpk_attribution_for_buildings", m_missing_grpk, "core buildings/walls artifact requires a matching GRPK", True))
+
+    m_missing_ltsa = copy.deepcopy(sample_man)
+    m_missing_ltsa["attributions"] = [a for a in m_missing_ltsa["attributions"] if "gtfs" not in a["dataset"].lower()]
+    bad_cases.append(("missing_ltsa_attribution_for_stops", m_missing_ltsa, "core transit_stops.parquet artifact requires a matching LTSA GTFS", True))
+
+    m_no_lic = copy.deepcopy(sample_man)
+    del m_no_lic["artifacts"][0]["license"]
+    bad_cases.append(("core_artifact_missing_license", m_no_lic, "'license' is a required property", True))
+
+    m_dup_core = copy.deepcopy(sample_man)
+    m_dup_core["artifacts"].append(copy.deepcopy(m_dup_core["artifacts"][0]))
+    bad_cases.append(("duplicate_core_artifact", m_dup_core, "duplicate core artifact name", True))
+
+    m_dup_comp_self = copy.deepcopy(sample_man)
+    m_dup_comp_self["companion_artifacts"].append(copy.deepcopy(m_dup_comp_self["companion_artifacts"][0]))
+    bad_cases.append(("duplicate_companion_artifact", m_dup_comp_self, "duplicate companion artifact name", True))
+
+    m_orphan_comp = copy.deepcopy(sample_man)
+    del m_orphan_comp["companion_attributions"]
+    bad_cases.append(("companion_artifact_without_attribution", m_orphan_comp, "without matching companion_attributions", True))
+
+    m_unmatched_pano_comp = copy.deepcopy(sample_man)
+    m_unmatched_pano_comp["companion_attributions"] = [
+        {"dataset": "Other Share-Alike Layer", "provider": "Other Contributors", "license": "CC-BY-SA-4.0"}
+    ]
+    bad_cases.append(("panoramax_companion_unmatched_attribution", m_unmatched_pano_comp, "requires a matching Panoramax CC-BY-SA-4.0 entry", True))
+
+    m_overlap_comp = copy.deepcopy(sample_man)
+    m_overlap_comp["companion_artifacts"][0]["name"] = "buildings.parquet"
+    bad_cases.append(("overlap_core_and_companion_artifact", m_overlap_comp, "must not also appear in core artifacts", True))
+
+    m_bad_comp_lic = copy.deepcopy(sample_man)
+    m_bad_comp_lic["companion_attributions"][0]["license"] = "Open Data"
+    bad_cases.append(("open_data_in_companion", m_bad_comp_lic, "'Open Data' is not one of ['CC-BY-SA-4.0']", False))
+
+    for cname, payload, expected_substr, expect_single in bad_cases:
+        errs = _write_and_validate(payload, cname)
+        assert errs, f"Expected manifest validation failure for {cname}, got 0 errors"
+        assert any(expected_substr in e for e in errs), (
+            f"Case {cname}: expected substring {expected_substr!r} in errors, got {errs}"
+        )
+        if expect_single:
+            assert len(errs) == 1, f"Expected isolated single error for {cname}, got {errs}"
+
+    # 5. export_all and enrich_buildings_with_lidar both fail closed on entry when manifest is contaminated or missing
+    pdir = tmp_path / "pdir_contam"
+    vdir = tmp_path / "vdir_contam"
+    pdir.mkdir()
+    write_geoparquet(
+        [{"building_id": "grpk:C1", "rc_use_title": "Culture", "footprint_area_m2": 50.0, "wall_count": 4, "number_of_dwellings": None, "grpk_version": "2026-11-29Z", "geometry": Polygon([(582500, 6062500), (582510, 6062500), (582510, 6062508), (582500, 6062508)])}],
+        pdir / "buildings.parquet",
+        "EPSG:3346",
+    )
+    write_geoparquet(
+        [{"stop_id": "59_5244", "stop_name": "Žaliasis tiltas", "route_count": 2, "routes_csv": "10,1G", "scheduled_stop_events": 3, "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
+        pdir / "transit_stops.parquet",
+        "EPSG:4326",
+    )
+    write_geoparquet(
+        [{"image_id": "1", "captured_at": "2026-01-01", "azimuth_deg": 0.0, "producer": "t", "license": "CC-BY-SA-4.0", "camera_model": "c", "asset_hd_url": "", "lon": 25.28, "lat": 54.69, "geometry": Point(25.28, 54.69)}],
+        pdir / "panoramax_images.parquet",
+        "EPSG:4326",
+    )
+    bad_man_path = pdir / "bad_manifest.json"
+    bad_man_path.write_text(json.dumps(m_sa), encoding="utf-8")
+    with pytest.raises(ValueError, match="Input --manifest-in failed schema validation"):
+        export_all(pdir, vdir, ROOT / "config" / "pilot_tile.json", manifest_in=bad_man_path)
+    assert not (vdir / "buildings.geojson").exists()
+
+    empty_lidar_dir = tmp_path / "empty_lidar"
+    empty_lidar_dir.mkdir()
+    with pytest.raises(ValueError, match="Input manifest failed schema validation"):
+        enrich_buildings_with_lidar(pdir / "buildings.parquet", empty_lidar_dir, manifest_path=bad_man_path)
+    with pytest.raises(FileNotFoundError, match="Explicitly requested manifest does not exist"):
+        enrich_buildings_with_lidar(pdir / "buildings.parquet", empty_lidar_dir, manifest_path=tmp_path / "missing_manifest.json")

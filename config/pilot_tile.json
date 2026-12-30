@@ -12,13 +12,13 @@
     "easting_km": [581, 582, 583],
     "northing_km": [6061, 6062],
     "sheet_count": 6,
-    "notes": "Download 6 M 1:2000 1 km² LAZ sheets from geoportal.lt (Lidar_DR_LT, CC BY 4.0) into data/raw/lidar/. Never commit personal geoportal download URLs."
+    "notes": "Download 6 M 1:2000 1 km² LAZ sheets from geoportal.lt (Lidar_DR_LT, © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025, CC BY 4.0) into data/raw/lidar/. Never commit personal geoportal download URLs."
   },
   "endpoints": {
     "inspire_wfs_base": "https://www.inspire-geoportal.lt/geoserver/bu/wfs",
     "grpk_building_polygon_typename": "bu:BU.Building_polygon",
     "rc_building_point_typename": "bu:BU.Building_point",
-    "vilnius_gtfs_zip": "https://www.stops.lt/vilnius/vilnius/gtfs.zip",
+    "vilnius_gtfs_zip": "https://www.visimarsrutai.lt/gtfs/VilniausM.zip",
     "vilnius_gtfs_rt_gps": "https://www.stops.lt/vilnius/gps_full.txt",
     "panoramax_stac_search": "https://api.panoramax.xyz/api/search"
   },

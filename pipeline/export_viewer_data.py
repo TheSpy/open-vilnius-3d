@@ -32,13 +32,13 @@ DEFAULT_HEIGHTS_CSV = ROOT / "data" / "derived" / "lidar_heights_2025.csv"
 DEFAULT_LOD2_MESH = ROOT / "data" / "derived" / "vilnius_lod2_2025.ovl2"
 LIDAR_DERIVED_ATTRIBUTION = {
     "dataset": "Derived per-building LAS07 heights from Lidar_DR_LT (2025, sheet 76/32)",
-    "provider": "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt",
+    "provider": "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025 (via geoportal.lt)",
     "license": "CC-BY-4.0",
     "version_date": "2025",
 }
 LOD2_DERIVED_ATTRIBUTION = {
     "dataset": "Derived CityJSON 2.0 / OVL2 LoD2.2 pitched-roof buildings (3DBAG roofer from Lidar_DR_LT 2025 + GRPK)",
-    "provider": "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt",
+    "provider": "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025 (Lidar_DR_LT); © Lietuvos Respublikos aplinkos ministerija / VšĮ Statybos sektoriaus vystymo agentūra (SSVA) (GRPK) via geoportal.lt",
     "license": "CC-BY-4.0",
     "version_date": "2025",
 }
@@ -226,6 +226,9 @@ def export_all(
     if manifest_in is not None:
         if not manifest_in.is_file():
             raise FileNotFoundError(f"Explicitly requested --manifest-in does not exist: {manifest_in}")
+        errs_in = validate_json_file(manifest_in, "manifest.schema.json")
+        if errs_in:
+            raise ValueError("Input --manifest-in failed schema validation: " + "; ".join(errs_in))
         manifest_data = strict_json_loads(manifest_in.read_text(encoding="utf-8"))
 
     lod2_info: dict | None = None

@@ -7,10 +7,26 @@
   "bbox_wgs84": [25.26856, 54.683285, 25.290693, 54.69653],
   "attributions": [
     {
-      "dataset": "GRPK Building Polygons",
-      "provider": "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt",
+      "dataset": "GRPK Building Polygons (bu:BU.Building_polygon)",
+      "provider": "© Lietuvos Respublikos aplinkos ministerija / VšĮ Statybos sektoriaus vystymo agentūra (SSVA) (via geoportal.lt)",
       "license": "CC-BY-4.0",
       "version_date": "2026-11-29Z"
+    },
+    {
+      "dataset": "RC Building Points (bu:BU.Building_point)",
+      "provider": "VĮ Registrų centras / inspire-geoportal.lt",
+      "license": "CC-BY-4.0"
+    },
+    {
+      "dataset": "Vilnius Public Transport GTFS (VilniausM.zip)",
+      "provider": "LTSA / visimarsrutai.lt (data.gov.lt/datasets/1929/)",
+      "license": "CC-BY-4.0"
+    },
+    {
+      "dataset": "Lidar_DR_LT Airborne Laser Scanning Point Cloud (2025)",
+      "provider": "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025 (via geoportal.lt)",
+      "license": "CC-BY-4.0",
+      "version_date": "2025"
     }
   ],
   "artifacts": [
@@ -20,7 +36,36 @@
       "url": "https://cdn.open-vilnius-3d.example/releases/v2026.1/buildings.parquet",
       "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       "size_bytes": 230090,
-      "feature_count": 995
+      "feature_count": 995,
+      "license": "CC-BY-4.0"
+    },
+    {
+      "name": "transit_stops.parquet",
+      "format": "geoparquet",
+      "url": "https://cdn.open-vilnius-3d.example/releases/v2026.1/transit_stops.parquet",
+      "sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "size_bytes": 8801,
+      "feature_count": 34,
+      "license": "CC-BY-4.0"
+    }
+  ],
+  "companion_attributions": [
+    {
+      "dataset": "Panoramax Street-Level Imagery Metadata",
+      "provider": "Panoramax Contributors (api.panoramax.xyz)",
+      "license": "CC-BY-SA-4.0",
+      "isolation_note": "Share-alike companion dataset; strictly segregated from CC-BY-4.0 core release artifacts."
+    }
+  ],
+  "companion_artifacts": [
+    {
+      "name": "panoramax_images.parquet",
+      "format": "geoparquet",
+      "url": "https://cdn.open-vilnius-3d.example/releases/v2026.1/companion/panoramax_images.parquet",
+      "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "size_bytes": 20742,
+      "feature_count": 152,
+      "license": "CC-BY-SA-4.0"
     }
   ]
 }
