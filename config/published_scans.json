@@ -53,6 +53,59 @@
           "size_bytes": 1328
         }
       }
+    },
+    {
+      "scan_id": "vilnius_gedimino_pr_pixel_v13",
+      "title": "Gedimino pr. corridor (Vinco Kudirkos a. → Vilniaus g.)",
+      "release_tag": "scans-v0.2",
+      "release_url": "https://github.com/TheSpy/open-vilnius-3d/releases/tag/scans-v0.2",
+      "license": "CC-BY-4.0",
+      "captured_at": "2026-12-30",
+      "contributor": "TheSpy",
+      "capture_method": "colab_pycolmap_gsplat_v1.3",
+      "gps_prior_wgs84": [25.278626, 54.687371],
+      "path_wgs84": [
+        [25.277916, 54.687408],
+        [25.278085, 54.687452],
+        [25.278304, 54.687451],
+        [25.278474, 54.687416],
+        [25.278626, 54.687371],
+        [25.278779, 54.687335],
+        [25.278927, 54.687291],
+        [25.279077, 54.687275],
+        [25.279226, 54.68722]
+      ],
+      "gdpr_signoff": {
+        "reviewer": "TheSpy",
+        "signed_at": "2026-12-30",
+        "status": "approved_zero_pii"
+      },
+      "assets": {
+        "spz": {
+          "filename": "vilnius_gedimino_pr_pixel_v13.spz",
+          "url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/scans-v0.2/vilnius_gedimino_pr_pixel_v13.spz",
+          "sha256": "cb898278050f5494a1c46410dcb3e7c0a7aeee302947c2a4f0e49f61e13f1db4",
+          "size_bytes": 4754141
+        },
+        "sparse_cams": {
+          "filename": "vilnius_gedimino_pr_pixel_v13.sparse_cams.json",
+          "url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/scans-v0.2/vilnius_gedimino_pr_pixel_v13.sparse_cams.json",
+          "sha256": "3e5ea06f7393c654c1fc6142f4c46be25ba25d963a9c4297e9d21fbff935ab05",
+          "size_bytes": 93057
+        },
+        "align_pts": {
+          "filename": "vilnius_gedimino_pr_pixel_v13.align_pts.npy",
+          "url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/scans-v0.2/vilnius_gedimino_pr_pixel_v13.align_pts.npy",
+          "sha256": "3c8b5dd939181358ba7c49d85a03689bdd9ce7acb7759bbaf644fcc122fd2d13",
+          "size_bytes": 487568
+        },
+        "camera_centers": {
+          "filename": "vilnius_gedimino_pr_pixel_v13.camera_centers.npy",
+          "url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/scans-v0.2/vilnius_gedimino_pr_pixel_v13.camera_centers.npy",
+          "sha256": "ec4ad94e62c3e32c8e65ccdceda85198458e3af2c35745d8e0b16444d4f44ca8",
+          "size_bytes": 1328
+        }
+      }
     }
   ]
 }
