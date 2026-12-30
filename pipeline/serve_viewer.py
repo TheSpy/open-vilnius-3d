@@ -2,7 +2,7 @@
 """Minimal local HTTP server for open-vilnius-3d/viewer/ with live transit & local .spz preview APIs.
 
 Serves static files from viewer/ and exposes:
-  - /api/live-transit.geojson     (stops.lt/vilnius/gps_full.txt proxy, 5s cache)
+  - /api/live-transit.geojson     (stops.lt/vilnius/gps_full.txt local live-fetch proxy, 5s memory cache; never persisted or included in release artifacts)
   - /api/local-scans              (discovers local gitignored .spz scans under data/raw/drills & data/review_out)
   - /api/spz/<scan_id>.spz        (raw local .spz binary)
   - /api/spz/<scan_id>.spz3       (SPZ v3 gzip bridge for viewers that only decode v2/v3)
@@ -40,6 +40,8 @@ from pipeline.spz_preview import (
 ROOT = Path(__file__).resolve().parent.parent
 VIEWER_DIR = ROOT / "viewer"
 CONFIG_PATH = ROOT / "config" / "pilot_tile.json"
+# Local live-fetch proxy, 5s memory cache; never persisted or included in release artifacts
+# (static GTFS stops use LTSA CC-BY-4.0 visimarsrutai.lt/gtfs/VilniausM.zip).
 LIVE_GPS_URL = "https://www.stops.lt/vilnius/gps_full.txt"
 
 SCAN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{3,63}$")

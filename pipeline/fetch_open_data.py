@@ -2,10 +2,17 @@
 """Fetch verified unauthenticated Vilnius open data for the 2.1 km² pilot tile into GeoParquet.
 
 Sources (all live-verified, zero auth required):
-  1. INSPIRE GRPK Building Polygons (bu:BU.Building_polygon, EPSG:3346, CC BY 4.0)
-  2. INSPIRE RC Building Points / Uses (bu:BU.Building_point, EPSG:3346, CC BY 4.0)
-  3. Vilnius GTFS Schedule (stops.lt/vilnius/vilnius/gtfs.zip)
-  4. Panoramax Street-Level Imagery (api.panoramax.xyz/api/search, CC-BY-SA-4.0)
+  1. INSPIRE GRPK Building Polygons (bu:BU.Building_polygon, EPSG:3346, CC BY 4.0 —
+     © Lietuvos Respublikos aplinkos ministerija / SSVA via geoportal.lt)
+  2. INSPIRE RC Building Points / Uses (bu:BU.Building_point, EPSG:3346, CC BY 4.0 — VĮ Registrų centras)
+  3. Vilnius Static GTFS Schedule (LTSA / visimarsrutai.lt/gtfs/VilniausM.zip,
+     data.gov.lt/datasets/1929/, CC BY 4.0)
+  4. Panoramax Street-Level Imagery (api.panoramax.xyz/api/search, CC-BY-SA-4.0 —
+     strictly segregated into manifest companion_attributions / companion_artifacts)
+
+Downstream airborne LiDAR enrichment (pipeline/enrich_lidar_heights.py & pipeline/export_viewer_data.py)
+adds Lidar_DR_LT attribution: © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025 (CC BY 4.0,
+Minister of Environment Order Nr. D1-395 Art. 20 (CC BY 4.0) & Art. 21-22 (attribution), and Order Nr. D1-261 Item 14.1).
 
 Usage:
   python3 -m pipeline.fetch_open_data --config config/pilot_tile.json --out data/parquet
@@ -33,6 +40,9 @@ from pipeline.geo import (
 )
 
 USER_AGENT = "open-vilnius-3d/0.1 (+https://github.com/open-vilnius-3d)"
+
+# Only verified CC-BY-4.0 LTSA static GTFS endpoints may be bundled into CC-BY-4.0 release manifests.
+APPROVED_STATIC_GTFS_URLS = frozenset({"https://www.visimarsrutai.lt/gtfs/VilniausM.zip"})
 
 # Priority order when multiple RC use points fall inside one GRPK building polygon
 AUX_USES = {"Garages", "Other auxiliary", "Auxiliary farm"}
@@ -178,6 +188,11 @@ def build_buildings_and_walls(
 
 def fetch_gtfs_stops_in_bbox(gtfs_url: str, bbox_wgs84: list[float]) -> list[dict]:
     """Download Vilnius GTFS zip in memory and compute stop-level route & departure counts."""
+    if gtfs_url not in APPROVED_STATIC_GTFS_URLS:
+        raise ValueError(
+            f"Unapproved static GTFS URL {gtfs_url!r}; only CC-BY-4.0 LTSA endpoints "
+            f"{sorted(APPROVED_STATIC_GTFS_URLS)} are allowed (do not use revocable stops.lt static feeds)."
+        )
     west, south, east, north = bbox_wgs84
     raw = http_get(gtfs_url, timeout=45)
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
@@ -272,6 +287,21 @@ def fetch_panoramax_in_bbox(stac_url: str, bbox_wgs84: list[float], max_pages: i
     return rows
 
 
+def verify_panoramax_licenses(rows: list[dict], expected: str = "CC-BY-SA-4.0") -> None:
+    """Fail closed if any Panoramax row has a missing, blank, or unexpected license."""
+    bad: set[str] = set()
+    for r in rows:
+        lic = r.get("license")
+        if not isinstance(lic, str) or not lic.strip():
+            bad.add("<missing>")
+        elif lic.strip() != expected:
+            bad.add(lic.strip())
+    if bad:
+        raise ValueError(
+            f"Unexpected or missing Panoramax row license(s) {sorted(bad)!r}; expected only {expected!r}."
+        )
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Fetch live Vilnius pilot open data to GeoParquet.")
     ap.add_argument("--config", default="config/pilot_tile.json", help="Pilot tile config JSON.")
@@ -309,13 +339,14 @@ def main() -> None:
         flush=True,
     )
 
-    print("3/4 Fetching Vilnius GTFS schedule (stops.lt)...", flush=True)
+    print("3/4 Fetching Vilnius GTFS schedule (LTSA / visimarsrutai.lt, CC-BY-4.0)...", flush=True)
     stops = fetch_gtfs_stops_in_bbox(ep["vilnius_gtfs_zip"], cfg["bbox_wgs84"])
     s_meta = write_geoparquet(stops, out_dir / "transit_stops.parquet", "EPSG:4326")
     print(f"    -> wrote transit_stops.parquet ({s_meta['feature_count']} stops, {s_meta['size_bytes']:,} B)", flush=True)
 
-    print("4/4 Fetching Panoramax street imagery index...", flush=True)
+    print("4/4 Fetching Panoramax street imagery index (CC-BY-SA-4.0 companion)...", flush=True)
     pano = fetch_panoramax_in_bbox(ep["panoramax_stac_search"], cfg["bbox_wgs84"])
+    verify_panoramax_licenses(pano)
     p_meta = write_geoparquet(pano, out_dir / "panoramax_images.parquet", "EPSG:4326")
     print(f"    -> wrote panoramax_images.parquet ({p_meta['feature_count']} images, {p_meta['size_bytes']:,} B)", flush=True)
 
@@ -329,7 +360,7 @@ def main() -> None:
         "attributions": [
             {
                 "dataset": "GRPK Building Polygons (bu:BU.Building_polygon)",
-                "provider": "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt",
+                "provider": "© Lietuvos Respublikos aplinkos ministerija / VšĮ Statybos sektoriaus vystymo agentūra (SSVA) (via geoportal.lt)",
                 "license": "CC-BY-4.0",
                 "version_date": grpk_ver or "unknown",
             },
@@ -339,14 +370,9 @@ def main() -> None:
                 "license": "CC-BY-4.0",
             },
             {
-                "dataset": "Vilnius Public Transport GTFS",
-                "provider": "JUDU (SĮ Susisiekimo paslaugos) / stops.lt",
-                "license": "Open Data",
-            },
-            {
-                "dataset": "Panoramax Street-Level Imagery Metadata",
-                "provider": "Panoramax Contributors (api.panoramax.xyz)",
-                "license": "CC-BY-SA-4.0",
+                "dataset": "Vilnius Public Transport GTFS (VilniausM.zip)",
+                "provider": "LTSA / visimarsrutai.lt (data.gov.lt/datasets/1929/)",
+                "license": "CC-BY-4.0",
             },
         ],
         "artifacts": [
@@ -357,6 +383,7 @@ def main() -> None:
                 "sha256": b_meta["sha256"],
                 "size_bytes": b_meta["size_bytes"],
                 "feature_count": b_meta["feature_count"],
+                "license": "CC-BY-4.0",
             },
             {
                 "name": "building_walls.parquet",
@@ -365,6 +392,7 @@ def main() -> None:
                 "sha256": w_meta["sha256"],
                 "size_bytes": w_meta["size_bytes"],
                 "feature_count": w_meta["feature_count"],
+                "license": "CC-BY-4.0",
             },
             {
                 "name": "transit_stops.parquet",
@@ -373,7 +401,18 @@ def main() -> None:
                 "sha256": s_meta["sha256"],
                 "size_bytes": s_meta["size_bytes"],
                 "feature_count": s_meta["feature_count"],
+                "license": "CC-BY-4.0",
             },
+        ],
+        "companion_attributions": [
+            {
+                "dataset": "Panoramax Street-Level Imagery Metadata",
+                "provider": "Panoramax Contributors (api.panoramax.xyz)",
+                "license": "CC-BY-SA-4.0",
+                "isolation_note": "Share-alike companion dataset; strictly segregated from CC-BY-4.0 core release artifacts.",
+            },
+        ],
+        "companion_artifacts": [
             {
                 "name": "panoramax_images.parquet",
                 "format": "geoparquet",
@@ -381,6 +420,7 @@ def main() -> None:
                 "sha256": p_meta["sha256"],
                 "size_bytes": p_meta["size_bytes"],
                 "feature_count": p_meta["feature_count"],
+                "license": "CC-BY-SA-4.0",
             },
         ],
     }

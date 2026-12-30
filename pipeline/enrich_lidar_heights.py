@@ -49,6 +49,12 @@ ASPRS_GROUND = 2
 ASPRS_BUILDING = 6
 USER_AGENT = "open-vilnius-3d/0.2 (+https://github.com/TheSpy/open-vilnius-3d)"
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+LIDAR_RAW_ATTRIBUTION = {
+    "dataset": "Lidar_DR_LT Airborne Laser Scanning Point Cloud (2025)",
+    "provider": "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025 (via geoportal.lt)",
+    "license": "CC-BY-4.0",
+    "version_date": "2025",
+}
 
 
 # ─────────────────────────── 1. Pure-Python ESRI Shapefile (.shp/.dbf) index reader ───────────────────────────
@@ -489,6 +495,13 @@ def enrich_buildings_with_lidar(
     Uses ASPRS class 2 (ground) on a 2 m grid and exact polygon containment (`shapely.contains_xy`)
     on ASPRS class 6 (building) points streamed from .laz/.las sheets.
     """
+    if manifest_path is not None:
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Explicitly requested manifest does not exist: {manifest_path}")
+        errs_in = validate_json_file(manifest_path, "manifest.schema.json")
+        if errs_in:
+            raise ValueError("Input manifest failed schema validation: " + "; ".join(errs_in))
+
     try:
         import laspy
     except ImportError as exc:
@@ -688,7 +701,7 @@ def enrich_buildings_with_lidar(
     meta = write_geoparquet(records, target_path, "EPSG:3346")
 
     manifest_updated = False
-    if manifest_path is not None and manifest_path.exists():
+    if manifest_path is not None:
         manifest = strict_json_loads(manifest_path.read_text(encoding="utf-8"))
         matched_art = False
         for art in manifest.get("artifacts", []):
@@ -700,14 +713,15 @@ def enrich_buildings_with_lidar(
         if not matched_art:
             raise ValueError(f"Artifact {target_path.name!r} not found in {manifest_path}")
         attrs = manifest.setdefault("attributions", [])
-        if not any("Lidar_DR_LT" in str(a.get("dataset", "")) for a in attrs):
-            attrs.append(
-                {
-                    "dataset": "Lidar_DR_LT Airborne Laser Scanning Point Cloud (2019-2026)",
-                    "provider": "VšĮ Statybos sektoriaus vystymo agentūra (SSVA) / geoportal.lt",
-                    "license": "CC-BY-4.0",
-                }
-            )
+        has_exact = any(
+            a.get("dataset") == LIDAR_RAW_ATTRIBUTION["dataset"]
+            and a.get("provider") == LIDAR_RAW_ATTRIBUTION["provider"]
+            and a.get("license") == LIDAR_RAW_ATTRIBUTION["license"]
+            and a.get("version_date") == LIDAR_RAW_ATTRIBUTION["version_date"]
+            for a in attrs
+        )
+        if not has_exact:
+            attrs.append(dict(LIDAR_RAW_ATTRIBUTION))
         tmp_manifest = manifest_path.with_suffix(".json.tmp")
         tmp_manifest.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         errs = validate_json_file(tmp_manifest, "manifest.schema.json")
