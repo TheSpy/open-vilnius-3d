@@ -25,7 +25,11 @@ from typing import Any
 
 import numpy as np
 
-from pipeline.review_scan import extract_camera_up_prior
+from pipeline.review_scan import (
+    VILNIUS_ENU_CONVENTION,
+    VILNIUS_ENU_ORIGIN_WGS84,
+    extract_camera_up_prior,
+)
 from pipeline.spz_preview import estimate_viewer_framing, load_spz_bytes, verify_spz_against_align_pts
 from pipeline.validate_schemas import strict_json_loads
 
@@ -266,6 +270,168 @@ def _validate_optional_quality_fields(entry: dict[str, Any], idx: int, scan_id: 
     }
 
 
+def _validate_optional_alignment_fields(entry: dict[str, Any], idx: int, scan_id: str) -> dict[str, Any]:
+    """Fail-closed validation of optional Game 2 / ENU world-placement fields in published_scans.json."""
+    raw_mat = entry.get("world_transform_enu_4x4")
+    norm_mat: list[float] | None = None
+    mat_scale: float | None = None
+    if raw_mat is not None:
+        if (
+            not isinstance(raw_mat, list)
+            or len(raw_mat) != 16
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in raw_mat)
+        ):
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) world_transform_enu_4x4 must be a 16-element numeric row-major array."
+            )
+        arr = np.asarray(raw_mat, dtype=np.float64).reshape(4, 4)
+        if not np.all(np.isfinite(arr)):
+            raise ValueError(f"scans[{idx}] ({scan_id}) world_transform_enu_4x4 contains non-finite values.")
+        if not np.allclose(arr[3], [0.0, 0.0, 0.0, 1.0], atol=1e-6):
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) world_transform_enu_4x4 bottom row must be [0, 0, 0, 1] (row-major)."
+            )
+        upper = arr[:3, :3]
+        det = float(np.linalg.det(upper))
+        if det <= 1e-9:
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) world_transform_enu_4x4 upper 3x3 determinant must be > 0, got {det:.6g}."
+            )
+        sv = np.linalg.svd(upper, compute_uv=False)
+        if float(sv[-1]) <= 1e-6 or (float(sv[0]) / float(sv[-1])) > 1.05:
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) world_transform_enu_4x4 upper 3x3 must be an isotropic Sim(3) transform."
+            )
+        mat_scale = float(np.cbrt(det))
+        if not (0.01 < mat_scale <= 200.0):
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) world_transform_enu_4x4 derived scale ({mat_scale:.6g}) outside (0.01, 200.0]."
+            )
+        norm_mat = [round(float(v), 6) for v in arr.ravel()]
+
+    raw_origin = entry.get("world_transform_enu_origin_wgs84")
+    if raw_origin is not None:
+        expected_orig = [round(float(VILNIUS_ENU_ORIGIN_WGS84[0]), 6), round(float(VILNIUS_ENU_ORIGIN_WGS84[1]), 6)]
+        pair = _validate_wgs84_pair(raw_origin, f"scans[{idx}] ({scan_id}) world_transform_enu_origin_wgs84")
+        if abs(pair[0] - expected_orig[0]) > 1e-6 or abs(pair[1] - expected_orig[1]) > 1e-6:
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) world_transform_enu_origin_wgs84 {pair!r} must equal {expected_orig!r}."
+            )
+    raw_conv = entry.get("world_transform_enu_convention")
+    if raw_conv is not None and raw_conv != VILNIUS_ENU_CONVENTION:
+        raise ValueError(
+            f"scans[{idx}] ({scan_id}) world_transform_enu_convention {raw_conv!r} must equal {VILNIUS_ENU_CONVENTION!r}."
+        )
+
+    raw_scale = entry.get("scale_to_meters")
+    norm_scale: float | None = None
+    if raw_scale is not None:
+        if (
+            isinstance(raw_scale, bool)
+            or not isinstance(raw_scale, (int, float))
+            or not np.isfinite(float(raw_scale))
+            or not (0.01 < float(raw_scale) <= 200.0)
+        ):
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) scale_to_meters must be in (0.01, 200.0], got {raw_scale!r}."
+            )
+        norm_scale = round(float(raw_scale), 6)
+        if mat_scale is not None and abs(mat_scale - norm_scale) / max(norm_scale, 1e-9) > 0.05:
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) scale_to_meters ({norm_scale}) disagrees with "
+                f"world_transform_enu_4x4 scale ({mat_scale:.6f})."
+            )
+    elif mat_scale is not None:
+        norm_scale = round(mat_scale, 6)
+
+    raw_elev = entry.get("ground_elevation_las07_m")
+    norm_elev: float | None = None
+    if raw_elev is not None:
+        if (
+            isinstance(raw_elev, bool)
+            or not isinstance(raw_elev, (int, float))
+            or not np.isfinite(float(raw_elev))
+            or not (-50.0 <= float(raw_elev) <= 500.0)
+        ):
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) ground_elevation_las07_m must be in [-50, 500], got {raw_elev!r}."
+            )
+        norm_elev = round(float(raw_elev), 3)
+
+    raw_bldgs = entry.get("linked_building_ids")
+    norm_bldgs: list[str] | None = None
+    if raw_bldgs is not None:
+        if not isinstance(raw_bldgs, list) or len(raw_bldgs) > 500:
+            raise ValueError(f"scans[{idx}] ({scan_id}) linked_building_ids must be a list of <= 500 IDs.")
+        seen_b: set[str] = set()
+        cleaned_b: list[str] = []
+        for b_idx, bid in enumerate(raw_bldgs):
+            if (
+                not isinstance(bid, str)
+                or not bid.strip()
+                or len(bid) > 128
+                or any(ord(ch) < 32 for ch in bid)
+            ):
+                raise ValueError(f"scans[{idx}] ({scan_id}) linked_building_ids[{b_idx}] is invalid: {bid!r}.")
+            if bid not in seen_b:
+                seen_b.add(bid)
+                cleaned_b.append(bid)
+        norm_bldgs = cleaned_b
+
+    raw_hw = entry.get("corridor_half_width_m")
+    norm_hw: float | None = None
+    if raw_hw is not None:
+        if (
+            isinstance(raw_hw, bool)
+            or not isinstance(raw_hw, (int, float))
+            or not np.isfinite(float(raw_hw))
+            or not (1.0 <= float(raw_hw) <= 20.0)
+        ):
+            raise ValueError(
+                f"scans[{idx}] ({scan_id}) corridor_half_width_m must be in [1.0, 20.0], got {raw_hw!r}."
+            )
+        norm_hw = round(float(raw_hw), 3)
+
+    ov_start = entry.get("overlap_t_start")
+    ov_end = entry.get("overlap_t_end")
+    norm_ov_start: float | None = None
+    norm_ov_end: float | None = None
+    for fld, raw_v in (("overlap_t_start", ov_start), ("overlap_t_end", ov_end)):
+        if raw_v is None:
+            continue
+        if (
+            isinstance(raw_v, bool)
+            or not isinstance(raw_v, (int, float))
+            or not np.isfinite(float(raw_v))
+            or not (0.0 <= float(raw_v) <= 1.0)
+        ):
+            raise ValueError(f"scans[{idx}] ({scan_id}) {fld} must be in [0.0, 1.0], got {raw_v!r}.")
+        if fld == "overlap_t_start":
+            norm_ov_start = round(float(raw_v), 4)
+        else:
+            norm_ov_end = round(float(raw_v), 4)
+    if norm_ov_start is not None and norm_ov_end is not None and norm_ov_start >= norm_ov_end:
+        raise ValueError(
+            f"scans[{idx}] ({scan_id}) overlap_t_start ({norm_ov_start}) must be < overlap_t_end ({norm_ov_end})."
+        )
+
+    return {
+        "world_transform_enu_4x4": norm_mat,
+        "world_transform_enu_origin_wgs84": (
+            [round(float(VILNIUS_ENU_ORIGIN_WGS84[0]), 6), round(float(VILNIUS_ENU_ORIGIN_WGS84[1]), 6)]
+            if norm_mat is not None
+            else None
+        ),
+        "world_transform_enu_convention": VILNIUS_ENU_CONVENTION if norm_mat is not None else None,
+        "scale_to_meters": norm_scale,
+        "ground_elevation_las07_m": norm_elev,
+        "linked_building_ids": norm_bldgs,
+        "corridor_half_width_m": norm_hw,
+        "overlap_t_start": norm_ov_start,
+        "overlap_t_end": norm_ov_end,
+    }
+
+
 def _reject_dot_segments(url: str, field: str) -> None:
     parsed = urllib.parse.urlparse(url)
     segs = [urllib.parse.unquote(s) for s in parsed.path.split("/")]
@@ -320,6 +486,7 @@ def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
         _validate_optional_path_wgs84(entry.get("path_wgs84"), f"scans[{idx}] ({scan_id}) path_wgs84")
         _validate_optional_corridor_fields(entry, idx, scan_id)
         _validate_optional_quality_fields(entry, idx, scan_id)
+        _validate_optional_alignment_fields(entry, idx, scan_id)
 
         assets = entry.get("assets")
         if not isinstance(assets, dict):
@@ -479,6 +646,7 @@ def sync_published_scans(
         prev_scan_title = titles_by_id.get(prev_scan_id) if prev_scan_id else None
         next_scan_title = titles_by_id.get(next_scan_id) if next_scan_id else None
         quality_meta = _validate_optional_quality_fields(entry, len(staged), scan_id)
+        align_meta = _validate_optional_alignment_fields(entry, len(staged), scan_id)
         meta = {
             "scan_id": scan_id,
             "title": entry.get("title") or scan_id,
@@ -493,6 +661,15 @@ def sync_published_scans(
             "prev_scan_title": prev_scan_title,
             "next_scan_id": next_scan_id,
             "next_scan_title": next_scan_title,
+            "world_transform_enu_4x4": align_meta["world_transform_enu_4x4"],
+            "world_transform_enu_origin_wgs84": align_meta["world_transform_enu_origin_wgs84"],
+            "world_transform_enu_convention": align_meta["world_transform_enu_convention"],
+            "scale_to_meters": align_meta["scale_to_meters"],
+            "ground_elevation_las07_m": align_meta["ground_elevation_las07_m"],
+            "linked_building_ids": align_meta["linked_building_ids"],
+            "corridor_half_width_m": align_meta["corridor_half_width_m"],
+            "overlap_t_start": align_meta["overlap_t_start"],
+            "overlap_t_end": align_meta["overlap_t_end"],
             "published": True,
             "local_only": False,
             "release_tag": entry.get("release_tag"),
@@ -555,6 +732,9 @@ def sync_published_scans(
             "spz_version": cloud.version,
             "gps_prior_wgs84": entry["gps_prior_wgs84"],
             "path_wgs84": path_wgs84,
+            "has_world_transform_enu": align_meta["world_transform_enu_4x4"] is not None,
+            "scale_to_meters": align_meta["scale_to_meters"],
+            "ground_elevation_las07_m": align_meta["ground_elevation_las07_m"],
             "spz_download_url": assets["spz"]["url"],
             "meta_url": f"./data/scans/{scan_id}/meta.json",
             "viewer_url": f"spz.html?scan={scan_id}",
