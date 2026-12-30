@@ -23,8 +23,11 @@ from pipeline.geo import (
 from pipeline.review_scan import (
     align_scan_to_lidar,
     check_ecef_vs_gps_plausibility,
+    estimate_gravity_and_scale,
     evaluate_alignment_gates,
+    extract_camera_up_prior,
     find_linked_buildings_and_walls,
+    load_camera_up_prior,
     load_strict_points_npy,
     parse_strict_vlm_verdict,
     resolve_confined_output_dir,
@@ -1164,6 +1167,170 @@ def test_sim3_eye_height_scale_error_narrow_street_rejection_and_wall_z_range(tm
     res_near = align_scan_to_lidar(wrong_alley_scan, lidar_g, narrow_target_f, (cx, cy), camera_centers=cams_alley)
     ok_near, near_reasons = evaluate_alignment_gates(res_near, GATES)
     assert not ok_near and near_reasons, f"Near-miss narrow alley unexpectedly accepted: {res_near}"
+
+
+def test_camera_up_prior_loading_and_street_canyon_waist_height_regression(tmp_path: Path) -> None:
+    # 1. sparse_cams.json up-prior parsing (v1.3 down_xyz, v1.2 w2c_3x4 fallback, missing/canceling/malformed)
+    assert load_camera_up_prior(tmp_path / "missing_sparse_cams.json") is None
+
+    v13_cams = [
+        {"name": "0000.jpg", "down_xyz": [0.1, 0.99, 0.0]},
+        {"name": "0001.jpg", "down_xyz": [-0.1, 0.99, 0.0]},
+    ]
+    v13_path = tmp_path / "sparse_cams_v13.json"
+    v13_path.write_text(json.dumps(v13_cams), encoding="utf-8")
+    up_v13 = load_camera_up_prior(v13_path)
+    assert up_v13 is not None and np.allclose(up_v13, [0.0, -1.0, 0.0], atol=1e-6)
+
+    v12_cams = [
+        {"name": "0000.jpg", "w2c_3x4": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]},
+        {"name": "0001.jpg", "w2c_3x4": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]},
+    ]
+    up_v12 = extract_camera_up_prior(v12_cams)
+    assert up_v12 is not None and np.allclose(up_v12, [0.0, -1.0, 0.0], atol=1e-6)
+
+    # Opposing camera down vectors cancel out -> returns None rather than garbage;
+    # similarly, <50% oriented entries in sparse_cams.json returns None
+    assert extract_camera_up_prior([{"down_xyz": [0, 1, 0]}, {"down_xyz": [0, -1, 0]}]) is None
+    assert extract_camera_up_prior([{"down_xyz": [0, 1, 0]}, {"name": "a"}, {"name": "b"}]) is None
+
+    for bad_payload in (
+        [],
+        {"cameras": []},
+        [{"down_xyz": [True, 1.0, 0.0]}],
+        [{"down_xyz": [0.0, 0.0, 0.0]}],
+        [{"w2c_3x4": [[1, 0, 0], [0, 1, 0]]}],
+    ):
+        with pytest.raises(ValueError):
+            extract_camera_up_prior(bad_payload)
+
+    # 2. Street-canyon regression (reproduces real Vilniaus g. failure mode):
+    #    Long (~80 m) walk parallel to a dense flat brick wall with sparse cobblestones and waist-height (0.80 m)
+    #    handheld capture with 8 deg roll. Without camera_up_prior, dense wall wins; WITH camera_up_prior,
+    #    ground plane locks upright (<5 deg) and Sim(3) recovers true waist-height scale (~0.52x of 1.55 m).
+    rng = np.random.default_rng(314)
+    cx, cy, cz = 582499.0, 6061859.0, 101.5
+    lidar_g = np.column_stack([rng.uniform(-25, 25, 16000), rng.uniform(-55, 55, 16000), rng.normal(0, 0.02, 16000)]) + [cx, cy, cz]
+    # Asymmetric street corridor (west wall x=-6, east wall x=+6, cross-street end facade y=+42)
+    lidar_f = np.vstack([
+        np.column_stack([np.full(5000, -6.0) + rng.normal(0, 0.02, 5000), rng.uniform(-45, 42, 5000), rng.uniform(0.5, 15.0, 5000)]),
+        np.column_stack([np.full(5000, 6.0) + rng.normal(0, 0.02, 5000), rng.uniform(-45, 42, 5000), rng.uniform(0.5, 15.0, 5000)]),
+        np.column_stack([rng.uniform(-6.0, 6.0, 2000), np.full(2000, 42.0) + rng.normal(0, 0.02, 2000), rng.uniform(0.5, 15.0, 2000)]),
+    ]) + [cx, cy, cz]
+
+    # Sparse cobblestone ground (700 pts) vs super-dense flat east wall (2800 pts) + west wall (900 pts) + end wall (500 pts)
+    sg = np.column_stack([rng.uniform(-5.5, 5.5, 700), rng.uniform(-38, 40, 700), rng.normal(0, 0.03, 700)])
+    sf_east = np.column_stack([np.full(2800, 6.0) + rng.normal(0, 0.02, 2800), rng.uniform(-38, 40, 2800), rng.uniform(0.5, 13.5, 2800)])
+    sf_west = np.column_stack([np.full(900, -6.0) + rng.normal(0, 0.02, 900), rng.uniform(-38, 40, 900), rng.uniform(0.5, 13.5, 900)])
+    sf_end = np.column_stack([rng.uniform(-5.8, 5.8, 500), np.full(500, 42.0) + rng.normal(0, 0.02, 500), rng.uniform(0.5, 13.5, 500)])
+    true_local = np.vstack([sg, sf_east, sf_west, sf_end])
+    true_world = true_local + [cx, cy, cz]
+
+    # Waist-height (0.80 m) phone walking parallel to east wall (x = 4.6 -> constant 1.4 m distance from wall!)
+    cams_local = np.column_stack([np.full(40, 4.6), np.linspace(-35, 35, 40), np.full(40, 0.80)])
+    true_scale = 0.11  # raw units ~ 1/9 m, matching real Vilniaus g. scale (~9.1 m/unit)
+    # Arbitrary COLMAP orientation with 8 deg handheld roll relative to true world +Z
+    ay, ap_, ar = map(math.radians, (27.0, 14.0, -9.0))
+    Rz = np.array([[math.cos(ay), -math.sin(ay), 0], [math.sin(ay), math.cos(ay), 0], [0, 0, 1]])
+    Ry = np.array([[math.cos(ap_), 0, math.sin(ap_)], [0, 1, 0], [-math.sin(ap_), 0, math.cos(ap_)]])
+    Rx = np.array([[1, 0, 0], [0, math.cos(ar), -math.sin(ar)], [0, math.sin(ar), math.cos(ar)]])
+    R_w2c = (Rx @ Ry @ Rz).T
+
+    scan_raw = (true_local @ R_w2c.T) * true_scale + np.array([0.4, -0.7, 1.1])
+    cams_raw = (cams_local @ R_w2c.T) * true_scale + np.array([0.4, -0.7, 1.1])
+
+    # Camera-up prior carries an 8 deg handheld roll offset from true world +Z
+    roll_8 = math.radians(8.0)
+    up_world_rolled = np.array([math.sin(roll_8), 0.0, math.cos(roll_8)], dtype=np.float64)
+    cam_up_raw = R_w2c @ up_world_rolled
+
+    # Negative control: WITHOUT camera_up_prior, the denser parallel brick wall beats sparse cobblestones
+    R_grav_unconstrained, _, _, _ = estimate_gravity_and_scale(scan_raw, cams_raw, camera_up_prior=None)
+    true_up_raw = R_w2c @ np.array([0.0, 0.0, 1.0])
+    unconstrained_err_deg = math.degrees(math.acos(float(np.clip((R_grav_unconstrained @ true_up_raw)[2], -1.0, 1.0))))
+    assert unconstrained_err_deg > 45.0, (
+        f"Expected unconstrained RANSAC to tip onto dense wall (>45 deg), got {unconstrained_err_deg:.1f} deg"
+    )
+
+    R_grav, s0, _, _ = estimate_gravity_and_scale(scan_raw, cams_raw, camera_up_prior=cam_up_raw)
+    grav_err_deg = math.degrees(math.acos(float(np.clip((R_grav @ true_up_raw)[2], -1.0, 1.0))))
+    assert grav_err_deg < 3.0, f"Gravity alignment tipped onto wall: {grav_err_deg:.1f} deg off true vertical"
+    # s0 assumes 1.55 m eye height while phone was at 0.80 m -> s0 ~ 1.94x true (1/true_scale)
+    assert s0 > (1.5 / true_scale), f"Expected eye-height s0 overshoot for 0.80 m capture, got {s0}"
+
+    res = align_scan_to_lidar(
+        scan_raw,
+        lidar_g,
+        lidar_f,
+        (cx + 5.0, cy - 4.0),
+        camera_centers=cams_raw,
+        camera_up_prior=cam_up_raw,
+    )
+    ok, reasons = evaluate_alignment_gates(res, GATES)
+    assert ok, f"Waist-height street-canyon scan failed gates: {reasons}, res={res}"
+    assert res["gravity_tilt_deg"] < 5.0
+    assert res["camera_up_tilt_deg"] is not None and res["camera_up_tilt_deg"] < 15.0
+    assert res["scale_uncorroborated_warning"] is True
+    assert res["scale_ratio_vs_eye_height"] < 0.65
+    assert 0.65 <= res["implied_camera_height_m"] <= 0.95
+    assert any("not independently corroborated" in w for w in res["warnings"])
+    T_rec = np.array(res["matrix_3346_row_major"]).reshape(4, 4)
+    rec = (scan_raw @ T_rec[:3, :3].T) + T_rec[:3, 3]
+    true_err = float(np.sqrt(np.mean(np.sum((rec - true_world) ** 2, axis=1))))
+    assert true_err < 0.35, f"High 3D recovery RMSE on waist-height street canyon: {true_err:.3f} m"
+
+    # 3. Fail-closed: wall-only scan (same raw frame as cams_raw) with upright camera_up_prior MUST raise
+    wall_only_raw = (sf_east @ R_w2c.T) * true_scale + np.array([0.4, -0.7, 1.1])
+    with pytest.raises(ValueError, match="camera-up prior"):
+        estimate_gravity_and_scale(wall_only_raw, cams_raw, camera_up_prior=cam_up_raw)
+
+    # 4. Mirrored scale-down wrong-street check (M1): 12 m street scan at 1.55 m cameras against a target
+    #    containing ONLY a 5.5 m alley (required shrink ratio 5.5/12 = 0.458).
+    #    - Without camera_up_prior (legacy 0.65 floor): MUST fail geometry gates.
+    #    - With camera_up_prior (0.42 handheld floor): MUST either fail geometry gates OR surface the explicit
+    #      uncorroborated-scale warning + implied camera height < 1.0 m so reviewers inspect scale.
+    narrow_alley_target_f = np.vstack([
+        np.column_stack([np.full(2500, -2.75), rng.uniform(-16, 16, 2500), rng.uniform(1, 12, 2500)]),
+        np.column_stack([np.full(2500, 2.75), rng.uniform(-16, 16, 2500), rng.uniform(1, 12, 2500)]),
+        np.column_stack([rng.uniform(-2.75, 2.75, 1200), np.full(1200, 16.0), rng.uniform(1, 12, 1200)]),
+    ]) + [cx, cy, cz]
+    wide_street_scan = np.vstack([
+        np.column_stack([rng.uniform(-5.8, 5.8, 600), rng.uniform(-10, 10, 600), np.zeros(600)]),
+        np.column_stack([np.full(500, -6.0), rng.uniform(-10, 10, 500), rng.uniform(1, 10, 500)]),
+        np.column_stack([np.full(500, 6.0), rng.uniform(-10, 10, 500), rng.uniform(1, 10, 500)]),
+        np.column_stack([rng.uniform(-6.0, 6.0, 300), np.full(300, 10.0), rng.uniform(1, 10, 300)]),
+    ])
+    cams_wide = np.column_stack([np.zeros(20), np.linspace(-8, 8, 20), np.full(20, 1.55)])
+    res_mirror_no_prior = align_scan_to_lidar(
+        wide_street_scan, lidar_g, narrow_alley_target_f, (cx, cy), camera_centers=cams_wide
+    )
+    ok_mirror_no_prior, _ = evaluate_alignment_gates(res_mirror_no_prior, GATES)
+    assert not ok_mirror_no_prior, f"12m->5.5m shrink unexpectedly passed without camera_up_prior: {res_mirror_no_prior}"
+    assert any("camera_up_prior unavailable" in w for w in res_mirror_no_prior["warnings"])
+
+    res_mirror_with_prior = align_scan_to_lidar(
+        wide_street_scan,
+        lidar_g,
+        narrow_alley_target_f,
+        (cx, cy),
+        camera_centers=cams_wide,
+        camera_up_prior=np.array([0.0, 0.0, 1.0]),
+    )
+    ok_mirror_with_prior, _ = evaluate_alignment_gates(res_mirror_with_prior, GATES)
+    assert (not ok_mirror_with_prior) or (
+        res_mirror_with_prior["scale_uncorroborated_warning"] is True
+        and res_mirror_with_prior["implied_camera_height_m"] is not None
+        and res_mirror_with_prior["implied_camera_height_m"] < 1.0
+        and any("not independently corroborated" in w for w in res_mirror_with_prior["warnings"])
+    ), f"12m->5.5m shrink neither failed gates nor emitted uncorroborated-scale warning: {res_mirror_with_prior}"
+
+    # 5. Unaligned early-return reports null tilt (not 0.0/90.0) and specific shortage
+    flat_only = np.column_stack([rng.uniform(-5, 5, 200), rng.uniform(-5, 5, 200), np.zeros(200)])
+    res_flat = align_scan_to_lidar(
+        flat_only, lidar_g, narrow_alley_target_f, (cx, cy), camera_centers=cams_wide, camera_up_prior=np.array([0.0, 0.0, 1.0])
+    )
+    assert res_flat["gravity_tilt_deg"] is None and res_flat["scale_ratio_vs_eye_height"] is None
+    assert "vertical facade points" in res_flat["reject_reason"]
 
 
 def test_enrich_buildings_with_lidar_and_export_viewer(tmp_path: Path) -> None:
