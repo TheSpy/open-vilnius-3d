@@ -833,7 +833,10 @@
       <div class="scans-list" id="processed-scans-list">
         <div style="font-size:11.5px;color:var(--muted);">Loading published scans…</div>
       </div>
-      <a class="spz-helper-link" href="spz.html">Open .spz Viewer / Drop local file ↗</a>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px;">
+        <a class="spz-helper-link" id="game-walk-link" style="margin-top:0;color:var(--lavender);font-weight:600;" href="game.html">Play Street Walk ↗</a>
+        <a class="spz-helper-link" style="margin-top:0;" href="spz.html">Open .spz Viewer / Drop local file ↗</a>
+      </div>
     </div>
   </section>
 
@@ -1787,7 +1790,8 @@
             <div class="pop-quality-note ${esc(q.cls)}">${esc(q.note)}</div>
             <div class="pop-actions">
               <a class="btn-violet" href="${esc(viewerHref)}">Open 3D Walk ↗</a>
-              ${dlHref ? `<a class="btn-cyan" href="${esc(dlHref)}" target="_blank" rel="noopener">Download .spz</a>` : ''}
+              <a class="btn-cyan" href="game.html?scan=${encodeURIComponent(String(s.scan_id))}" title="Play interactive 3rd/1st-person street walk">Street Walk</a>
+              ${dlHref ? `<a class="btn-cyan" href="${esc(dlHref)}" target="_blank" rel="noopener" aria-label="Download .spz file" title="Download .spz file">.spz</a>` : ''}
             </div>
           `;
         }
@@ -1910,6 +1914,13 @@
           const primaryDockBtn = document.querySelector('button.cam[data-view="vilniaus_3dgs"]');
           if (primaryDockBtn) {
             primaryDockBtn.textContent = `${scanShortLabel(primaryScan).replace(/^3DGS · /, '')} 3DGS`;
+          }
+        }
+        const gameWalkLink = document.getElementById('game-walk-link');
+        if (gameWalkLink && spzScans.length) {
+          const corridorHead = spzScans.find(s => !s.prev_scan_id && s.next_scan_id) || primaryScan || spzScans[0];
+          if (corridorHead && corridorHead.scan_id) {
+            gameWalkLink.href = `game.html?scan=${encodeURIComponent(String(corridorHead.scan_id))}`;
           }
         }
 

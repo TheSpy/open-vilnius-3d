@@ -212,7 +212,10 @@
 
   <aside class="hud" id="spz-hud" aria-label="3DGS viewer controls">
     <div class="hud-topbar">
-      <a class="top-link" href="./"><span class="top-link-full">← Back to 2.1 km² Pilot Map</span><span class="top-link-short">← Map</span></a>
+      <div style="display:inline-flex;align-items:center;gap:10px;min-width:0;">
+        <a class="top-link" href="./"><span class="top-link-full">← Back to 2.1 km² Pilot Map</span><span class="top-link-short">← Map</span></a>
+        <a class="top-link" id="game-walk-link" style="color:var(--purple);" href="game.html">Street Walk ↗</a>
+      </div>
       <button type="button" class="hud-toggle-btn" id="btn-toggle-hud" aria-expanded="true" aria-controls="spz-hud-body">Hide</button>
     </div>
     <h1 class="hud-title-row">3DGS .spz Viewer <span class="badge" id="loader-badge">SparkJS</span><span class="badge warn" id="quality-badge" hidden>Tier B · Visual preview</span></h1>
@@ -1222,6 +1225,8 @@
         const u = new URL(window.location.href);
         u.searchParams.set('scan', scanId);
         window.history.replaceState({}, '', u.toString());
+        const gameWalkLink = document.getElementById('game-walk-link');
+        if (gameWalkLink) gameWalkLink.href = `game.html?scan=${encodeURIComponent(scanId)}`;
 
         splatGroup.add(currentMesh);
         loaderBadge.textContent = usedLoader;
@@ -1550,6 +1555,8 @@
           u.searchParams.delete('scan');
           window.history.replaceState({}, '', u.toString());
         }
+        const gameWalkLink = document.getElementById('game-walk-link');
+        if (gameWalkLink) gameWalkLink.href = 'game.html';
         viewerNotice.classList.remove('ok');
         updateQualityBadge(resolveQualityInfo(null));
         viewerNotice.innerHTML = `<strong>Local file (unverified, not uploaded):</strong> Rendered client-side in WebGL2 only — license, SHA-256 integrity, and GDPR clearance are not verified by Open Vilnius 3D.`;
