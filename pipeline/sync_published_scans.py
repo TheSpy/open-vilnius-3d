@@ -63,10 +63,31 @@ class _AllowlistedRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _validate_iso_date(value: Any, field: str) -> str:
-    if not isinstance(value, str) or not DATE_RE.match(value):
+    if not isinstance(value, str) or not DATE_RE.fullmatch(value):
         raise ValueError(f"{field} must be YYYY-MM-DD, got {value!r}.")
     dt.date.fromisoformat(value)
     return value
+
+
+def _validate_wgs84_pair(pair: Any, field: str) -> list[float]:
+    if (
+        not isinstance(pair, list)
+        or len(pair) != 2
+        or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pair)
+    ):
+        raise ValueError(f"{field} must be [lon, lat].")
+    lon, lat = float(pair[0]), float(pair[1])
+    if not (np.isfinite(lon) and np.isfinite(lat) and -180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+        raise ValueError(f"{field} coordinates out of WGS84 bounds: {pair!r}.")
+    return [lon, lat]
+
+
+def _validate_optional_path_wgs84(value: Any, field: str, max_vertices: int = 500) -> list[list[float]] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) < 2 or len(value) > max_vertices:
+        raise ValueError(f"{field} must be a list of 2..{max_vertices} [lon, lat] coordinates.")
+    return [_validate_wgs84_pair(pt, f"{field}[{i}]") for i, pt in enumerate(value)]
 
 
 def _reject_dot_segments(url: str, field: str) -> None:
@@ -90,7 +111,7 @@ def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
         if not isinstance(entry, dict):
             raise ValueError(f"scans[{idx}] must be an object.")
         scan_id = entry.get("scan_id")
-        if not isinstance(scan_id, str) or not SCAN_ID_RE.match(scan_id):
+        if not isinstance(scan_id, str) or not SCAN_ID_RE.fullmatch(scan_id):
             raise ValueError(f"scans[{idx}].scan_id is invalid: {scan_id!r}.")
         if scan_id in seen_ids:
             raise ValueError(f"Duplicate scan_id in published catalog: {scan_id!r}.")
@@ -108,7 +129,7 @@ def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
         _validate_iso_date(signoff.get("signed_at"), f"scans[{idx}].gdpr_signoff.signed_at")
 
         release_tag = entry.get("release_tag")
-        if not isinstance(release_tag, str) or not RELEASE_TAG_RE.match(release_tag):
+        if not isinstance(release_tag, str) or not RELEASE_TAG_RE.fullmatch(release_tag):
             raise ValueError(f"scans[{idx}] ({scan_id}) release_tag is invalid: {release_tag!r}.")
 
         release_url = entry.get("release_url")
@@ -119,14 +140,8 @@ def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
             )
         _reject_dot_segments(release_url, f"scans[{idx}].release_url")
 
-        gps = entry.get("gps_prior_wgs84")
-        if (
-            not isinstance(gps, list)
-            or len(gps) != 2
-            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in gps)
-            or not (-180.0 <= float(gps[0]) <= 180.0 and -90.0 <= float(gps[1]) <= 90.0)
-        ):
-            raise ValueError(f"scans[{idx}] ({scan_id}) gps_prior_wgs84 must be [lon, lat].")
+        _validate_wgs84_pair(entry.get("gps_prior_wgs84"), f"scans[{idx}] ({scan_id}) gps_prior_wgs84")
+        _validate_optional_path_wgs84(entry.get("path_wgs84"), f"scans[{idx}] ({scan_id}) path_wgs84")
 
         assets = entry.get("assets")
         if not isinstance(assets, dict):
@@ -137,7 +152,7 @@ def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
             if not isinstance(meta, dict):
                 raise ValueError(f"scans[{idx}] ({scan_id}) missing required asset '{key}'.")
             fname = meta.get("filename")
-            if not isinstance(fname, str) or not ASSET_FILENAME_RE.match(fname):
+            if not isinstance(fname, str) or not ASSET_FILENAME_RE.fullmatch(fname):
                 raise ValueError(f"scans[{idx}].assets.{key}.filename invalid: {fname!r}.")
             url = meta.get("url")
             expected_url = f"{expected_asset_prefix}{fname}"
@@ -147,7 +162,7 @@ def validate_published_catalog(catalog: Any) -> list[dict[str, Any]]:
                 )
             _reject_dot_segments(url, f"scans[{idx}].assets.{key}.url")
             sha = meta.get("sha256")
-            if not isinstance(sha, str) or not SHA256_RE.match(sha):
+            if not isinstance(sha, str) or not SHA256_RE.fullmatch(sha):
                 raise ValueError(f"scans[{idx}].assets.{key}.sha256 must be 64 lowercase hex chars.")
             sz = meta.get("size_bytes")
             cap = MAX_SPZ_BYTES if key == "spz" else MAX_AUX_BYTES
@@ -275,6 +290,7 @@ def sync_published_scans(
 
         framing = estimate_viewer_framing(cloud, camera_centers=cam_pts, align_pts=align_pts)
         size_mb = round(len(spz_bytes) / 1e6, 2)
+        path_wgs84 = entry.get("path_wgs84")
         meta = {
             "scan_id": scan_id,
             "title": entry.get("title") or scan_id,
@@ -295,6 +311,7 @@ def sync_published_scans(
             "sha256": assets["spz"]["sha256"],
             "bbox_min": [round(float(v), 3) for v in cloud.positions.min(axis=0)],
             "bbox_max": [round(float(v), 3) for v in cloud.positions.max(axis=0)],
+            "path_wgs84": path_wgs84,
             "framing": framing,
             "draft": {
                 "gps_prior_wgs84": entry["gps_prior_wgs84"],
@@ -329,6 +346,8 @@ def sync_published_scans(
             "num_points": cloud.num_points,
             "spz_version": cloud.version,
             "gps_prior_wgs84": entry["gps_prior_wgs84"],
+            "path_wgs84": path_wgs84,
+            "spz_download_url": assets["spz"]["url"],
             "meta_url": f"./data/scans/{scan_id}/meta.json",
             "viewer_url": f"spz.html?scan={scan_id}",
         }
@@ -350,7 +369,7 @@ def sync_published_scans(
                     for item in prior_scans:
                         if isinstance(item, dict):
                             pid = item.get("scan_id")
-                            if isinstance(pid, str) and SCAN_ID_RE.match(pid):
+                            if isinstance(pid, str) and SCAN_ID_RE.fullmatch(pid):
                                 prior_owned_ids.add(pid)
         except (ValueError, OSError):
             # Refuse to guess ownership from a malformed/unrecognized index.json
