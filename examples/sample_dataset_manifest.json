@@ -1,0 +1,106 @@
+{
+  "schema_version": "1.0.0",
+  "dataset_id": "vilnius_open_city_pilot_v1",
+  "dataset_version": "v2026.1",
+  "tile_id": "vilnius_582_6062",
+  "license": "CC-BY-4.0",
+  "generated_at": "2026-12-30T18:00:00Z",
+  "coordinate_system": {
+    "horizontal_crs": "EPSG:3346",
+    "vertical_crs": "EPSG:9666",
+    "vertical_datum": "LAS07",
+    "geographic_crs": "EPSG:4326",
+    "units": "metre",
+    "origin_epsg3346_en": [582554.531, 6062143.97],
+    "origin_wgs84": [25.28044, 54.688947],
+    "origin_las07_m": 100.0,
+    "axis_convention": "gltf_yup_right_handed_epsg3346_local",
+    "epsg3346_las07_to_gltf_4x4": [
+      1.0, 0.0, 0.0, -582554.531,
+      0.0, 0.0, 1.0, -100.0,
+      0.0, -1.0, 0.0, 6062143.97,
+      0.0, 0.0, 0.0, 1.0
+    ],
+    "bbox_epsg3346_en": [581800.0, 6061500.0, 583200.0, 6063000.0],
+    "elevation_range_las07_m": [84.26, 231.16],
+    "vertical_transform_note": "Heights are LAS07 (EPSG:9666) orthometric metres; apply an explicit geoid separation (~24.2 m EGM2008/LIT20G in Vilnius) before comparing against WGS84 ellipsoidal height."
+  },
+  "building_inventory": {
+    "total_buildings": 995,
+    "lod22_measured_lidar": 942,
+    "lod22_lidar_mesh_terrain_ground": 2,
+    "lod12_measured_lidar": 30,
+    "lod12_inferred_rc_use": 21,
+    "measured_height_count": 974,
+    "inferred_height_count": 21
+  },
+  "assets": {
+    "terrain_glb": {
+      "path": "terrain.glb",
+      "format": "glb_2_0",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+      "size_bytes": 5826172,
+      "provenance": "measured_with_gap_fill",
+      "vertex_count": 132704,
+      "triangle_count": 262500,
+      "node_count": 4,
+      "grid_spacing_m": 4.0,
+      "populated_fraction": 0.797
+    },
+    "buildings_glb": {
+      "path": "buildings_lod2.glb",
+      "format": "glb_2_0",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+      "size_bytes": 13174040,
+      "provenance": "mixed_measured_inferred",
+      "vertex_count": 370849,
+      "triangle_count": 161887,
+      "node_count": 14,
+      "feature_count": 995
+    },
+    "buildings_index_json": {
+      "path": "buildings_index.json",
+      "format": "json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+      "size_bytes": 240000,
+      "provenance": "mixed_measured_inferred",
+      "feature_count": 995
+    },
+    "buildings_cityjson": {
+      "path": "vilnius_buildings.city.json",
+      "format": "cityjson_2_0",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+      "size_bytes": 8000000,
+      "provenance": "mixed_measured_inferred",
+      "feature_count": 995
+    },
+    "water_bridge_glb": {
+      "path": "water_bridge.glb",
+      "format": "glb_2_0",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+      "size_bytes": 493760,
+      "provenance": "derived_with_authored_bridge",
+      "vertex_count": 11656,
+      "triangle_count": 19432,
+      "node_count": 3
+    }
+  },
+  "attributions": [
+    {
+      "dataset": "Lidar_DR_LT (ASPRS ground & building point cloud)",
+      "provider": "© Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025",
+      "license": "CC-BY-4.0",
+      "source_url": "https://www.geoportal.lt/geoportal/"
+    },
+    {
+      "dataset": "GRPK Building Footprints & RC Building Uses",
+      "provider": "© Lietuvos Respublikos aplinkos ministerija / SSVA / VĮ Registrų centras via geoportal.lt",
+      "license": "CC-BY-4.0",
+      "source_url": "https://www.inspire-geoportal.lt/geoserver/bu/wfs"
+    }
+  ],
+  "privacy_status": {
+    "contains_street_imagery": false,
+    "gdpr_clearance": "not_applicable_aerial_cadastral_only"
+  }
+}
