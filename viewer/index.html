@@ -59,6 +59,8 @@
       position: fixed; bottom: 12px; left: 14px; background: var(--panel); backdrop-filter: blur(10px);
       border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 11px; color: var(--muted); z-index: 10;
     }
+    /* Above MapLibre control corners (z-index: 2, where deck.gl MapboxOverlay mounts) and below .hud (10) */
+    .maplibregl-popup { z-index: 6; }
     .maplibregl-popup-content {
       background: #0f172a !important; color: #e2e8f0 !important;
       border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 10px !important;
@@ -511,6 +513,7 @@
 
       function handleDeckError(err, layer) {
         const lid = layer && layer.id ? String(layer.id) : '';
+        console.error('[deck.gl]', lid || 'global', err);
         const isLod2Err = lid.startsWith('open-lod2-') || (!lid && lod2ActiveInOverlay);
         if (isLod2Err && lod2ActiveInOverlay) {
           lod2RenderError = String(err || 'render error');
@@ -532,7 +535,7 @@
               dirLight2: new window.deck.DirectionalLight({ color: [165, 200, 255], intensity: 0.45, direction: [2, 1, -2] }),
             }));
           }
-          deckOverlay = new window.deck.MapboxOverlay({
+          const overlay = new window.deck.MapboxOverlay({
             interleaved: false,
             effects,
             layers: [],
@@ -544,8 +547,9 @@
               }
             },
           });
-          map.addControl(deckOverlay);
-          window.__DECK_OVERLAY__ = deckOverlay;
+          map.addControl(overlay);
+          deckOverlay = overlay;
+          window.__DECK_OVERLAY__ = overlay;
         }
         return deckOverlay;
       }
@@ -746,6 +750,7 @@
             ensureDeckOverlay().setProps({ layers });
             map.triggerRepaint();
           } catch (err) {
+            console.error('[deck.gl setProps]', err);
             if (lod2ActiveInOverlay) {
               lod2RenderError = String(err || 'overlay mount error');
               lod2ActiveInOverlay = false;
