@@ -50,6 +50,10 @@ ROOT = Path(__file__).resolve().parent.parent
 ASPRS_GROUND = 2
 ASPRS_BUILDING = 6
 TARGET_PHONE_EYE_HEIGHT_M = 1.55
+EYE_HEIGHT_CORROBORATED_SCALE_BOUNDS = (0.65, 1.50)
+HANDHELD_SCALE_BOUNDS_WITH_UP_PRIOR = (0.42, 1.50)
+DEFAULT_MAX_CAMERA_UP_ANGLE_DEG = 35.0
+MAX_ICP_GRAVITY_TILT_DEG = 20.0
 ALLOWED_REMOTE_HOSTS = frozenset({"cdn.open-vilnius-3d.example"})
 
 
@@ -122,6 +126,73 @@ def load_strict_points_npy(path: Path, min_points: int = 30, max_points: int = 5
     return pts
 
 
+def extract_camera_up_prior(
+    sparse_cams: Any,
+    max_cameras: int = 20_000,
+    min_mean_norm: float = 0.5,
+    min_valid_fraction: float = 0.5,
+) -> np.ndarray | None:
+    """Derive a unit world-up prior from COLMAP sparse_cams.json camera rotations.
+
+    Uses explicit `down_xyz` when present, falling back to row 1 of `w2c_3x4`
+    (COLMAP camera +Y points image-down, so world-up is `-mean(down_xyz)`).
+    Returns None if fewer than `min_valid_fraction` of cameras carry orientations or
+    camera down vectors are too dispersed/canceling (`||mean_down|| < min_mean_norm`).
+    """
+    if not isinstance(sparse_cams, list) or len(sparse_cams) == 0:
+        raise ValueError("sparse_cams.json must be a non-empty JSON array of camera records.")
+    if len(sparse_cams) > max_cameras:
+        raise ValueError(f"sparse_cams.json exceeds max camera count ({len(sparse_cams)} > {max_cameras}).")
+
+    downs: list[np.ndarray] = []
+    for idx, entry in enumerate(sparse_cams):
+        if not isinstance(entry, dict):
+            raise ValueError(f"sparse_cams.json[{idx}] must be an object.")
+        raw_vec: Any = None
+        if "down_xyz" in entry and entry["down_xyz"] is not None:
+            raw_vec = entry["down_xyz"]
+        elif "w2c_3x4" in entry and entry["w2c_3x4"] is not None:
+            w2c = entry["w2c_3x4"]
+            if (
+                not isinstance(w2c, list)
+                or len(w2c) != 3
+                or not all(isinstance(row, list) and len(row) == 4 for row in w2c)
+            ):
+                raise ValueError(f"sparse_cams.json[{idx}].w2c_3x4 must be a 3x4 numeric matrix.")
+            raw_vec = w2c[1][:3]
+        else:
+            continue
+
+        if not isinstance(raw_vec, list) or len(raw_vec) != 3:
+            raise ValueError(f"sparse_cams.json[{idx}] camera-down vector must have length 3.")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in raw_vec):
+            raise ValueError(f"sparse_cams.json[{idx}] camera-down vector contains non-numeric values.")
+        vec = np.asarray(raw_vec, dtype=np.float64)
+        norm = float(np.linalg.norm(vec))
+        if not np.all(np.isfinite(vec)) or norm < 1e-6:
+            raise ValueError(f"sparse_cams.json[{idx}] camera-down vector is non-finite or near-zero.")
+        downs.append(vec / norm)
+
+    if not downs or (len(downs) / len(sparse_cams)) < min_valid_fraction:
+        return None
+    mean_down = np.mean(np.vstack(downs), axis=0)
+    mean_norm = float(np.linalg.norm(mean_down))
+    if not np.isfinite(mean_norm) or mean_norm < min_mean_norm:
+        return None
+    return (-mean_down / mean_norm).astype(np.float64)
+
+
+def load_camera_up_prior(path: Path, max_bytes: int = 25 * 1024 * 1024) -> np.ndarray | None:
+    """Load and validate optional sparse_cams.json to compute a unit camera-up prior."""
+    if not path.exists():
+        return None
+    size = path.stat().st_size
+    if size > max_bytes:
+        raise ValueError(f"{path.name} exceeds max size ({size} > {max_bytes}).")
+    raw = strict_json_loads(path.read_text(encoding="utf-8"))
+    return extract_camera_up_prior(raw)
+
+
 def verify_remote_asset_sha256(
     url: str,
     expected_sha256: str,
@@ -177,7 +248,7 @@ def load_lidar_crop(
     center_e: float,
     center_n: float,
     radius_m: float = 80.0,
-    max_points: int = 120_000,
+    max_points: int = 240_000,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Load ASPRS ground (2) and building (6) points separately within radius_m of (center_e, center_n)."""
     try:
@@ -240,7 +311,7 @@ def sample_extruded_grpk_walls(
     radius_m: float,
     ground_z_m: float,
     extrude_height_m: float = 12.0,
-    spacing_m: float = 1.0,
+    spacing_m: float = 0.5,
     buildings_parquet: Path | None = None,
 ) -> np.ndarray:
     """Sample vertical wall plane points from GRPK building_walls.parquet to supplement airborne LiDAR.
@@ -322,70 +393,125 @@ def _rotation_between_vectors(v_from: np.ndarray, v_to: np.ndarray) -> np.ndarra
     return np.eye(3, dtype=np.float64) + K + K @ K * ((1.0 - dot) / (s * s + 1e-12))
 
 
+def _validate_unit_up_prior(camera_up_prior: np.ndarray | None) -> np.ndarray | None:
+    if camera_up_prior is None:
+        return None
+    vec = np.asarray(camera_up_prior, dtype=np.float64)
+    if vec.shape != (3,) or not np.all(np.isfinite(vec)):
+        raise ValueError(f"camera_up_prior must be a finite (3,) vector, got shape {vec.shape}.")
+    norm = float(np.linalg.norm(vec))
+    if norm < 1e-6:
+        raise ValueError("camera_up_prior norm must be > 1e-6.")
+    return vec / norm
+
+
+def _split_ground_facade(z_above_ground_m: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    return (z_above_ground_m <= 1.0), (z_above_ground_m >= 1.5)
+
+
 def estimate_gravity_and_scale(
     scan_pts: np.ndarray,
     camera_centers: np.ndarray,
+    camera_up_prior: np.ndarray | None = None,
+    max_up_angle_deg: float = DEFAULT_MAX_CAMERA_UP_ANGLE_DEG,
 ) -> tuple[np.ndarray, float, float, float]:
-    """Fit ground plane via RANSAC using camera trajectory constraints, align +Z, estimate metric scale.
+    """Fit ground plane via RANSAC using camera trajectory & up-vector constraints, align +Z, estimate metric scale.
 
     Rejects planes that are vertical walls parallel to the walking trajectory by requiring:
-      1. All cameras sit on the +normal side with low height variance (walking at roughly eye level).
-      2. The plane is a LOWER boundary of the scene (<= 8% of scene points lie significantly below it).
+      1. All cameras sit on the +normal side with low height variance (walking at roughly constant height).
+      2. When `camera_up_prior` is provided (from `sparse_cams.json`), the ground normal must lie within
+         `max_up_angle_deg` of camera-up (failing closed rather than snapping to a street-canyon wall).
+      3. The plane is a LOWER boundary of the scene (<= 8% of scene points lie significantly below it).
     Returns (R_grav, init_scale, ground_z_scaled, metric_xy_span_m).
     """
     if camera_centers is None or len(camera_centers) < 2:
         raise ValueError("camera_centers.npy (>= 2 camera positions) is required for non-metric scan alignment.")
+    if not (0.0 < max_up_angle_deg <= 89.0):
+        raise ValueError(f"max_up_angle_deg must be in (0, 89], got {max_up_angle_deg}.")
+    up_prior = _validate_unit_up_prior(camera_up_prior)
+    cos_max_up = math.cos(math.radians(max_up_angle_deg)) if up_prior is not None else -1.0
 
     rng = np.random.default_rng(17)
     n = len(scan_pts)
-    sample = scan_pts[rng.choice(n, size=min(n, 3000), replace=False)]
+    sample = scan_pts[rng.choice(n, size=min(n, 4000), replace=False)]
     span = float(np.linalg.norm(np.percentile(sample, 95, axis=0) - np.percentile(sample, 5, axis=0)))
-    inlier_tol = max(0.02, 0.012 * span)
+    # Keep tolerance tight enough for long (100+ m) walks with waist-height cameras while absorbing curb/slope noise
+    inlier_tol = max(0.015, 0.005 * span)
+    min_cam_clearance = max(1e-4, 0.5 * inlier_tol)
+
+    # When camera-up is known, bias RANSAC triple sampling toward points underneath the walking corridor
+    # (in narrow street canyons ~85% of SfM points sit on vertical facades, starving uniform 3-point sampling)
+    pools: list[tuple[np.ndarray, int]] = []
+    if up_prior is not None:
+        R_prior = _rotation_between_vectors(up_prior, np.array([0.0, 0.0, 1.0], dtype=np.float64))
+        pts_u = sample @ R_prior.T
+        cams_u = camera_centers @ R_prior.T
+        xy_tree = cKDTree(cams_u[:, :2])
+        d_xy, idx_c = xy_tree.query(pts_u[:, :2])
+        below_near = (pts_u[:, 2] < cams_u[idx_c, 2]) & (d_xy <= max(0.25 * span, 1.0))
+        if int(below_near.sum()) >= 60:
+            pools.append((sample[below_near], 400))
+        pools.append((sample, 240))
+    else:
+        pools.append((sample, 320))
 
     best_normal: np.ndarray | None = None
     best_d = 0.0
     best_count = -1
 
-    for _ in range(240):
-        i0, i1, i2 = rng.choice(len(sample), size=3, replace=False)
-        p0, p1, p2 = sample[i0], sample[i1], sample[i2]
-        normal = np.cross(p1 - p0, p2 - p0)
-        norm_len = float(np.linalg.norm(normal))
-        if norm_len < 1e-9:
+    for cand_pool, n_iters in pools:
+        if len(cand_pool) < 3:
             continue
-        normal /= norm_len
-        d = -float(np.dot(normal, p0))
+        for _ in range(n_iters):
+            i0, i1, i2 = rng.choice(len(cand_pool), size=3, replace=False)
+            p0, p1, p2 = cand_pool[i0], cand_pool[i1], cand_pool[i2]
+            normal = np.cross(p1 - p0, p2 - p0)
+            norm_len = float(np.linalg.norm(normal))
+            if norm_len < 1e-9:
+                continue
+            normal /= norm_len
+            d = -float(np.dot(normal, p0))
 
-        # Orient normal so cameras sit on +normal side
-        cam_signed = camera_centers @ normal + d
-        if float(np.median(cam_signed)) < 0:
-            normal = -normal
-            d = -d
-            cam_signed = -cam_signed
+            # Orient normal so cameras sit on +normal side
+            cam_signed = camera_centers @ normal + d
+            if float(np.median(cam_signed)) < 0:
+                normal = -normal
+                d = -d
+                cam_signed = -cam_signed
 
-        med_cam_h = float(np.median(cam_signed))
-        if med_cam_h <= inlier_tol or float(np.percentile(cam_signed, 5)) <= 0:
-            continue
-        # Walking cameras stay roughly constant height above ground
-        if float(np.std(cam_signed)) > 0.25 * med_cam_h:
-            continue
+            # Enforce camera-up orientation prior (rejects vertical street-canyon facades)
+            if up_prior is not None and float(np.dot(normal, up_prior)) < cos_max_up:
+                continue
 
-        signed = sample @ normal + d
-        # Ground plane must be a lower boundary: reject vertical walls with points on both sides
-        below_frac = float((signed < -2.0 * inlier_tol).mean())
-        if below_frac > 0.08:
-            continue
+            med_cam_h = float(np.median(cam_signed))
+            if med_cam_h <= min_cam_clearance or float(np.percentile(cam_signed, 5)) <= 0:
+                continue
+            # Walking cameras stay roughly constant height above ground
+            if float(np.std(cam_signed)) > 0.25 * med_cam_h:
+                continue
 
-        cnt = int((np.abs(signed) <= inlier_tol).sum())
-        if cnt > best_count:
-            best_count = cnt
-            best_normal = normal
-            best_d = d
+            signed = sample @ normal + d
+            # Ground plane must be a lower boundary: reject vertical walls with points on both sides
+            below_frac = float((signed < -2.0 * inlier_tol).mean())
+            if below_frac > 0.08:
+                continue
+
+            cnt = int((np.abs(signed) <= inlier_tol).sum())
+            if cnt > best_count:
+                best_count = cnt
+                best_normal = normal
+                best_d = d
+        if best_normal is not None and best_count >= 20:
+            break
 
     if best_normal is None or best_count < 20:
+        if up_prior is not None:
+            raise ValueError(
+                f"Failed to find a valid ground plane within {max_up_angle_deg:.1f} deg of camera-up prior."
+            )
         raise ValueError("Failed to find a valid ground plane supporting the camera trajectory.")
 
-    # Refine normal via SVD on ground inliers
+    # Refine normal via SVD on ground inliers (keeping camera-up & positive-clearance invariants)
     signed = sample @ best_normal + best_d
     inliers = np.abs(signed) <= inlier_tol
     if int(inliers.sum()) >= 20:
@@ -395,8 +521,20 @@ def estimate_gravity_and_scale(
         refined_n = vt[-1]
         if float(np.dot(refined_n, best_normal)) < 0:
             refined_n = -refined_n
-        best_normal = refined_n / (np.linalg.norm(refined_n) + 1e-12)
-        best_d = -float(np.dot(best_normal, inlier_pts.mean(axis=0)))
+        refined_n = refined_n / (np.linalg.norm(refined_n) + 1e-12)
+        refined_d = -float(np.dot(refined_n, inlier_pts.mean(axis=0)))
+        refined_cams = camera_centers @ refined_n + refined_d
+        refined_med_h = float(np.median(refined_cams))
+        refined_signed = sample @ refined_n + refined_d
+        if (
+            (up_prior is None or float(np.dot(refined_n, up_prior)) >= cos_max_up)
+            and refined_med_h > min_cam_clearance
+            and float(np.percentile(refined_cams, 5)) > 0
+            and float(np.std(refined_cams)) <= 0.25 * refined_med_h
+            and float((refined_signed < -2.0 * inlier_tol).mean()) <= 0.08
+        ):
+            best_normal = refined_n
+            best_d = refined_d
 
     R_grav = _rotation_between_vectors(best_normal, np.array([0.0, 0.0, 1.0], dtype=np.float64))
     pts_g = scan_pts @ R_grav.T
@@ -468,7 +606,9 @@ def align_scan_to_lidar(
     gps_prior_3346: tuple[float, float],
     camera_centers: np.ndarray,
     yaw_steps: int = 24,
-    scale_tolerance: tuple[float, float] = (0.65, 1.50),
+    scale_tolerance: tuple[float, float] | None = None,
+    camera_up_prior: np.ndarray | None = None,
+    max_up_angle_deg: float = DEFAULT_MAX_CAMERA_UP_ANGLE_DEG,
 ) -> dict[str, Any]:
     """Gravity-align and register scan via 2-phase rigid SE(3) -> bounded Sim(3) ICP with pose ambiguity check."""
     if scan_pts.ndim != 2 or scan_pts.shape[1] != 3 or len(scan_pts) < 30:
@@ -476,27 +616,65 @@ def align_scan_to_lidar(
     if len(lidar_ground_3346) < 20 or len(lidar_facade_3346) < 20:
         raise ValueError("Both ground and building/facade target clouds (>=20 pts each) are required.")
 
+    up_prior = _validate_unit_up_prior(camera_up_prior)
+    # Only widen the lower scale floor to waist-height handheld capture (0.42 -> ~0.65 m) when a
+    # camera-up prior constrains gravity; without a prior, preserve the tighter legacy (0.65, 1.50) bracket.
+    effective_scale_tol = (
+        scale_tolerance
+        if scale_tolerance is not None
+        else (HANDHELD_SCALE_BOUNDS_WITH_UP_PRIOR if up_prior is not None else EYE_HEIGHT_CORROBORATED_SCALE_BOUNDS)
+    )
     rng = np.random.default_rng(7)
     src_raw = scan_pts.astype(np.float64)
     if len(src_raw) > 5000:
         src_raw = src_raw[rng.choice(len(src_raw), size=5000, replace=False)]
 
-    R_grav, s0, gz_scaled, _ = estimate_gravity_and_scale(src_raw, camera_centers)
+    R_grav, s0, gz_scaled, _ = estimate_gravity_and_scale(
+        src_raw,
+        camera_centers,
+        camera_up_prior=up_prior,
+        max_up_angle_deg=max_up_angle_deg,
+    )
     src_grav = (src_raw @ R_grav.T) * s0
+    src_h_base = src_grav[:, 2] - gz_scaled
 
-    src_h = src_grav[:, 2] - gz_scaled
-    is_src_ground = src_h <= 1.0
-    is_src_facade = src_h >= 1.5
-    if int(is_src_facade.sum()) < 25:
+    min_s, max_s = effective_scale_tol
+    coarse_grid = (0.48, 0.62, 0.80, 1.0, 1.24, 1.45)
+    coarse_scales = tuple(s for s in coarse_grid if min_s <= s <= max_s) or (1.0,)
+
+    # Precompute scale-consistent ground/facade masks for each coarse rung
+    scale_masks: dict[float, tuple[np.ndarray, np.ndarray]] = {}
+    valid_coarse_scales: list[float] = []
+    for s_init in coarse_scales:
+        mg_s, mf_s = _split_ground_facade(src_h_base * s_init)
+        if int(mf_s.sum()) >= 25 and int(mg_s.sum()) >= 15:
+            scale_masks[s_init] = (mg_s, mf_s)
+            valid_coarse_scales.append(s_init)
+
+    if not valid_coarse_scales:
+        mg_default, mf_default = _split_ground_facade(src_h_base)
+        g_cnt, f_cnt = int(mg_default.sum()), int(mf_default.sum())
+        shortages = []
+        if g_cnt < 15:
+            shortages.append(f"ground points ({g_cnt} < 15)")
+        if f_cnt < 25:
+            shortages.append(f"vertical facade points ({f_cnt} < 25)")
+        reason_detail = " and ".join(shortages) if shortages else f"ground ({g_cnt}) / facade ({f_cnt}) points across candidate scales"
         return {
             "backend": "scipy_bounded_sim3_split",
             "scale_factor": round(s0, 5),
+            "scale_ratio_vs_eye_height": None,
+            "implied_camera_height_m": None,
+            "scale_uncorroborated_warning": False,
+            "warnings": [],
             "icp_rmse_m": 99.0,
             "p90_error_m": 99.0,
             "ground_fitness": 0.0,
             "facade_fitness": 0.0,
             "gps_displacement_m": 999.0,
             "pose_ambiguity_margin": 0.0,
+            "gravity_tilt_deg": None,
+            "camera_up_tilt_deg": None,
             "vertical_datum": "LAS07_approx_EGM2008_diagnostic",
             "matrix_3346_row_major": [float(v) for v in np.eye(4).ravel()],
             "matrix_ecef_row_major": [float(v) for v in np.eye(4).ravel()],
@@ -505,7 +683,7 @@ def align_scan_to_lidar(
             "vertical_bounds_m": [0.0, 0.0],
             "clip_polygon_3346": [],
             "clip_polygon_wgs84": [],
-            "reject_reason": f"Insufficient vertical facade points in scan ({int(is_src_facade.sum())} < 25).",
+            "reject_reason": f"Insufficient {reason_detail} in scan.",
         }
 
     target_gz = float(np.median(lidar_ground_3346[:, 2]))
@@ -518,31 +696,61 @@ def align_scan_to_lidar(
     tree_f = cKDTree(dst_f)
     tree_all = cKDTree(dst_all)
 
-    xy_offsets = [(ox, oy) for ox in (-12.0, -4.0, 4.0, 12.0) for oy in (-12.0, -4.0, 4.0, 12.0)]
-    min_s, max_s = scale_tolerance
-    coarse_scales = tuple(s for s in (0.82, 1.0, 1.22) if min_s <= s <= max_s) or (1.0,)
+    xy_offsets = np.array(
+        [(ox, oy) for ox in (-12.0, -4.0, 4.0, 12.0) for oy in (-12.0, -4.0, 4.0, 12.0)],
+        dtype=np.float64,
+    )
+    cos_max_icp_tilt = math.cos(math.radians(MAX_ICP_GRAVITY_TILT_DEG))
+    cos_max_up = math.cos(math.radians(max_up_angle_deg)) if up_prior is not None else -1.0
+
+    # Pre-subsample ground/facade clouds per coarse scale once outside yaw loop
+    coarse_subs: dict[float, tuple[np.ndarray, np.ndarray]] = {}
+    for s_init in valid_coarse_scales:
+        mg_s, mf_s = scale_masks[s_init]
+        g_pts = src_grav[mg_s]
+        f_pts = src_grav[mf_s]
+        coarse_subs[s_init] = (
+            g_pts[:: max(1, len(g_pts) // 120)],
+            f_pts[:: max(1, len(f_pts) // 180)],
+        )
 
     candidates: list[tuple[float, np.ndarray, float, np.ndarray, np.ndarray]] = []
+    n_off = len(xy_offsets)
     for k in range(yaw_steps):
         yaw = 2.0 * math.pi * k / yaw_steps
         cy, sy = math.cos(yaw), math.sin(yaw)
         R_yaw = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
         rot_xy = (src_grav[:, :2] @ R_yaw[:2, :2].T).mean(axis=0)
-        sub_f = src_grav[is_src_facade][:: max(1, int(is_src_facade.sum()) // 180)] @ R_yaw.T
 
         best_off = (0.0, 0.0)
-        best_s_init = 1.0
+        best_s_init = valid_coarse_scales[0]
         best_off_d = float("inf")
-        for s_init in coarse_scales:
-            scaled_sub_f = s_init * sub_f
-            for ox, oy in xy_offsets:
-                t0 = np.array([ox - s_init * rot_xy[0], oy - s_init * rot_xy[1], -s_init * gz_scaled], dtype=np.float64)
-                df, _ = tree_f.query(scaled_sub_f + t0, workers=-1)
-                cost = float(np.median(df)) + 1.5 * abs(s_init - 1.0)
-                if cost < best_off_d:
-                    best_off_d = cost
-                    best_off = (ox, oy)
-                    best_s_init = s_init
+        for s_init in valid_coarse_scales:
+            sub_g_raw, sub_f_raw = coarse_subs[s_init]
+            scaled_sub_g = s_init * (sub_g_raw @ R_yaw.T)
+            scaled_sub_f = s_init * (sub_f_raw @ R_yaw.T)
+            t0s = np.column_stack(
+                [
+                    xy_offsets[:, 0] - s_init * rot_xy[0],
+                    xy_offsets[:, 1] - s_init * rot_xy[1],
+                    np.full(n_off, -s_init * gz_scaled, dtype=np.float64),
+                ]
+            )
+            # Batch all xy_offsets into single KDTree queries (avoids per-offset thread-pool overhead)
+            qg = (scaled_sub_g[None, :, :] + t0s[:, None, :]).reshape(-1, 3)
+            qf = (scaled_sub_f[None, :, :] + t0s[:, None, :]).reshape(-1, 3)
+            dg_all, _ = tree_g.query(qg, workers=-1)
+            df_all, _ = tree_f.query(qf, workers=-1)
+            med_dg = np.median(dg_all.reshape(n_off, len(scaled_sub_g)), axis=1)
+            med_df = np.median(df_all.reshape(n_off, len(scaled_sub_f)), axis=1)
+            # Regularize log-scale so scale-degenerate open corners prefer s_init=1.0 while
+            # real waist-height canyons (~2+ m residual gap at 1.0) still lock onto lower scales
+            costs = 0.35 * med_dg + 0.65 * med_df + 0.85 * abs(math.log(s_init))
+            bi = int(np.argmin(costs))
+            if float(costs[bi]) < best_off_d:
+                best_off_d = float(costs[bi])
+                best_off = (float(xy_offsets[bi, 0]), float(xy_offsets[bi, 1]))
+                best_s_init = s_init
 
         R_cur = R_yaw.copy()
         s_cur = best_s_init
@@ -550,41 +758,81 @@ def align_scan_to_lidar(
             [best_off[0] - s_cur * rot_xy[0], best_off[1] - s_cur * rot_xy[1], -s_cur * gz_scaled],
             dtype=np.float64,
         )
+        is_g_cur, is_f_cur = scale_masks[best_s_init]
 
         # Phase A: Rigid SE(3) coarse lock (scale locked to coarse s_cur)
         for it in range(18):
             pts_cur = s_cur * (src_grav @ R_cur.T) + t_cur
-            dg, ig = tree_g.query(pts_cur[is_src_ground], workers=-1)
-            df, if_ = tree_f.query(pts_cur[is_src_facade], workers=-1)
+            dg, ig = tree_g.query(pts_cur[is_g_cur], workers=-1)
+            df, if_ = tree_f.query(pts_cur[is_f_cur], workers=-1)
             thresh = 8.0 if it < 6 else (3.0 if it < 12 else 1.2)
             mg, mf = dg <= thresh, df <= thresh
             if int(mg.sum()) + int(mf.sum()) < 30 or int(mf.sum()) < 15:
                 break
-            src_m = np.vstack([src_grav[is_src_ground][mg], src_grav[is_src_facade][mf]])
+            src_m = np.vstack([src_grav[is_g_cur][mg], src_grav[is_f_cur][mf]])
             dst_m = np.vstack([dst_g[ig[mg]], dst_f[if_[mf]]])
             R_cur, s_cur, t_cur = _umeyama_sim3(src_m, dst_m, scale_bounds=(s_cur, s_cur))
 
         # Phase B: Bounded Sim(3) refinement (2.0 -> 1.0 -> 0.5 m avoids narrow-street cross-wall grabs)
         for it in range(16):
+            is_g_cur, is_f_cur = _split_ground_facade(src_h_base * s_cur)
+            if int(is_g_cur.sum()) < 10 or int(is_f_cur.sum()) < 20:
+                break
             pts_cur = s_cur * (src_grav @ R_cur.T) + t_cur
-            dg, ig = tree_g.query(pts_cur[is_src_ground], workers=-1)
-            df, if_ = tree_f.query(pts_cur[is_src_facade], workers=-1)
+            dg, ig = tree_g.query(pts_cur[is_g_cur], workers=-1)
+            df, if_ = tree_f.query(pts_cur[is_f_cur], workers=-1)
             thresh = 2.0 if it < 5 else (1.0 if it < 11 else 0.5)
             mg, mf = dg <= thresh, df <= thresh
             if int(mg.sum()) + int(mf.sum()) < 30 or int(mf.sum()) < 20:
                 break
-            src_m = np.vstack([src_grav[is_src_ground][mg], src_grav[is_src_facade][mf]])
+            src_m = np.vstack([src_grav[is_g_cur][mg], src_grav[is_f_cur][mf]])
             dst_m = np.vstack([dst_g[ig[mg]], dst_f[if_[mf]]])
             R_cur, s_cur, t_cur = _umeyama_sim3(src_m, dst_m, scale_bounds=(min_s, max_s))
 
+        # Reject candidates that ICP tipped away from gravity or camera-up
+        if float(R_cur[2, 2]) < cos_max_icp_tilt:
+            continue
+        if up_prior is not None and float(((R_cur @ R_grav) @ up_prior)[2]) < cos_max_up:
+            continue
+
+        is_g_fin, is_f_fin = _split_ground_facade(src_h_base * s_cur)
+        if int(is_f_fin.sum()) < 25:
+            continue
         pts_final = s_cur * (src_grav @ R_cur.T) + t_cur
-        dg, _ = tree_g.query(pts_final[is_src_ground], workers=-1)
-        df, _ = tree_f.query(pts_final[is_src_facade], workers=-1)
+        dg, _ = tree_g.query(pts_final[is_g_fin], workers=-1) if int(is_g_fin.sum()) else (np.empty(0), None)
+        df, _ = tree_f.query(pts_final[is_f_fin], workers=-1)
         g_fit = float((dg <= 0.75).mean()) if len(dg) else 0.0
         f_fit = float((df <= 0.75).mean()) if len(df) else 0.0
         p90 = float(np.percentile(np.concatenate([dg, df]), 90))
-        score = 0.4 * g_fit + 0.6 * f_fit - 0.25 * min(p90, 5.0)
+        score = 0.4 * g_fit + 0.6 * f_fit - 0.25 * min(p90, 5.0) - 0.08 * abs(math.log(max(s_cur, 1e-6)))
         candidates.append((score, R_cur, s_cur, t_cur, pts_final.mean(axis=0)))
+
+    if not candidates:
+        return {
+            "backend": "scipy_bounded_sim3_split",
+            "scale_factor": round(s0, 5),
+            "scale_ratio_vs_eye_height": None,
+            "implied_camera_height_m": None,
+            "scale_uncorroborated_warning": False,
+            "warnings": [],
+            "icp_rmse_m": 99.0,
+            "p90_error_m": 99.0,
+            "ground_fitness": 0.0,
+            "facade_fitness": 0.0,
+            "gps_displacement_m": 999.0,
+            "pose_ambiguity_margin": 0.0,
+            "gravity_tilt_deg": None,
+            "camera_up_tilt_deg": None,
+            "vertical_datum": "LAS07_approx_EGM2008_diagnostic",
+            "matrix_3346_row_major": [float(v) for v in np.eye(4).ravel()],
+            "matrix_ecef_row_major": [float(v) for v in np.eye(4).ravel()],
+            "aligned_centroid_3346": [0.0, 0.0, 0.0],
+            "aligned_bbox_3346": [0.0, 0.0, 0.0, 0.0],
+            "vertical_bounds_m": [0.0, 0.0],
+            "clip_polygon_3346": [],
+            "clip_polygon_wgs84": [],
+            "reject_reason": "No upright Sim(3) candidate remained within gravity/camera-up tilt bounds.",
+        }
 
     candidates.sort(key=lambda c: c[0], reverse=True)
     best_score, R_rel, s_rel, t_rel, best_centroid = candidates[0]
@@ -599,8 +847,28 @@ def align_scan_to_lidar(
             break
 
     total_scale = float(s_rel * s0)
+    implied_cam_h_m = float(TARGET_PHONE_EYE_HEIGHT_M * s_rel)
+    corrob_lo, corrob_hi = EYE_HEIGHT_CORROBORATED_SCALE_BOUNDS
+    scale_uncorroborated = bool(s_rel < corrob_lo or s_rel > corrob_hi)
+    warnings: list[str] = []
+    if scale_uncorroborated:
+        warnings.append(
+            f"Scale not independently corroborated: ratio_vs_eye_height={s_rel:.3f} outside "
+            f"[{corrob_lo:.2f}, {corrob_hi:.2f}] (implied camera height {implied_cam_h_m:.2f} m; "
+            "verify street width/landmarks to rule out scale-down fit into a narrower nearby alley)."
+        )
+    if up_prior is None:
+        warnings.append(
+            "camera_up_prior unavailable (sparse_cams.json missing or degenerate); ground-plane RANSAC ran unconstrained."
+        )
     R_total = R_rel @ R_grav
     t_total = t_rel + origin_3346
+    gravity_tilt_deg = math.degrees(math.acos(float(np.clip(R_rel[2, 2], -1.0, 1.0))))
+    camera_up_tilt_deg = (
+        round(math.degrees(math.acos(float(np.clip((R_total @ up_prior)[2], -1.0, 1.0)))), 2)
+        if up_prior is not None
+        else None
+    )
 
     T_3346 = np.eye(4, dtype=np.float64)
     T_3346[:3, :3] = total_scale * R_total
@@ -610,8 +878,9 @@ def align_scan_to_lidar(
     aligned_local = aligned_3346 - origin_3346
     aligned_centroid_3346 = aligned_3346.mean(axis=0)
 
-    dg, _ = tree_g.query(aligned_local[is_src_ground], workers=-1)
-    df, _ = tree_f.query(aligned_local[is_src_facade], workers=-1)
+    is_src_ground, is_src_facade = _split_ground_facade(src_h_base * s_rel)
+    dg, _ = tree_g.query(aligned_local[is_src_ground], workers=-1) if int(is_src_ground.sum()) else (np.empty(0), None)
+    df, _ = tree_f.query(aligned_local[is_src_facade], workers=-1) if int(is_src_facade.sum()) else (np.empty(0), None)
     da, _ = tree_all.query(aligned_local, workers=-1)
 
     ground_fitness = float((dg <= 0.75).mean()) if len(dg) else 0.0
@@ -643,12 +912,18 @@ def align_scan_to_lidar(
     return {
         "backend": "scipy_bounded_sim3_split",
         "scale_factor": round(total_scale, 5),
+        "scale_ratio_vs_eye_height": round(float(s_rel), 4),
+        "implied_camera_height_m": round(implied_cam_h_m, 2),
+        "scale_uncorroborated_warning": scale_uncorroborated,
+        "warnings": warnings,
         "icp_rmse_m": round(icp_rmse, 4),
         "p90_error_m": round(p90_error, 4),
         "ground_fitness": round(ground_fitness, 4),
         "facade_fitness": round(facade_fitness, 4),
         "gps_displacement_m": round(gps_disp, 2),
         "pose_ambiguity_margin": round(ambiguity_margin, 4),
+        "gravity_tilt_deg": round(gravity_tilt_deg, 2),
+        "camera_up_tilt_deg": camera_up_tilt_deg,
         "vertical_datum": datum_label,
         "matrix_3346_row_major": [round(float(v), 6) for v in T_3346.ravel()],
         "matrix_ecef_row_major": [round(float(v), 6) for v in T_ecef.ravel()],
@@ -879,6 +1154,7 @@ def main() -> int:
 
         align_pts = load_strict_points_npy(work_dir / "align_pts.npy", min_points=30)
         cam_pts = load_strict_points_npy(work_dir / "camera_centers.npy", min_points=2)
+        camera_up_prior = load_camera_up_prior(work_dir / "sparse_cams.json")
 
         # Decode the actual hashed .spz, verify geometry consistency vs align_pts.npy, and render maintainer previews
         spz_audit: dict[str, Any] | None = None
@@ -938,8 +1214,10 @@ def main() -> int:
             )
 
         # Estimate metric span FIRST (in meters, not arbitrary COLMAP units) to size LiDAR crop safely
-        _, _, _, metric_span_m = estimate_gravity_and_scale(align_pts, cam_pts)
-        crop_radius_m = max(65.0, min(220.0, metric_span_m + 45.0))
+        _, init_s0, _, initial_metric_span_m = estimate_gravity_and_scale(
+            align_pts, cam_pts, camera_up_prior=camera_up_prior
+        )
+        crop_radius_m = max(65.0, min(220.0, initial_metric_span_m + 45.0))
 
         lon, lat = draft["gps_prior_wgs84"]
         ce, cn = wgs84_to_lks94(lon, lat)
@@ -954,7 +1232,15 @@ def main() -> int:
         )
         lidar_f = np.vstack([lidar_b, grpk_walls_pts]) if len(grpk_walls_pts) else lidar_b
 
-        align_res = align_scan_to_lidar(align_pts, lidar_g, lidar_f, (ce, cn), camera_centers=cam_pts)
+        align_res = align_scan_to_lidar(
+            align_pts,
+            lidar_g,
+            lidar_f,
+            (ce, cn),
+            camera_centers=cam_pts,
+            camera_up_prior=camera_up_prior,
+        )
+        metric_span_m = initial_metric_span_m * (align_res["scale_factor"] / max(init_s0, 1e-9))
         raw_centroid = tuple(float(v) for v in align_pts.mean(axis=0))
         ecef_delta = check_ecef_vs_gps_plausibility(
             align_res["matrix_ecef_row_major"],
@@ -986,6 +1272,8 @@ def main() -> int:
             "asset_size_bytes": len(asset_bytes),
             "remote_hash_verified": remote_verified,
             "spz_audit": spz_audit,
+            "camera_up_prior_used": camera_up_prior is not None,
+            "initial_metric_span_m": round(initial_metric_span_m, 2),
             "metric_span_m": round(metric_span_m, 2),
             "crop_radius_m": round(crop_radius_m, 2),
             "geometry_gates_passed": geom_pass,
@@ -996,18 +1284,19 @@ def main() -> int:
             "replaced_wall_ids": linked_walls,
         }
         (out_dir / "diagnostic_report.json").write_text(json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8")
-        report = "\n".join(
-            [
-                f"# Diagnostic Review Report: `{draft['scan_id']}`",
-                "",
-                "- **Verdict:** `HOLD (DIAGNOSTIC-ONLY — HUMAN GDPR SIGNOFF REQUIRED)`",
-                f"- **SPZ Audit & Previews:** v`{(spz_audit or {}).get('spz_version')}` (`{(spz_audit or {}).get('spz_num_points')}` Gaussians), contact sheet=`{out_dir / 'previews' / 'maintainer_preview_sheet.png'}`",
-                f"- **Geometry Gates:** `{'PASS' if geom_pass else 'FAIL'}`" + (f" ({'; '.join(geom_reasons)})" if geom_reasons else ""),
-                f"- **Sim(3) Alignment:** scale=`{align_res['scale_factor']}`, RMSE=`{align_res['icp_rmse_m']} m`, p90=`{align_res['p90_error_m']} m`, ground_fit=`{align_res['ground_fitness']}`, facade_fit=`{align_res['facade_fitness']}`, ambiguity_margin=`{align_res['pose_ambiguity_margin']}`",
-                f"- **Geodesy:** datum=`{align_res['vertical_datum']}`, GPS disp=`{align_res['gps_displacement_m']} m`, ECEF centroid delta=`{ecef_delta:.1f} m`",
-                f"- **Linked GRPK buildings / walls (hull intersection):** {len(linked_buildings)} buildings, {len(linked_walls)} walls",
-            ]
-        )
+        report_lines = [
+            f"# Diagnostic Review Report: `{draft['scan_id']}`",
+            "",
+            "- **Verdict:** `HOLD (DIAGNOSTIC-ONLY — HUMAN GDPR SIGNOFF REQUIRED)`",
+            f"- **SPZ Audit & Previews:** v`{(spz_audit or {}).get('spz_version')}` (`{(spz_audit or {}).get('spz_num_points')}` Gaussians), contact sheet=`{out_dir / 'previews' / 'maintainer_preview_sheet.png'}`",
+            f"- **Geometry Gates:** `{'PASS' if geom_pass else 'FAIL'}`" + (f" ({'; '.join(geom_reasons)})" if geom_reasons else ""),
+            f"- **Sim(3) Alignment:** scale=`{align_res['scale_factor']}` (ratio_vs_1.55m=`{align_res.get('scale_ratio_vs_eye_height')}`, implied_cam_h=`{align_res.get('implied_camera_height_m')} m`), RMSE=`{align_res['icp_rmse_m']} m`, p90=`{align_res['p90_error_m']} m`, ground_fit=`{align_res['ground_fitness']}`, facade_fit=`{align_res['facade_fitness']}`, ambiguity_margin=`{align_res['pose_ambiguity_margin']}`, gravity_tilt=`{align_res.get('gravity_tilt_deg')}°`, camera_up_tilt=`{align_res.get('camera_up_tilt_deg')}°`",
+            f"- **Geodesy:** datum=`{align_res['vertical_datum']}`, GPS disp=`{align_res['gps_displacement_m']} m`, ECEF centroid delta=`{ecef_delta:.1f} m`",
+            f"- **Linked GRPK buildings / walls (hull intersection):** {len(linked_buildings)} buildings, {len(linked_walls)} walls",
+        ]
+        for warn in align_res.get("warnings") or []:
+            report_lines.append(f"- **Warning:** {warn}")
+        report = "\n".join(report_lines)
         (out_dir / "REVIEW_REPORT.md").write_text(report + "\n", encoding="utf-8")
         print(report)
         # Always exit 2 (HOLD) in diagnostic-only mode
