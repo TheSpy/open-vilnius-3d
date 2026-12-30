@@ -318,7 +318,7 @@ def test_spz_viewer_responsive_fov_corridor_streaming_and_idle_invariants() -> N
     max_vfov = float(m_maxv.group(1))
     assert base_vfov == 56.0
     assert 65.0 <= target_hfov <= 72.0
-    assert 100.0 <= max_vfov <= 120.0
+    assert 84.0 <= max_vfov <= 92.0
 
     def _py_responsive_vfov(w: float, h: float) -> float:
         aspect = w / h
@@ -334,11 +334,17 @@ def test_spz_viewer_responsive_fov_corridor_streaming_and_idle_invariants() -> N
     assert desk_v == 56.0
     assert 75.0 <= desk_h <= 85.0
 
-    # Portrait phone 412x915 lifts horizontal FOV to ~68 deg (NOT 26.8 deg telephoto)
+    # Portrait tablet 768x1024 reaches full ~68 deg horizontal FOV without clamping
+    tab_v = _py_responsive_vfov(768, 1024)
+    tab_h = _py_hfov(tab_v, 768, 1024)
+    assert 65.0 <= tab_h <= 72.0
+    assert tab_v < max_vfov
+
+    # Tall portrait phone 412x915 clamps cleanly at max_vfov (88 deg) -> ~47 deg hFOV (no 112 deg fisheye, much wider than 26.8 deg)
     mob_v = _py_responsive_vfov(412, 915)
     mob_h = _py_hfov(mob_v, 412, 915)
-    assert 65.0 <= mob_h <= 72.0
-    assert mob_v <= max_vfov
+    assert mob_v == pytest.approx(max_vfov, abs=1e-6)
+    assert 44.0 <= mob_h <= 52.0
 
     # Ultra-tall split 240x915 clamps cleanly to max_vfov
     assert _py_responsive_vfov(240, 915) == max_vfov
@@ -365,7 +371,7 @@ def test_spz_viewer_responsive_fov_corridor_streaming_and_idle_invariants() -> N
         assert m_fn, "Could not locate computeResponsiveVerticalFov helper block"
         probe = (
             m_fn.group(1)
-            + "\nconst cases = [[1280,800],[412,915],[390,844],[240,915],[0,0]];"
+            + "\nconst cases = [[1280,800],[768,1024],[412,915],[390,844],[240,915],[0,0]];"
             + "\nconsole.log(JSON.stringify(cases.map(([w,h]) => {"
             + " const v = computeResponsiveVerticalFov(w,h);"
             + " const hf = (w>0&&h>0) ? computeHorizontalFov(v, w/h) : null;"
@@ -377,9 +383,12 @@ def test_spz_viewer_responsive_fov_corridor_streaming_and_idle_invariants() -> N
         assert rows[0]["v"] == pytest.approx(56.0, abs=1e-6)
         assert 75.0 <= rows[0]["hf"] <= 85.0
         assert 65.0 <= rows[1]["hf"] <= 72.0
-        assert 65.0 <= rows[2]["hf"] <= 72.0
+        assert rows[2]["v"] == pytest.approx(max_vfov, abs=1e-6)
+        assert 44.0 <= rows[2]["hf"] <= 52.0
         assert rows[3]["v"] == pytest.approx(max_vfov, abs=1e-6)
-        assert rows[4]["v"] == pytest.approx(56.0, abs=1e-6)
+        assert 44.0 <= rows[3]["hf"] <= 52.0
+        assert rows[4]["v"] == pytest.approx(max_vfov, abs=1e-6)
+        assert rows[5]["v"] == pytest.approx(56.0, abs=1e-6)
 
     # 2. Static wiring assertions: responsive FOV, bounded prefetch, smooth transition, controls, idle invariant
     for needle in (
