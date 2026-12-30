@@ -12,7 +12,7 @@ text (`LICENSE` / `LICENSE.txt`), which these licenses require to accompany redi
 | `maplibre-gl-4.7.1/` | [maplibre/maplibre-gl-js](https://github.com/maplibre/maplibre-gl-js) | BSD-3-Clause | `index.html` at page load |
 | `deck-gl-9.1.14/` | [visgl/deck.gl](https://github.com/visgl/deck.gl) | MIT | `index.html` on the first LoD2.2 / I3S layer toggle |
 | `loaders-gl-i3s-4.3.4/` | [visgl/loaders.gl](https://github.com/visgl/loaders.gl) | MIT | `index.html` together with deck.gl |
-| `three-0.188.0/` | [mrdoob/three.js](https://github.com/mrdoob/three.js) | MIT | `spz.html` via the import map |
+| `three-0.188.0/` | [mrdoob/three.js](https://github.com/mrdoob/three.js) | MIT | `spz.html` and `city.html` via the import map |
 | `spark-2.5.0/` | [sparkjsdev/spark](https://github.com/sparkjsdev/spark) | MIT | `spz.html` via the import map |
 
 ## Upgrading a library

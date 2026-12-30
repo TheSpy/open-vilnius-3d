@@ -1,0 +1,1489 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Open Vilnius 3D — Walkable City &amp; Simulated Tram Demo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230c1118'/%3E%3Cpath d='M16 5 27 11v10l-11 6-11-6V11z' fill='%2334d399' fill-opacity='.25' stroke='%2334d399' stroke-width='2'/%3E%3C/svg%3E" />
+  <!-- Same-origin vendored Three.js 0.188.0 (see viewer/vendor/manifest.json): zero CDN calls at runtime. -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three-0.188.0/three.module.js",
+        "three/addons/": "./vendor/three-0.188.0/addons/"
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg: #0b1118;
+      --panel: rgba(13, 21, 32, 0.86);
+      --control: rgba(30, 41, 59, 0.85);
+      --border: rgba(148, 163, 184, 0.24);
+      --text-strong: #f8fafc;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --emerald: #34d399;
+      --emerald-deep: #156d4f;
+      --sky: #38bdf8;
+      --amber: #f59e0b;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      touch-action: none;
+    }
+
+    #viewport {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+    }
+    #viewport:active { cursor: grabbing; }
+
+    .glass {
+      background: var(--panel);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    }
+
+    /* Top-Left Control Card */
+    .hud-panel {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      width: 318px;
+      max-height: calc(100vh - 64px);
+      overflow-y: auto;
+      border-radius: 12px;
+      padding: 12px 14px;
+      z-index: 20;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .hud-body {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .hud-panel.is-collapsed .hud-body { display: none; }
+    .hud-panel.is-collapsed { width: auto; max-width: calc(100vw - 24px); padding: 9px 12px; }
+
+    .hud-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .brand-title {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--text-strong);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      letter-spacing: 0.02em;
+      line-height: 1.3;
+    }
+    .pill-cc {
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--sky);
+      border: 1px solid rgba(56, 189, 248, 0.36);
+    }
+    .pill-sim {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.42);
+    }
+
+    .btn-mini {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--control);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      cursor: pointer;
+    }
+    .btn-mini:hover { border-color: rgba(56, 189, 248, 0.55); color: #fff; }
+
+    .sub-copy {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.38;
+      margin: 0;
+    }
+
+    .sim-banner {
+      background: rgba(245, 158, 11, 0.11);
+      border: 1px solid rgba(245, 158, 11, 0.34);
+      border-radius: 8px;
+      padding: 7px 9px;
+      font-size: 10.5px;
+      line-height: 1.38;
+      color: #fde68a;
+    }
+
+    .sec-title {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 0 0 5px;
+    }
+
+    .seg-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 5px;
+    }
+
+    .chip-btn {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--control);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 7px;
+      cursor: pointer;
+      transition: background 0.14s, border-color 0.14s, color 0.14s;
+      text-align: center;
+    }
+    .chip-btn:hover { border-color: rgba(52, 211, 153, 0.55); }
+    .chip-btn.active {
+      background: rgba(21, 109, 79, 0.65);
+      border-color: var(--emerald);
+      color: #ecfdf5;
+    }
+
+    .landmark-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 5px;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text);
+      gap: 8px;
+    }
+    .toggle-row input { accent-color: var(--emerald); cursor: pointer; }
+
+    .telemetry {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 8px;
+      font-size: 10.5px;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 8px;
+      padding: 7px 8px;
+    }
+    .telemetry strong { color: var(--text-strong); font-weight: 600; }
+
+    .nav-links {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding-top: 2px;
+      border-top: 1px solid rgba(148, 163, 184, 0.15);
+    }
+    .nav-links a {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--sky);
+      text-decoration: none;
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: rgba(56, 189, 248, 0.11);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+    }
+    .nav-links a:hover { background: rgba(56, 189, 248, 0.22); }
+
+    /* Top-Right Live Tram Status Pill */
+    .tram-hud {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      border-radius: 10px;
+      padding: 8px 11px;
+      z-index: 20;
+      font-size: 11px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      max-width: 320px;
+    }
+    .tram-badge {
+      background: var(--emerald-deep);
+      color: #ecfdf5;
+      font-weight: 800;
+      font-size: 12px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--emerald);
+      flex-shrink: 0;
+    }
+    .tram-info {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      line-height: 1.25;
+    }
+    .tram-info strong { color: var(--text-strong); font-size: 11.5px; }
+    .tram-info span { color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+
+    /* Controls hint pill */
+    .controls-hint {
+      position: fixed;
+      bottom: 34px;
+      left: 50%;
+      transform: translateX(-50%);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 11px;
+      color: var(--text);
+      z-index: 15;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+
+    /* Always-visible CC BY 4.0 + NŽT + simulated disclaimer strip (wraps cleanly at all widths) */
+    .attr-strip {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 25;
+      background: rgba(9, 14, 22, 0.88);
+      border-top: 1px solid rgba(148, 163, 184, 0.22);
+      padding: 5px 12px;
+      font-size: 10.5px;
+      line-height: 1.35;
+      color: #cbd5e1;
+      text-align: center;
+      white-space: normal;
+    }
+    .attr-strip a { color: var(--sky); text-decoration: none; }
+    .attr-strip a:hover { text-decoration: underline; }
+
+    /* Loading & Unavailable Overlay */
+    .status-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 40;
+      background: rgba(11, 17, 24, 0.86);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .status-card {
+      max-width: 480px;
+      width: 100%;
+      border-radius: 14px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .status-card h2 { margin: 0; font-size: 17px; color: var(--text-strong); }
+    .status-card p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+    .status-card code {
+      display: block;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-size: 11px;
+      color: #a7f3d0;
+      overflow-x: auto;
+      white-space: pre;
+    }
+    .progress-bar {
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.2);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 12%;
+      background: linear-gradient(90deg, var(--sky), var(--emerald));
+      transition: width 0.2s ease;
+    }
+
+    /* Mobile Touch Controls (virtual thumbstick + quick actions) */
+    .touch-pad {
+      position: fixed;
+      left: 16px;
+      bottom: 52px;
+      width: 108px;
+      height: 108px;
+      border-radius: 50%;
+      background: rgba(15, 23, 42, 0.45);
+      border: 1.5px solid rgba(148, 163, 184, 0.38);
+      z-index: 22;
+      display: none;
+      touch-action: none;
+    }
+    .touch-knob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 42px;
+      height: 42px;
+      margin: -21px 0 0 -21px;
+      border-radius: 50%;
+      background: rgba(52, 211, 153, 0.72);
+      border: 2px solid #ecfdf5;
+      pointer-events: none;
+    }
+    .mobile-actions {
+      position: fixed;
+      right: 14px;
+      bottom: 58px;
+      z-index: 22;
+      display: none;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    @media (max-width: 640px) {
+      .attr-strip { white-space: normal; font-size: 9.5px; line-height: 1.3; padding: 4px 8px; }
+      .controls-hint { display: none; }
+      .tram-hud { top: auto; bottom: 58px; left: 50%; right: auto; transform: translateX(-50%); padding: 6px 9px; display: none; }
+      .touch-pad, .mobile-actions { display: flex; }
+      .hud-panel { width: calc(100vw - 24px); max-height: 62vh; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="viewport" aria-label="Open Vilnius 3D walkable city and simulated tram canvas"></canvas>
+
+  <aside id="hud-panel" class="hud-panel glass" aria-label="Open Vilnius 3D controls">
+    <div class="hud-header">
+      <h1 class="brand-title">
+        Open Vilnius 3D
+        <span class="pill pill-cc">CC BY 4.0</span>
+        <span class="pill pill-sim">SIM TRAM</span>
+      </h1>
+      <button id="btn-toggle-hud" class="btn-mini" type="button" aria-expanded="true">Hide</button>
+    </div>
+
+    <div class="hud-body">
+      <p class="sub-copy">
+        Thin consumer of the canonical 2.1 km² LiDAR + LoD2.2 dataset (<code>open_city_v1</code>).
+        Separate terrain &amp; Žaliasis tiltas deck navigation.
+      </p>
+
+      <div class="sim-banner">
+        <strong>Simulated demo overlay:</strong> The Žaliasis tiltas → Katedra tram, tracks, trees, and procedural window shaders are viewer-side demos — not part of the measured open dataset.
+      </div>
+
+      <div>
+        <div class="sec-title">Mode</div>
+        <div class="seg-row">
+          <button type="button" class="chip-btn active" data-mode="walk">1 · Walk</button>
+          <button type="button" class="chip-btn" data-mode="tram">2 · Tram</button>
+          <button type="button" class="chip-btn" data-mode="orbit">3 · Orbit</button>
+        </div>
+      </div>
+
+      <div id="tram-controls-box" hidden>
+        <div class="sec-title">Tram Camera &amp; Drive</div>
+        <div class="seg-row" style="margin-bottom:5px;">
+          <button type="button" class="chip-btn active" data-tram-cam="cab">Cab</button>
+          <button type="button" class="chip-btn" data-tram-cam="passenger">Window</button>
+          <button type="button" class="chip-btn" data-tram-cam="chase">Chase</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:5px;">
+          <button type="button" class="chip-btn active" data-tram-drive="auto">Auto-Pilot</button>
+          <button type="button" class="chip-btn" data-tram-drive="manual">Manual W/S</button>
+          <button type="button" class="chip-btn" id="btn-bell" title="Ring tram bell (B)">Bell</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-title">Vilnius Landmarks</div>
+        <div class="landmark-grid" id="landmark-buttons"></div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:5px;">
+        <div class="sec-title" style="margin-bottom:0;">Overlays</div>
+        <label class="toggle-row">
+          <span>Simulated Tram &amp; Tracks</span>
+          <input type="checkbox" id="chk-tram-overlay" checked />
+        </label>
+        <label class="toggle-row">
+          <span>Procedural Facade Shaders</span>
+          <input type="checkbox" id="chk-facades" checked />
+        </label>
+      </div>
+
+      <div class="telemetry" id="telemetry-box">
+        <div>Surface: <strong id="tel-surface">bridge_deck</strong></div>
+        <div>LAS07: <strong id="tel-las07">96.5 m</strong></div>
+        <div>Buildings: <strong id="tel-bldg">995</strong></div>
+        <div>Tram: <strong id="tel-speed">0 km/h</strong></div>
+      </div>
+
+      <div class="nav-links">
+        <a href="index.html">← 2.1 km² MapLibre Map</a>
+        <a href="spz.html">Photoreal .spz Viewer ↗</a>
+      </div>
+    </div>
+  </aside>
+
+  <div class="tram-hud glass" id="tram-hud">
+    <div class="tram-badge">T1</div>
+    <div class="tram-info">
+      <strong id="tram-next-stop">Žaliasis tiltas → Katedra</strong>
+      <span id="tram-status-line">Simulated tram · loading…</span>
+    </div>
+    <button type="button" class="btn-mini" id="btn-quick-board">Ride</button>
+  </div>
+
+  <div class="controls-hint glass" id="controls-hint">
+    WASD walk · Shift sprint · Drag to look · E board/exit tram · 1/2/3 switch mode
+  </div>
+
+  <div id="touch-pad" class="touch-pad" aria-label="Touch movement joystick">
+    <div id="touch-knob" class="touch-knob"></div>
+  </div>
+  <div class="mobile-actions">
+    <button type="button" class="chip-btn glass" id="btn-mob-ride">Ride Tram</button>
+    <button type="button" class="chip-btn glass" id="btn-mob-next">Next View</button>
+  </div>
+
+  <div id="status-overlay" class="status-overlay">
+    <div class="status-card glass" id="status-card">
+      <h2 id="status-title">Loading Open Vilnius 3D…</h2>
+      <p id="status-desc">Fetching measured LAS07 terrain, 995 LoD2.2 buildings, and Žaliasis tiltas bridge deck.</p>
+      <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+      <div id="status-extra"></div>
+    </div>
+  </div>
+
+  <footer class="attr-strip" id="attr-strip">
+    Lidar_DR_LT © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025 ·
+    GRPK © Lietuvos Respublikos aplinkos ministerija / SSVA (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>) ·
+    Tram &amp; facade shaders are simulated demo overlays
+  </footer>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import {
+      SURFACE_BRIDGE,
+      SURFACE_TERRAIN,
+      buildWallSegmentSpatialIndex,
+      createBridgeApproachPredicate,
+      createTerrainGridSampler,
+      extractWallSegmentsFromMeshes,
+      resolveWallSegmentCollision,
+      stepConnectedWalk,
+    } from "./city/navigation.js";
+    import {
+      VILNIUS_LANDMARKS,
+      buildTramTrack,
+      createTramSimulation,
+      epsg3346ToGltfXZ,
+      sampleTrackAtDistance,
+    } from "./city/tram_route.js";
+    import {
+      applyBuildingFacadeMaterials,
+      createBuildingMaterialLibrary,
+      enhanceTerrainMeshes,
+      enhanceWaterBridgeMeshes,
+    } from "./city/facade_shaders.js";
+    import {
+      buildTramInfrastructureGroup,
+      createArticulatedTram,
+    } from "./city/tram_meshes.js";
+
+    const EYE_HEIGHT_M = 1.68;
+    const WALK_SPEED_MS = 5.4;
+    const SPRINT_SPEED_MS = 11.2;
+
+    const canvas = document.getElementById("viewport");
+    const hudPanel = document.getElementById("hud-panel");
+    const btnToggleHud = document.getElementById("btn-toggle-hud");
+    const statusOverlay = document.getElementById("status-overlay");
+    const statusTitle = document.getElementById("status-title");
+    const statusDesc = document.getElementById("status-desc");
+    const statusExtra = document.getElementById("status-extra");
+    const progressFill = document.getElementById("progress-fill");
+    const controlsHint = document.getElementById("controls-hint");
+    const tramControlsBox = document.getElementById("tram-controls-box");
+
+    // Auto-collapse HUD on phones so 3D Vilnius fills the screen immediately
+    function setHudCollapsed(collapsed) {
+      hudPanel.classList.toggle("is-collapsed", collapsed);
+      btnToggleHud.textContent = collapsed ? "Menu" : "Hide";
+      btnToggleHud.setAttribute("aria-expanded", String(!collapsed));
+    }
+    if (window.matchMedia("(max-width: 640px)").matches) {
+      setHudCollapsed(true);
+    }
+    btnToggleHud.addEventListener("click", () => {
+      setHudCollapsed(!hudPanel.classList.contains("is-collapsed"));
+    });
+
+    // Resolve open_city_v1 asset base URL cleanly (supports ?base=<url> or local serve_viewer /api/open-city)
+    function resolveAssetBaseUrl() {
+      const qs = new URLSearchParams(window.location.search);
+      const custom = qs.get("base");
+      if (custom && (/^https?:\/\//i.test(custom) || custom.startsWith("/") || custom.startsWith("./"))) {
+        return custom.replace(/\/+$/, "");
+      }
+      return "/api/open-city";
+    }
+
+    // Renderer & Scene
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#b8d4ec");
+    scene.fog = new THREE.FogExp2("#cde0ee", 0.00052);
+
+    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.25, 2400);
+
+    // Atmospheric gradient sky dome
+    function buildSkyDome() {
+      const skyGeo = new THREE.SphereGeometry(1850, 24, 16);
+      const pos = skyGeo.attributes.position;
+      const colors = new Float32Array(pos.count * 3);
+      const cZenith = new THREE.Color("#4f8bc9");
+      const cHorizon = new THREE.Color("#e8eff6");
+      const cWarm = new THREE.Color("#f5e5cf");
+      const cTmp = new THREE.Color();
+      for (let i = 0; i < pos.count; i++) {
+        const yNorm = Math.max(0, Math.min(1, pos.getY(i) / 1850));
+        cTmp.copy(cHorizon).lerp(cWarm, Math.max(0, 1 - yNorm * 4) * 0.45).lerp(cZenith, Math.pow(yNorm, 0.62));
+        colors[i * 3] = cTmp.r;
+        colors[i * 3 + 1] = cTmp.g;
+        colors[i * 3 + 2] = cTmp.b;
+      }
+      skyGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false });
+      return new THREE.Mesh(skyGeo, skyMat);
+    }
+    const skyDome = buildSkyDome();
+    scene.add(skyDome);
+
+    // Lighting: warm golden afternoon Baltic sun + cool sky hemisphere bounce
+    const hemiLight = new THREE.HemisphereLight("#d8ecff", "#7f7a6d", 0.92);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight("#fff3dc", 2.15);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.near = 10;
+    sunLight.shadow.camera.far = 700;
+    const dShadow = 210;
+    sunLight.shadow.camera.left = -dShadow;
+    sunLight.shadow.camera.right = dShadow;
+    sunLight.shadow.camera.top = dShadow;
+    sunLight.shadow.camera.bottom = -dShadow;
+    sunLight.shadow.bias = -0.00045;
+    sunLight.shadow.normalBias = 0.04;
+    scene.add(sunLight);
+    scene.add(sunLight.target);
+    const SUN_OFFSET = new THREE.Vector3(165, 225, -135);
+
+    // OrbitControls (only active in Orbit mode)
+    const orbitControls = new OrbitControls(camera, canvas);
+    orbitControls.enableDamping = true;
+    orbitControls.dampingFactor = 0.07;
+    orbitControls.maxPolarAngle = Math.PI * 0.485;
+    orbitControls.minDistance = 8;
+    orbitControls.maxDistance = 1200;
+    orbitControls.enabled = false;
+
+    // Runtime state
+    const app = {
+      ready: false,
+      manifest: null,
+      originEN: [582554.531, 6062143.97],
+      originLas07: 100.0,
+      worldBounds: { minX: -740, maxX: 640, minZ: -840, maxZ: 630 },
+      mode: "walk", // "walk" | "tram" | "orbit"
+      tramCamera: "cab", // "cab" | "passenger" | "chase"
+      player: {
+        x: -44,
+        y: -3.7,
+        z: -234,
+        vy: 0,
+        yaw: 0.25,
+        pitch: -0.06,
+        surface: SURFACE_BRIDGE,
+        grounded: true,
+      },
+      sampleTerrainY: null,
+      sampleBridgeY: null,
+      sampleWaterY: null,
+      isBridgeApproach: null,
+      wallIndex: null,
+      wallSegmentCount: 0,
+      track: null,
+      tramSim: null,
+      tramModel: null,
+      tramInfraGroup: null,
+      waterTex: null,
+      buildingsRoot: null,
+      facadeLib: null,
+      audioCtx: null,
+      plainBuildingMat: new THREE.MeshStandardMaterial({ color: "#cbd5e1", roughness: 0.88, metalness: 0.04 }),
+      originalBuildingMats: new Map(),
+      landmarkCycleIdx: 0,
+    };
+
+    // Build exact O(1) bilinear height grid directly from terrain.glb's regular 4 m vertex grid
+    function extractTerrainGridFromGltf(terrainRoot, gridSpacingM = 4.0) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      const meshes = [];
+      terrainRoot.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+        obj.updateWorldMatrix(true, false);
+        meshes.push(obj);
+        const pos = obj.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const z = pos.getZ(i);
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
+      });
+
+      const nx = Math.round((maxX - minX) / gridSpacingM) + 1;
+      const nz = Math.round((maxZ - minZ) / gridSpacingM) + 1;
+      const heights = new Float32Array(nx * nz);
+      heights.fill(NaN);
+
+      for (const obj of meshes) {
+        const pos = obj.geometry.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const ix = Math.round((pos.getX(i) - minX) / gridSpacingM);
+          const iz = Math.round((pos.getZ(i) - minZ) / gridSpacingM);
+          if (ix >= 0 && ix < nx && iz >= 0 && iz < nz) {
+            heights[iz * nx + ix] = pos.getY(i);
+          }
+        }
+      }
+
+      return {
+        sampler: createTerrainGridSampler({ heights, minX, minZ, step: gridSpacingM, nx, nz }),
+        bounds: { minX: minX + 4, maxX: maxX - 4, minZ: minZ + 4, maxZ: maxZ - 4 },
+      };
+    }
+
+    // Fast downward raycast sampler against a small mesh (zaliasis_tiltas_deck or neris_water_surface)
+    function createDownwardMeshSampler(mesh) {
+      if (!mesh) return () => null;
+      mesh.updateWorldMatrix(true, false);
+      mesh.geometry.computeBoundingBox();
+      const bb = mesh.geometry.boundingBox.clone();
+      const raycaster = new THREE.Raycaster();
+      const origin = new THREE.Vector3();
+      const down = new THREE.Vector3(0, -1, 0);
+
+      return function sampleMeshY(x, z) {
+        if (x < bb.min.x - 0.1 || x > bb.max.x + 0.1 || z < bb.min.z - 0.1 || z > bb.max.z + 0.1) {
+          return null;
+        }
+        origin.set(x, bb.max.y + 5.0, z);
+        raycaster.set(origin, down);
+        const hits = raycaster.intersectObject(mesh, false);
+        return hits.length > 0 ? hits[0].point.y : null;
+      };
+    }
+
+    function playTramBell() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!app.audioCtx) app.audioCtx = new AudioCtx();
+        if (app.audioCtx.state === "suspended") app.audioCtx.resume();
+        const ctx = app.audioCtx;
+        const now = ctx.currentTime;
+        for (const strike of [0, 0.24]) {
+          for (const [freq, gainVal] of [[1180, 0.14], [2360, 0.06], [3520, 0.03]]) {
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(freq, now + strike);
+            g.gain.setValueAtTime(gainVal, now + strike);
+            g.gain.exponentialRampToValueAtTime(0.0005, now + strike + 0.55);
+            osc.connect(g).connect(ctx.destination);
+            osc.start(now + strike);
+            osc.stop(now + strike + 0.58);
+          }
+        }
+      } catch {
+        // Ignore audio policy restrictions
+      }
+    }
+
+    function exitTramToWalk() {
+      if (!app.ready || !app.track || !app.tramSim) {
+        setMode("walk");
+        return;
+      }
+      const p = sampleTrackAtDistance(app.track, app.tramSim.state.s);
+      const hLen = Math.max(1e-6, Math.hypot(p.tx, p.tz));
+      const rx = -p.tz / hLen;
+      const rz = p.tx / hLen;
+      const rawX = p.x + rx * 2.8;
+      const rawZ = p.z + rz * 2.8;
+      const by = app.sampleBridgeY ? app.sampleBridgeY(rawX, rawZ) : null;
+      const ty = app.sampleTerrainY ? app.sampleTerrainY(rawX, rawZ) : p.y;
+      const nextSurface = p.isBridge && by !== null ? SURFACE_BRIDGE : SURFACE_TERRAIN;
+      const nextY = nextSurface === SURFACE_BRIDGE ? by : (ty ?? p.y);
+      const safe = resolveWallSegmentCollision(rawX, rawZ, nextY, app.wallIndex);
+      app.player.x = safe.x;
+      app.player.z = safe.z;
+      app.player.surface = nextSurface;
+      app.player.y = nextY;
+      app.player.vy = 0;
+      app.player.grounded = true;
+      setMode("walk");
+    }
+
+    // Mode & Landmark helpers
+    function setMode(nextMode) {
+      app.mode = nextMode;
+      orbitControls.enabled = nextMode === "orbit";
+      tramControlsBox.hidden = nextMode !== "tram";
+      document.querySelectorAll("[data-mode]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.mode === nextMode);
+      });
+      if (nextMode === "orbit") {
+        const t = new THREE.Vector3(app.player.x, app.player.y + 2, app.player.z);
+        orbitControls.target.copy(t);
+        camera.position.set(t.x - 115, t.y + 92, t.z + 115);
+        orbitControls.update();
+        controlsHint.textContent = "Orbit Drone · Drag to rotate · Right-drag pan · Scroll zoom · 1 Walk · 2 Ride Tram";
+      } else if (nextMode === "tram") {
+        controlsHint.textContent = "Simulated Tram · W/S drive (Manual) · Space brake · B bell · E exit to walk";
+      } else {
+        controlsHint.textContent = "WASD walk · Shift sprint · Drag to look · E board tram · 1/2/3 switch mode";
+      }
+      document.getElementById("btn-quick-board").textContent = nextMode === "tram" ? "Exit" : "Ride";
+      document.getElementById("btn-mob-ride").textContent = nextMode === "tram" ? "Exit Tram" : "Ride Tram";
+    }
+
+    function setTramCamera(camMode) {
+      app.tramCamera = camMode;
+      document.querySelectorAll("[data-tram-cam]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.tramCam === camMode);
+      });
+    }
+
+    function teleportToLandmark(id) {
+      const lm = VILNIUS_LANDMARKS.find((item) => item.id === id);
+      if (!lm) return false;
+      const xz = epsg3346ToGltfXZ(lm.e, lm.n, app.originEN);
+      const bridgeY = app.sampleBridgeY ? app.sampleBridgeY(xz.x, xz.z) : null;
+      const terrainY = app.sampleTerrainY ? app.sampleTerrainY(xz.x, xz.z) : 0;
+
+      if (lm.preferBridge && bridgeY !== null) {
+        app.player.surface = SURFACE_BRIDGE;
+        app.player.y = bridgeY;
+      } else {
+        app.player.surface = SURFACE_TERRAIN;
+        app.player.y = terrainY !== null ? terrainY : 0;
+      }
+      const safe = resolveWallSegmentCollision(xz.x, xz.z, app.player.y, app.wallIndex);
+      app.player.x = safe.x;
+      app.player.z = safe.z;
+      app.player.vy = 0;
+      app.player.grounded = true;
+      app.player.yaw = THREE.MathUtils.degToRad(lm.yawDeg);
+      app.player.pitch = THREE.MathUtils.degToRad(lm.pitchDeg);
+      setMode("walk");
+      return true;
+    }
+
+    function setOverviewCamera() {
+      setMode("orbit");
+      orbitControls.target.set(85, -2, 20);
+      camera.position.set(-280, 265, -420);
+      orbitControls.update();
+    }
+
+    // Wire UI buttons
+    const landmarkBox = document.getElementById("landmark-buttons");
+    for (const lm of VILNIUS_LANDMARKS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip-btn";
+      btn.textContent = lm.label;
+      btn.title = lm.note;
+      btn.addEventListener("click", () => teleportToLandmark(lm.id));
+      landmarkBox.appendChild(btn);
+    }
+    const overviewBtn = document.createElement("button");
+    overviewBtn.type = "button";
+    overviewBtn.className = "chip-btn";
+    overviewBtn.textContent = "City Overview";
+    overviewBtn.addEventListener("click", setOverviewCamera);
+    landmarkBox.appendChild(overviewBtn);
+
+    document.querySelectorAll("[data-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => setMode(btn.dataset.mode));
+    });
+    document.querySelectorAll("[data-tram-cam]").forEach((btn) => {
+      btn.addEventListener("click", () => setTramCamera(btn.dataset.tramCam));
+    });
+    document.querySelectorAll("[data-tram-drive]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!app.tramSim) return;
+        app.tramSim.state.mode = btn.dataset.tramDrive;
+        document.querySelectorAll("[data-tram-drive]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.tramDrive === app.tramSim.state.mode);
+        });
+      });
+    });
+    document.getElementById("btn-bell").addEventListener("click", (ev) => {
+      playTramBell();
+      ev.currentTarget.blur();
+    });
+    document.getElementById("btn-quick-board").addEventListener("click", (ev) => {
+      if (app.mode === "tram") exitTramToWalk();
+      else setMode("tram");
+      ev.currentTarget.blur();
+    });
+    document.getElementById("btn-mob-ride").addEventListener("click", (ev) => {
+      if (app.mode === "tram") exitTramToWalk();
+      else setMode("tram");
+      ev.currentTarget.blur();
+    });
+    document.getElementById("btn-mob-next").addEventListener("click", (ev) => {
+      app.landmarkCycleIdx = (app.landmarkCycleIdx + 1) % VILNIUS_LANDMARKS.length;
+      teleportToLandmark(VILNIUS_LANDMARKS[app.landmarkCycleIdx].id);
+      ev.currentTarget.blur();
+    });
+
+    // Blur HUD buttons/checkboxes after interaction so Space/WASD always drive navigation
+    hudPanel.addEventListener("click", (ev) => {
+      if (ev.target instanceof HTMLButtonElement) ev.target.blur();
+    });
+    hudPanel.addEventListener("change", (ev) => {
+      if (ev.target instanceof HTMLInputElement) ev.target.blur();
+    });
+
+    document.getElementById("chk-tram-overlay").addEventListener("change", (ev) => {
+      const visible = ev.target.checked;
+      if (app.tramInfraGroup) app.tramInfraGroup.visible = visible;
+      if (app.tramModel) app.tramModel.root.visible = visible;
+      document.getElementById("tram-hud").hidden = !visible;
+      if (!visible && app.mode === "tram") setMode("walk");
+    });
+
+    document.getElementById("chk-facades").addEventListener("change", (ev) => {
+      if (!app.buildingsRoot) return;
+      const useProcedural = ev.target.checked;
+      app.buildingsRoot.traverse((obj) => {
+        if (!obj.isMesh) return;
+        if (useProcedural) {
+          const mat = app.originalBuildingMats.get(obj.uuid);
+          if (mat) obj.material = mat;
+        } else {
+          obj.material = app.plainBuildingMat;
+        }
+      });
+    });
+
+    // Keyboard & Drag Look + Touch Joystick Input
+    const keys = new Set();
+    window.addEventListener("blur", () => keys.clear());
+    window.addEventListener("keydown", (ev) => {
+      if (ev.target && ["TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
+      if (ev.target && ev.target.tagName === "INPUT" && ev.target.type !== "checkbox") return;
+      if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(ev.code)) {
+        ev.preventDefault();
+      }
+      keys.add(ev.code);
+      if (!app.ready) return;
+      if (ev.code === "Digit1") setMode("walk");
+      else if (ev.code === "Digit2") setMode("tram");
+      else if (ev.code === "Digit3") setMode("orbit");
+      else if (ev.code === "KeyE") {
+        if (app.mode === "tram") exitTramToWalk();
+        else setMode("tram");
+      } else if (ev.code === "KeyB") {
+        playTramBell();
+      } else if (ev.code === "Space" && app.mode === "walk" && app.player.grounded) {
+        app.player.vy = 5.2;
+        app.player.grounded = false;
+      }
+    });
+    window.addEventListener("keyup", (ev) => keys.delete(ev.code));
+
+    let draggingLook = false;
+    let lastPtrX = 0;
+    let lastPtrY = 0;
+    let activeLookPointerId = null;
+
+    canvas.addEventListener("pointerdown", (ev) => {
+      if (app.mode !== "walk") return;
+      draggingLook = true;
+      activeLookPointerId = ev.pointerId;
+      lastPtrX = ev.clientX;
+      lastPtrY = ev.clientY;
+    });
+    window.addEventListener("pointermove", (ev) => {
+      if (app.mode !== "walk" || !draggingLook || ev.pointerId !== activeLookPointerId) return;
+      const dx = ev.clientX - lastPtrX;
+      const dy = ev.clientY - lastPtrY;
+      lastPtrX = ev.clientX;
+      lastPtrY = ev.clientY;
+      app.player.yaw -= dx * 0.0042;
+      app.player.pitch = Math.max(-1.25, Math.min(1.25, app.player.pitch - dy * 0.0042));
+    });
+    window.addEventListener("pointerup", (ev) => {
+      if (ev.pointerId === activeLookPointerId) {
+        draggingLook = false;
+        activeLookPointerId = null;
+      }
+    });
+
+    // Virtual touch joystick
+    const touchState = { active: false, id: null, x: 0, y: 0 };
+    const touchPad = document.getElementById("touch-pad");
+    const touchKnob = document.getElementById("touch-knob");
+    function updateTouchKnob(clientX, clientY) {
+      const rect = touchPad.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const maxR = rect.width * 0.38;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const d = Math.hypot(dx, dy);
+      if (d > maxR) {
+        dx = (dx / d) * maxR;
+        dy = (dy / d) * maxR;
+      }
+      touchState.x = dx / maxR;
+      touchState.y = dy / maxR;
+      touchKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+    }
+    touchPad.addEventListener("pointerdown", (ev) => {
+      ev.stopPropagation();
+      touchState.active = true;
+      touchState.id = ev.pointerId;
+      touchPad.setPointerCapture(ev.pointerId);
+      updateTouchKnob(ev.clientX, ev.clientY);
+    });
+    touchPad.addEventListener("pointermove", (ev) => {
+      if (!touchState.active || ev.pointerId !== touchState.id) return;
+      ev.stopPropagation();
+      updateTouchKnob(ev.clientX, ev.clientY);
+    });
+    const resetTouch = (ev) => {
+      if (!touchState.active || ev.pointerId !== touchState.id) return;
+      touchState.active = false;
+      touchState.id = null;
+      touchState.x = 0;
+      touchState.y = 0;
+      touchKnob.style.transform = "translate(0px, 0px)";
+    };
+    touchPad.addEventListener("pointerup", resetTouch);
+    touchPad.addEventListener("pointercancel", resetTouch);
+
+    function showLoadError(title, detail, showBuildHint = true) {
+      app.ready = false;
+      statusOverlay.hidden = false;
+      statusTitle.textContent = title;
+      statusDesc.textContent = detail;
+      progressFill.style.width = "0%";
+      const hintCode = showBuildHint
+        ? `<code>.venv/bin/python -m pipeline.build_open_city_dataset\n.venv/bin/python -m pipeline.serve_viewer --port 8787</code>`
+        : "";
+      statusExtra.innerHTML =
+        `${hintCode}<div class="nav-links" style="margin-top:10px;border:none;padding:0;">` +
+        `<a href="index.html">← Back to MapLibre 3D Map</a>` +
+        `<a href="spz.html">Open .spz Viewer ↗</a></div>`;
+    }
+
+    async function fetchStrictJson(url, assetLabel) {
+      const resp = await fetch(url, { cache: "no-store" });
+      if (!resp.ok) {
+        throw new Error(`${assetLabel} failed with HTTP ${resp.status}`);
+      }
+      try {
+        return await resp.json();
+      } catch (err) {
+        throw new Error(`${assetLabel} is not valid JSON (${err.message})`);
+      }
+    }
+
+    // Load the canonical open_city_v1 dataset with full fail-closed asset error reporting
+    async function loadOpenCityDataset() {
+      const base = resolveAssetBaseUrl();
+      progressFill.style.width = "14%";
+
+      let manifest;
+      try {
+        manifest = await fetchStrictJson(`${base}/dataset_manifest.json`, "dataset_manifest.json");
+      } catch (err) {
+        showLoadError(
+          "Local open_city_v1 dataset not mounted",
+          `Could not load ${base}/dataset_manifest.json (${err.message}). Built GLB city packs are gitignored locally; generate them once and run serve_viewer:`,
+          true,
+        );
+        return;
+      }
+
+      if (
+        !manifest ||
+        !Array.isArray(manifest.coordinate_system?.origin_epsg3346_en) ||
+        manifest.coordinate_system.origin_epsg3346_en.length !== 2 ||
+        !Number.isFinite(manifest.coordinate_system?.origin_las07_m) ||
+        !manifest.assets?.terrain_glb?.path ||
+        !manifest.assets?.buildings_glb?.path ||
+        !manifest.assets?.water_bridge_glb?.path ||
+        !manifest.assets?.buildings_index_json?.path
+      ) {
+        showLoadError(
+          "Invalid open_city_v1 dataset manifest",
+          "dataset_manifest.json is missing required coordinate_system or assets entries.",
+          true,
+        );
+        return;
+      }
+
+      app.manifest = manifest;
+      app.originEN = manifest.coordinate_system.origin_epsg3346_en;
+      app.originLas07 = manifest.coordinate_system.origin_las07_m;
+
+      const loader = new GLTFLoader();
+      const loadGlb = (rel) =>
+        new Promise((resolve, reject) => {
+          loader.load(
+            `${base}/${rel}`,
+            resolve,
+            undefined,
+            (err) => reject(new Error(`${rel} failed to load (${err?.message || "network/parse error"})`)),
+          );
+        });
+
+      statusDesc.textContent = "Loading LAS07 terrain, 995 LoD2.2 buildings, and Žaliasis tiltas…";
+      progressFill.style.width = "35%";
+
+      let terrainGltf, buildingsGltf, waterBridgeGltf, buildingsIdx;
+      try {
+        [terrainGltf, buildingsGltf, waterBridgeGltf, buildingsIdx] = await Promise.all([
+          loadGlb(manifest.assets.terrain_glb.path),
+          loadGlb(manifest.assets.buildings_glb.path),
+          loadGlb(manifest.assets.water_bridge_glb.path),
+          fetchStrictJson(
+            `${base}/${manifest.assets.buildings_index_json.path}`,
+            manifest.assets.buildings_index_json.path,
+          ),
+        ]);
+        if (!buildingsIdx || !Array.isArray(buildingsIdx.buildings)) {
+          throw new Error(`${manifest.assets.buildings_index_json.path} missing required 'buildings' array`);
+        }
+      } catch (err) {
+        showLoadError(
+          "Failed to load Open Vilnius 3D asset",
+          `${err.message}. Verify all required open_city_v1 assets exist under ${base} or rebuild them locally:`,
+          true,
+        );
+        return;
+      }
+
+      progressFill.style.width = "76%";
+      statusDesc.textContent = "Applying world-metre facade shaders & building wall-segment collision index…";
+
+      // 1. Terrain
+      const terrainRoot = terrainGltf.scene;
+      enhanceTerrainMeshes(terrainRoot, { waterApproxY: 87.0 - app.originLas07 });
+      scene.add(terrainRoot);
+      const gridInfo = extractTerrainGridFromGltf(terrainRoot, manifest.assets.terrain_glb.grid_spacing_m || 4.0);
+      app.sampleTerrainY = gridInfo.sampler;
+      app.worldBounds = gridInfo.bounds;
+
+      // 2. Water & Žaliasis tiltas bridge + explicit north/south bridge approach zones
+      const wbRoot = waterBridgeGltf.scene;
+      const wbRefs = enhanceWaterBridgeMeshes(wbRoot);
+      app.waterTex = wbRefs.waterTex;
+      scene.add(wbRoot);
+      app.sampleBridgeY = createDownwardMeshSampler(wbRefs.deckMesh);
+      app.sampleWaterY = createDownwardMeshSampler(wbRefs.waterMesh);
+
+      if (wbRefs.deckMesh?.geometry?.attributes?.position) {
+        const pos = wbRefs.deckMesh.geometry.attributes.position;
+        let minZ = Infinity, maxZ = -Infinity;
+        for (let i = 0; i < pos.count; i++) {
+          const z = pos.getZ(i);
+          if (z < minZ) minZ = z;
+          if (z > maxZ) maxZ = z;
+        }
+        let nSumX = 0, nSumZ = 0, nCnt = 0;
+        let sSumX = 0, sSumZ = 0, sCnt = 0;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i);
+          const z = pos.getZ(i);
+          if (z <= minZ + 6.0) { nSumX += x; nSumZ += z; nCnt++; }
+          if (z >= maxZ - 6.0) { sSumX += x; sSumZ += z; sCnt++; }
+        }
+        const approaches = [];
+        if (nCnt > 0) approaches.push({ x: nSumX / nCnt, z: nSumZ / nCnt });
+        if (sCnt > 0) approaches.push({ x: sSumX / sCnt, z: sSumZ / sCnt });
+        if (approaches.length > 0) {
+          app.isBridgeApproach = createBridgeApproachPredicate(approaches, 20.0);
+        }
+      }
+
+      // 3. Buildings with procedural world-metre PBR materials + exact wall-segment spatial collision index
+      const buildingsRoot = buildingsGltf.scene;
+      const wallBuffers = [];
+      buildingsRoot.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+        const matName = (obj.material?.name || obj.name || "").toLowerCase();
+        wallBuffers.push({
+          positions: obj.geometry.attributes.position.array,
+          indices: obj.geometry.index ? obj.geometry.index.array : null,
+          isRoof: matName.includes("roof"),
+        });
+      });
+      const wallSegments = extractWallSegmentsFromMeshes(wallBuffers);
+      app.wallIndex = buildWallSegmentSpatialIndex(wallSegments, 24);
+      app.wallSegmentCount = wallSegments.length;
+
+      app.facadeLib = createBuildingMaterialLibrary();
+      applyBuildingFacadeMaterials(buildingsRoot, app.facadeLib);
+      buildingsRoot.traverse((obj) => {
+        if (obj.isMesh) app.originalBuildingMats.set(obj.uuid, obj.material);
+      });
+      app.buildingsRoot = buildingsRoot;
+      scene.add(buildingsRoot);
+
+      document.getElementById("tel-bldg").textContent = String(buildingsIdx.building_count ?? buildingsIdx.buildings.length);
+
+      // 4. Simulated Žaliasis tiltas → Katedra tram corridor & 3-section articulated tram
+      const sampleRailSurfaceY = (x, z, preferBridge) => {
+        if (preferBridge) {
+          const by = app.sampleBridgeY(x, z);
+          if (by !== null) return by;
+        }
+        const ty = app.sampleTerrainY(x, z);
+        if (ty !== null) return ty;
+        return app.sampleBridgeY(x, z) ?? 0;
+      };
+      app.track = buildTramTrack(app.originEN, sampleRailSurfaceY, { spacingM: 1.5, railHeightOffsetM: 0.04 });
+      app.tramInfraGroup = buildTramInfrastructureGroup(app.track, {
+        sampleTerrainY: app.sampleTerrainY,
+        wallIndex: app.wallIndex,
+      });
+      scene.add(app.tramInfraGroup);
+
+      app.tramModel = createArticulatedTram();
+      scene.add(app.tramModel.root);
+      app.tramSim = createTramSimulation(app.track, { initialS: 145, cruiseSpeedMs: 9.2 });
+
+      // Start on Žaliasis tiltas east sidewalk looking north as the simulated tram glides across the bridge
+      teleportToLandmark("zaliasis_bridge");
+
+      progressFill.style.width = "100%";
+      app.ready = true;
+      statusOverlay.hidden = true;
+    }
+
+    // Main animation loop (pauses cleanly when page is hidden)
+    let lastTimeMs = performance.now();
+    const _lookTarget = new THREE.Vector3();
+    let telemetryAccum = 0;
+
+    function tick(nowMs) {
+      requestAnimationFrame(tick);
+      if (document.hidden) {
+        lastTimeMs = nowMs;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastTimeMs) / 1000));
+      lastTimeMs = nowMs;
+
+      if (!app.ready) return;
+
+      // Subtle Neris river shimmer
+      if (app.waterTex) {
+        app.waterTex.offset.x = (app.waterTex.offset.x + dt * 0.018) % 1;
+        app.waterTex.offset.y = (app.waterTex.offset.y + dt * 0.011) % 1;
+      }
+
+      // Advance simulated tram
+      let throttle = 0;
+      let brake = false;
+      if (app.mode === "tram" && app.tramSim.state.mode === "manual") {
+        if (keys.has("KeyW") || keys.has("ArrowUp")) throttle += 1;
+        if (keys.has("KeyS") || keys.has("ArrowDown")) throttle -= 1;
+        if (touchState.active) throttle -= touchState.y;
+        brake = keys.has("Space");
+      }
+      app.tramSim.step(dt, { throttle, brake });
+      const tramPose = app.tramModel.updatePose(app.track, app.tramSim.state.s, app.tramSim.state.direction);
+
+      // Update camera / player based on active mode
+      if (app.mode === "walk") {
+        let forwardInput = 0;
+        let rightInput = 0;
+        if (keys.has("KeyW") || keys.has("ArrowUp")) forwardInput += 1;
+        if (keys.has("KeyS") || keys.has("ArrowDown")) forwardInput -= 1;
+        if (keys.has("KeyD") || keys.has("ArrowRight")) rightInput += 1;
+        if (keys.has("KeyA") || keys.has("ArrowLeft")) rightInput -= 1;
+        if (touchState.active) {
+          forwardInput -= touchState.y;
+          rightInput += touchState.x;
+        }
+
+        const mag = Math.hypot(forwardInput, rightInput);
+        if (mag > 0.04) {
+          const norm = Math.min(1, mag) / mag;
+          const speed = (keys.has("ShiftLeft") || keys.has("ShiftRight")) ? SPRINT_SPEED_MS : WALK_SPEED_MS;
+          const f = forwardInput * norm * speed * dt;
+          const r = rightInput * norm * speed * dt;
+
+          // Forward direction from yaw: (-sin(yaw), 0, -cos(yaw)), Right: (cos(yaw), 0, -sin(yaw))
+          const sinY = Math.sin(app.player.yaw);
+          const cosY = Math.cos(app.player.yaw);
+          const dx = -sinY * f + cosY * r;
+          const dz = -cosY * f - sinY * r;
+
+          const stepRes = stepConnectedWalk(app.player, dx, dz, {
+            sampleTerrainY: app.sampleTerrainY,
+            sampleBridgeY: app.sampleBridgeY,
+            sampleWaterY: app.sampleWaterY,
+            isBridgeApproach: app.isBridgeApproach,
+            wallIndex: app.wallIndex,
+            worldBounds: app.worldBounds,
+          });
+          app.player.x = stepRes.x;
+          app.player.z = stepRes.z;
+          app.player.surface = stepRes.surface;
+          if (app.player.grounded) {
+            app.player.y = stepRes.y;
+          }
+        }
+
+        // Simple hop physics
+        if (!app.player.grounded) {
+          app.player.vy -= 14.5 * dt;
+          app.player.y += app.player.vy * dt;
+          const floorY =
+            app.player.surface === SURFACE_BRIDGE
+              ? (app.sampleBridgeY(app.player.x, app.player.z) ?? app.player.y)
+              : (app.sampleTerrainY(app.player.x, app.player.z) ?? app.player.y);
+          if (app.player.y <= floorY) {
+            app.player.y = floorY;
+            app.player.vy = 0;
+            app.player.grounded = true;
+          }
+        }
+
+        camera.position.set(app.player.x, app.player.y + EYE_HEIGHT_M, app.player.z);
+        camera.rotation.order = "YXZ";
+        camera.rotation.y = app.player.yaw;
+        camera.rotation.x = app.player.pitch;
+        camera.rotation.z = 0;
+      } else if (app.mode === "tram") {
+        const dir = app.tramSim.state.direction;
+        const lead = tramPose.leadPose;
+        const center = tramPose.centerPose;
+        const fwdX = lead.tx * dir;
+        const fwdY = lead.ty * dir;
+        const fwdZ = lead.tz * dir;
+        const hLen = Math.max(1e-6, Math.hypot(fwdX, fwdZ));
+        const rightX = -fwdZ / hLen;
+        const rightZ = fwdX / hLen;
+
+        if (app.tramCamera === "cab") {
+          camera.position.set(lead.x + fwdX * 3.85, lead.y + 2.38, lead.z + fwdZ * 3.85);
+          _lookTarget.set(lead.x + fwdX * 26.0, lead.y + 1.85 + fwdY * 22.0, lead.z + fwdZ * 26.0);
+        } else if (app.tramCamera === "passenger") {
+          camera.position.set(center.x + rightX * 1.15, center.y + 2.05, center.z + rightZ * 1.15);
+          _lookTarget.set(center.x + rightX * 22 + fwdX * 14, center.y + 2.1, center.z + rightZ * 22 + fwdZ * 14);
+        } else {
+          // Chase camera gliding smoothly behind & above articulated tram
+          camera.position.set(center.x - fwdX * 21.5 + rightX * 4.2, center.y + 9.2, center.z - fwdZ * 21.5 + rightZ * 4.2);
+          _lookTarget.set(center.x + fwdX * 8.0, center.y + 2.4, center.z + fwdZ * 8.0);
+        }
+        camera.lookAt(_lookTarget);
+      } else {
+        orbitControls.update();
+      }
+
+      // Keep crisp shadows & sky dome centered near active viewer focus
+      const focusX = app.mode === "tram" ? tramPose.centerPose.x : camera.position.x;
+      const focusY = app.mode === "tram" ? tramPose.centerPose.y : Math.min(camera.position.y, 40);
+      const focusZ = app.mode === "tram" ? tramPose.centerPose.z : camera.position.z;
+      sunLight.target.position.set(focusX, focusY, focusZ);
+      sunLight.position.set(focusX + SUN_OFFSET.x, focusY + SUN_OFFSET.y, focusZ + SUN_OFFSET.z);
+      skyDome.position.set(camera.position.x, 0, camera.position.z);
+
+      // Update lightweight telemetry at 5 Hz
+      telemetryAccum += dt;
+      if (telemetryAccum >= 0.2) {
+        telemetryAccum = 0;
+        const speedKmh = Math.round(Math.abs(app.tramSim.state.speed) * 3.6);
+        const las07 = (app.originLas07 + (app.mode === "tram" ? tramPose.centerPose.y : app.player.y)).toFixed(1);
+        document.getElementById("tel-surface").textContent =
+          app.mode === "tram" ? (tramPose.centerPose.isBridge ? "tram_bridge" : "tram_rail") : app.player.surface;
+        document.getElementById("tel-las07").textContent = `${las07} m`;
+        document.getElementById("tel-speed").textContent = `${speedKmh} km/h`;
+
+        const st = app.tramSim.state;
+        const dirLabel = st.direction >= 0 ? "→ Katedra" : "→ Žaliasis tiltas";
+        document.getElementById("tram-next-stop").textContent = `Next: ${st.nextStopName}`;
+        document.getElementById("tram-status-line").textContent =
+          st.dwellTimer > 0
+            ? `Boarding · ${dirLabel} (simulated)`
+            : `${speedKmh} km/h · ${st.nextStopDistM} m · ${dirLabel}`;
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Deterministic debug / verification handle
+    window.__OPEN_CITY_DEBUG__ = {
+      getState: () => ({
+        ready: app.ready,
+        mode: app.mode,
+        tramCamera: app.tramCamera,
+        wallSegmentCount: app.wallSegmentCount,
+        player: { ...app.player, las07_m: Number((app.originLas07 + app.player.y).toFixed(2)) },
+        tram: app.tramSim ? { ...app.tramSim.state, trackLengthM: Number(app.track.totalLengthM.toFixed(1)) } : null,
+        cameraPos: camera.position.toArray().map((n) => Number(n.toFixed(2))),
+        hudCollapsed: hudPanel.classList.contains("is-collapsed"),
+      }),
+      teleportToLandmark,
+      setOverviewCamera,
+      setMode,
+      exitTramToWalk,
+      setTramCamera,
+      setHudCollapsed,
+      setTramDistance: (s) => {
+        if (!app.tramSim) return false;
+        app.tramSim.state.s = Math.max(app.tramSim.minS, Math.min(app.tramSim.maxS, s));
+        app.tramSim.state.dwellTimer = 0;
+        app.tramModel.updatePose(app.track, app.tramSim.state.s, app.tramSim.state.direction);
+        return true;
+      },
+      walkStep: (dx, dz) => {
+        const res = stepConnectedWalk(app.player, dx, dz, {
+          sampleTerrainY: app.sampleTerrainY,
+          sampleBridgeY: app.sampleBridgeY,
+          sampleWaterY: app.sampleWaterY,
+          isBridgeApproach: app.isBridgeApproach,
+          wallIndex: app.wallIndex,
+          worldBounds: app.worldBounds,
+        });
+        app.player.x = res.x;
+        app.player.z = res.z;
+        app.player.y = res.y;
+        app.player.surface = res.surface;
+        return res;
+      },
+      auditTrackWallCollisions: () => {
+        if (!app.track || !app.wallIndex) return null;
+        let collisions = 0;
+        for (const p of app.track.samples) {
+          const c = resolveWallSegmentCollision(p.x, p.z, p.y, app.wallIndex);
+          if (c.collided) collisions++;
+        }
+        return { totalSamples: app.track.samples.length, wallCollisions: collisions };
+      },
+      simulateCorridorWalk: (startS, endS, stepM = 1.5) => {
+        if (!app.track || !app.wallIndex) return null;
+        const p0 = sampleTrackAtDistance(app.track, startS);
+        const state = {
+          x: p0.x,
+          z: p0.z,
+          y: p0.isBridge ? (app.sampleBridgeY(p0.x, p0.z) ?? p0.y) : (app.sampleTerrainY(p0.x, p0.z) ?? p0.y),
+          surface: p0.isBridge ? SURFACE_BRIDGE : SURFACE_TERRAIN,
+        };
+        let steps = 0;
+        let blocked = 0;
+        let collided = 0;
+        for (let s = startS + stepM; s <= endS; s += stepM) {
+          const target = sampleTrackAtDistance(app.track, s);
+          const res = stepConnectedWalk(state, target.x - state.x, target.z - state.z, {
+            sampleTerrainY: app.sampleTerrainY,
+            sampleBridgeY: app.sampleBridgeY,
+            sampleWaterY: app.sampleWaterY,
+            isBridgeApproach: app.isBridgeApproach,
+            wallIndex: app.wallIndex,
+            worldBounds: app.worldBounds,
+          });
+          steps++;
+          if (!res.ok) blocked++;
+          if (res.collided) collided++;
+          state.x = res.x;
+          state.z = res.z;
+          state.y = res.y;
+          state.surface = res.surface;
+        }
+        return { steps, blocked, collided, endSurface: state.surface, endX: Number(state.x.toFixed(1)), endZ: Number(state.z.toFixed(1)) };
+      },
+    };
+
+    requestAnimationFrame(tick);
+    loadOpenCityDataset();
+  </script>
+</body>
+</html>

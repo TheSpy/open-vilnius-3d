@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal local HTTP server for open-vilnius-3d/viewer/ with local .spz preview APIs.
+"""Minimal local HTTP server for open-vilnius-3d/viewer/ with local .spz and Open City GLB APIs.
 
 Serves static files from viewer/ and exposes:
   - /api/local-scans              (discovers local gitignored .spz scans under data/raw/drills & data/review_out)
@@ -8,9 +8,12 @@ Serves static files from viewer/ and exposes:
   - /api/spz/<scan_id>.ply        (decoded 3DGS binary PLY bridge)
   - /api/spz/<scan_id>/meta.json  (cloud stats, COLMAP camera framing, and maintainer previews)
   - /api/spz/<scan_id>/previews/<file>.png (maintainer headless-rendered .spz preview images)
+  - /api/open-city/status         (readiness summary of local gitignored open_city_v1 build assets)
+  - /api/open-city/<asset>        (allowlisted local open_city_v1 JSON/GLB files: manifest, terrain, buildings, water/bridge)
 
 Usage:
   .venv/bin/python -m pipeline.serve_viewer --port 8787
+  .venv/bin/python -m pipeline.serve_viewer --port 8787 --open-city-dir data/build/open_city_v1
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,7 +42,74 @@ VIEWER_DIR = ROOT / "viewer"
 SCAN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{3,63}$")
 PNG_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,80}\.png$")
 
+OPEN_CITY_ALLOWED_FILES: dict[str, str] = {
+    "dataset_manifest.json": "application/json; charset=utf-8",
+    "terrain.glb": "model/gltf-binary",
+    "buildings_lod2.glb": "model/gltf-binary",
+    "buildings_index.json": "application/json; charset=utf-8",
+    "vilnius_buildings.city.json": "application/json; charset=utf-8",
+    "water_bridge.glb": "model/gltf-binary",
+}
+OPEN_CITY_REQUIRED_FILES: tuple[str, ...] = (
+    "dataset_manifest.json",
+    "terrain.glb",
+    "buildings_lod2.glb",
+    "buildings_index.json",
+    "water_bridge.glb",
+)
+
 _SPZ_DECODE_CACHE: dict[tuple[str, int], tuple[SpzCloud, bytes | None, bytes | None]] = {}
+
+
+def default_open_city_dir(root: Path = ROOT) -> Path:
+    return (root / "data" / "build" / "open_city_v1").resolve()
+
+
+def resolve_open_city_asset(filename: str, open_city_dir: Path) -> tuple[Path, str] | None:
+    """Safely resolve an allowlisted open_city_v1 asset inside open_city_dir without path or symlink escape."""
+    content_type = OPEN_CITY_ALLOWED_FILES.get(filename)
+    if content_type is None:
+        return None
+    base = open_city_dir.resolve()
+    if not base.is_dir():
+        return None
+    target = (base / filename).resolve()
+    if not target.is_relative_to(base) or not target.is_file():
+        return None
+    return target, content_type
+
+
+def build_open_city_status(open_city_dir: Path) -> dict[str, Any]:
+    """Summarize availability of local gitignored open_city_v1 assets for viewer/city.html."""
+    base = open_city_dir.resolve()
+    present: list[str] = []
+    missing: list[str] = []
+    for fname in OPEN_CITY_ALLOWED_FILES:
+        if resolve_open_city_asset(fname, base) is not None:
+            present.append(fname)
+        else:
+            missing.append(fname)
+    required_missing = [f for f in OPEN_CITY_REQUIRED_FILES if f not in present]
+    out: dict[str, Any] = {
+        "available": len(required_missing) == 0,
+        "base_url": "/api/open-city",
+        "manifest_url": "/api/open-city/dataset_manifest.json",
+        "present_files": present,
+        "missing_files": missing,
+        "required_missing": required_missing,
+    }
+    manifest_resolved = resolve_open_city_asset("dataset_manifest.json", base)
+    if manifest_resolved is not None:
+        try:
+            manifest = json.loads(manifest_resolved[0].read_text(encoding="utf-8"))
+            out["dataset_id"] = manifest.get("dataset_id")
+            out["dataset_version"] = manifest.get("dataset_version")
+            out["tile_id"] = manifest.get("tile_id")
+            out["license"] = manifest.get("license")
+        except Exception:
+            out["available"] = False
+            out["manifest_error"] = "unreadable dataset_manifest.json"
+    return out
 
 
 def resolve_local_scan_paths(scan_id: str, root: Path = ROOT) -> dict[str, Path] | None:
@@ -197,6 +268,12 @@ def build_scan_meta(scan_id: str, root: Path = ROOT) -> dict[str, Any] | None:
 
 class ViewerHandler(SimpleHTTPRequestHandler):
     project_root: Path = ROOT
+    open_city_dir: Path | None = None
+
+    def _effective_open_city_dir(self) -> Path:
+        if self.open_city_dir is not None:
+            return self.open_city_dir
+        return default_open_city_dir(self.project_root)
 
     def _send_bytes(self, body: bytes, content_type: str, status: int = 200) -> None:
         self.send_response(status)
@@ -205,6 +282,19 @@ class ViewerHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_file(self, path: Path, content_type: str) -> None:
+        size = path.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        try:
+            with path.open("rb") as fh:
+                shutil.copyfileobj(fh, self.wfile, length=256 * 1024)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _send_json(self, obj: Any, status: int = 200) -> None:
         body = json.dumps(obj, separators=(",", ":")).encode("utf-8")
@@ -220,8 +310,32 @@ class ViewerHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             return
 
+        if clean_path in ("/city", "/city/"):
+            self.send_response(302)
+            qs = ("?" + self.path.split("?", 1)[1]) if "?" in self.path else ""
+            self.send_header("Location", "/city.html" + qs)
+            self.end_headers()
+            return
+
         if clean_path == "/api/local-scans":
             self._send_json({"scans": list_local_scans(self.project_root)})
+            return
+
+        if clean_path == "/api/open-city/status":
+            self._send_json(build_open_city_status(self._effective_open_city_dir()))
+            return
+
+        if clean_path.startswith("/api/open-city/"):
+            rel = clean_path[len("/api/open-city/") :]
+            if rel not in OPEN_CITY_ALLOWED_FILES:
+                self._send_json({"error": "invalid open-city asset path"}, status=400)
+                return
+            resolved = resolve_open_city_asset(rel, self._effective_open_city_dir())
+            if resolved is None:
+                self._send_json({"error": "open-city asset not found"}, status=404)
+                return
+            asset_path, content_type = resolved
+            self._send_file(asset_path, content_type)
             return
 
         # /api/spz/<scan_id>.(spz|spz3|ply) | /api/spz/<scan_id>/meta.json | /api/spz/<scan_id>/previews/<name>.png
@@ -272,15 +386,49 @@ class ViewerHandler(SimpleHTTPRequestHandler):
         pass
 
 
+def make_viewer_handler(
+    *,
+    viewer_dir: Path = VIEWER_DIR,
+    project_root: Path = ROOT,
+    open_city_dir: Path | None = None,
+):
+    """Build an isolated ViewerHandler factory for CLI or tests without mutating global class state."""
+    bound_root = project_root.resolve()
+    bound_open_city = open_city_dir.resolve() if open_city_dir is not None else default_open_city_dir(bound_root)
+
+    class BoundViewerHandler(ViewerHandler):
+        pass
+
+    BoundViewerHandler.project_root = bound_root
+    BoundViewerHandler.open_city_dir = bound_open_city
+    return partial(BoundViewerHandler, directory=str(viewer_dir.resolve()))
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Serve Open Vilnius 3D MapLibre + SPZ pilot viewer.")
+    ap = argparse.ArgumentParser(description="Serve Open Vilnius 3D MapLibre + SPZ + Open City viewer.")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
+    ap.add_argument(
+        "--open-city-dir",
+        type=Path,
+        default=None,
+        help="Optional directory containing open_city_v1 build assets (default: data/build/open_city_v1).",
+    )
     args = ap.parse_args()
 
-    handler = partial(ViewerHandler, directory=str(VIEWER_DIR))
+    handler = make_viewer_handler(
+        viewer_dir=VIEWER_DIR,
+        project_root=ROOT,
+        open_city_dir=args.open_city_dir,
+    )
     server = ThreadingHTTPServer((args.host, args.port), handler)
-    print(f"Open Vilnius 3D viewer listening at http://{args.host}:{args.port}/ (SPZ route: /spz.html)", flush=True)
+    status = build_open_city_status(args.open_city_dir or default_open_city_dir(ROOT))
+    oc_note = f"open-city={'ready' if status['available'] else 'missing'}"
+    print(
+        f"Open Vilnius 3D viewer listening at http://{args.host}:{args.port}/ "
+        f"(SPZ: /spz.html, City: /city.html, {oc_note})",
+        flush=True,
+    )
     server.serve_forever()
 
 
