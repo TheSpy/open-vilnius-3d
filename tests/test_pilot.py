@@ -2581,6 +2581,10 @@ def test_published_scans_catalog_and_sync_pipeline(tmp_path: Path, monkeypatch: 
     assert "safeHttpsUrl" in spz_html and "download_assets" in spz_html
     assert "handleLoadError" in spz_html and "bootSeq" in spz_html and "setLocalSelectPlaceholder" in spz_html
     assert "Local file (unverified, not uploaded)" in spz_html and "u.searchParams.delete('scan')" in spz_html
+    assert 'id="btn-toggle-hud"' in spz_html and 'id="spz-hud-body"' in spz_html
+    assert "setHudCollapsed(true)" in spz_html and "setHudCollapsed(false)" in spz_html
+    assert "touch-action: none" in spz_html and "(max-width: 900px), (max-height: 560px)" in spz_html
+    assert "THREE.TOUCH.DOLLY_PAN" in spz_html
 
     # 6. Optional path_wgs84 corridor + spz_download_url + fullmatch() hardening + redesigned viewer/index.html UX
     real_cat = strict_json_loads((ROOT / "config" / "published_scans.json").read_text(encoding="utf-8"))
