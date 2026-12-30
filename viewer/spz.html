@@ -58,6 +58,7 @@
     h1 { margin: 0; font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .badge { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(168, 85, 247, 0.18); color: var(--purple); border: 1px solid rgba(168, 85, 247, 0.4); }
     .badge.ok { background: rgba(52, 211, 153, 0.15); color: var(--emerald); border-color: rgba(52, 211, 153, 0.35); }
+    .badge.warn { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); }
     .notice {
       font-size: 11px; line-height: 1.38; color: #cbd5e1;
       background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.32);
@@ -214,7 +215,7 @@
       <a class="top-link" href="./"><span class="top-link-full">← Back to 2.1 km² Pilot Map</span><span class="top-link-short">← Map</span></a>
       <button type="button" class="hud-toggle-btn" id="btn-toggle-hud" aria-expanded="true" aria-controls="spz-hud-body">Hide</button>
     </div>
-    <h1 class="hud-title-row">3DGS .spz Viewer <span class="badge" id="loader-badge">SparkJS</span></h1>
+    <h1 class="hud-title-row">3DGS .spz Viewer <span class="badge" id="loader-badge">SparkJS</span><span class="badge warn" id="quality-badge" hidden>Tier B · Visual preview</span></h1>
     <div id="spz-hud-body">
     <div class="notice" id="viewer-notice">
       <strong>Published &amp; local client-side viewer:</strong> Explore CC BY 4.0 release scans hosted on GitHub Pages or drag-and-drop any local <code>.spz</code> / <code>.ply</code> file directly in your browser — nothing is uploaded.
@@ -315,6 +316,7 @@
       setHudCollapsed(true);
     }
     const loaderBadge = document.getElementById('loader-badge');
+    const qualityBadge = document.getElementById('quality-badge');
     const statusEl = document.getElementById('status');
     const corridorNavGroup = document.getElementById('corridor-nav-group');
     const btnCorridorPrev = document.getElementById('btn-corridor-prev');
@@ -354,6 +356,47 @@
       } catch {
         return '';
       }
+    }
+
+    function resolveQualityInfo(meta) {
+      if (!meta || !meta.published) {
+        return {
+          tier: 'local',
+          status: 'local_unverified',
+          label: 'Local preview',
+          note: 'Local unverified scan — geometry alignment, SHA-256, and GDPR status are not verified.',
+          badgeClass: 'warn',
+        };
+      }
+      if (meta.quality_tier === 'A') {
+        return {
+          tier: 'A',
+          status: 'verified',
+          label: meta.quality_label || 'Tier A · Verified',
+          note: meta.quality_note || 'Geometry alignment and held-out reconstruction quality verified.',
+          badgeClass: 'ok',
+        };
+      }
+      return {
+        tier: 'B',
+        status: 'visual_preview',
+        label: meta.quality_label || 'Tier B · Visual preview',
+        note: meta.quality_note || 'Visual preview only — geometry alignment and held-out quality are not yet verified.',
+        badgeClass: 'warn',
+      };
+    }
+
+    function updateQualityBadge(qInfo) {
+      if (!qualityBadge) return;
+      if (!qInfo) {
+        qualityBadge.hidden = true;
+        return;
+      }
+      qualityBadge.hidden = false;
+      qualityBadge.textContent = qInfo.label;
+      qualityBadge.classList.toggle('ok', qInfo.badgeClass === 'ok');
+      qualityBadge.classList.toggle('warn', qInfo.badgeClass !== 'ok');
+      qualityBadge.title = qInfo.note;
     }
 
     const BASE_LANDSCAPE_VFOV_DEG = 56;
@@ -1014,6 +1057,7 @@
       const msg = err && err.message ? err.message : String(err);
       console.error('[SPZ Viewer] Load failed:', err);
       viewerNotice.classList.remove('ok');
+      updateQualityBadge(null);
       viewerNotice.innerHTML = `<strong>Could not load scan:</strong> ${esc(msg)}. You can still drop any local <code>.spz</code> or <code>.ply</code> file directly into this page — nothing is uploaded.`;
       loaderEl.textContent = `Load error: ${msg} — drop a local .spz / .ply file to inspect`;
       loaderEl.classList.remove('hidden');
@@ -1183,9 +1227,16 @@
         loaderBadge.textContent = usedLoader;
         loaderBadge.classList.add('ok');
 
+        const qInfo = resolveQualityInfo(currentMeta);
+        updateQualityBadge(qInfo);
         if (currentMeta.published) {
-          viewerNotice.classList.add('ok');
-          viewerNotice.innerHTML = `<strong>Published open scan (${esc(currentMeta.license || 'CC-BY-4.0')}):</strong> Synced from GitHub Release <code>${esc(currentMeta.release_tag || 'release')}</code> (build-time SHA-256 verified, maintainer privacy-reviewed). You can also drop any local <code>.spz</code> / <code>.ply</code> file here.`;
+          if (qInfo.tier === 'A') {
+            viewerNotice.classList.add('ok');
+            viewerNotice.innerHTML = `<strong>${esc(qInfo.label)} (${esc(currentMeta.license || 'CC-BY-4.0')}):</strong> Synced from GitHub Release <code>${esc(currentMeta.release_tag || 'release')}</code> (SHA-256, privacy, geometry gate, and held-out quality verified). You can also drop any local <code>.spz</code> / <code>.ply</code> file here.`;
+          } else {
+            viewerNotice.classList.remove('ok');
+            viewerNotice.innerHTML = `<strong>${esc(qInfo.label)} (${esc(currentMeta.license || 'CC-BY-4.0')}):</strong> Demo street scan synced from GitHub Release <code>${esc(currentMeta.release_tag || 'release')}</code> (SHA-256 &amp; privacy verified; ${esc(qInfo.note.replace(/\.$/, ''))}). You can also drop any local <code>.spz</code> / <code>.ply</code> file here.`;
+          }
         } else {
           viewerNotice.classList.remove('ok');
           viewerNotice.innerHTML = `<strong>Local &amp; client-side only:</strong> Inspecting gitignored local drill on <code>localhost</code> or drag-and-drop any <code>.spz</code> / <code>.ply</code> file — nothing is uploaded.`;
@@ -1242,8 +1293,14 @@
         }
 
         // Populate telemetry
+        const qEv = currentMeta.quality_evidence;
+        const heldoutRow = (qEv && typeof qEv === 'object' && Number.isFinite(Number(qEv.heldout_masked_psnr_db)))
+          ? [['Held-out Eval', `${Number(qEv.heldout_masked_psnr_db).toFixed(2)} dB${Number.isFinite(Number(qEv.heldout_masked_ssim)) ? ` · SSIM ${Number(qEv.heldout_masked_ssim).toFixed(3)}` : ''}`]]
+          : [];
         const rows = [
           ['Scan ID', currentMeta.scan_id],
+          ['Quality Tier', qInfo.label],
+          ...heldoutRow,
           ...(currentMeta.corridor_label || currentMeta.corridor_id
             ? [['Corridor', currentMeta.corridor_label || currentMeta.corridor_id]]
             : []),
@@ -1301,6 +1358,8 @@
           horizontalFovDeg: camInfo.horizontalFovDeg,
           walkProgress: Number(walkT.toFixed(4)),
           usedPrefetch,
+          qualityTier: qInfo.tier,
+          qualityStatus: qInfo.status,
         };
       } catch (err) {
         if (delayedLoaderTimer !== null) {
@@ -1492,6 +1551,7 @@
           window.history.replaceState({}, '', u.toString());
         }
         viewerNotice.classList.remove('ok');
+        updateQualityBadge(resolveQualityInfo(null));
         viewerNotice.innerHTML = `<strong>Local file (unverified, not uploaded):</strong> Rendered client-side in WebGL2 only — license, SHA-256 integrity, and GDPR clearance are not verified by Open Vilnius 3D.`;
 
         applyOrientation('colmap');
