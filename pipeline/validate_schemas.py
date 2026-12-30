@@ -166,6 +166,56 @@ def validate_manifest_semantics(data: object, path: Path) -> list[str]:
     return errors
 
 
+def validate_published_open_city_semantics(data: object, path: Path) -> list[str]:
+    """Enforce referential integrity & canonical filename/URL invariants on published_open_city catalogs."""
+    if not isinstance(data, dict):
+        return []
+    errors: list[str] = []
+    expected_filenames = {
+        "dataset_manifest_json": "dataset_manifest.json",
+        "terrain_glb": "terrain.glb",
+        "buildings_glb": "buildings_lod2.glb",
+        "buildings_index_json": "buildings_index.json",
+        "water_bridge_glb": "water_bridge.glb",
+        "buildings_cityjson": "vilnius_buildings.city.json",
+    }
+    releases = data.get("releases")
+    seen_tags: set[str] = set()
+    if isinstance(releases, list):
+        for idx, rel in enumerate(releases):
+            if not isinstance(rel, dict):
+                continue
+            tag = rel.get("release_tag")
+            if isinstance(tag, str):
+                if tag in seen_tags:
+                    errors.append(f"{path}: duplicate release_tag {tag!r} (at releases/{idx}/release_tag)")
+                seen_tags.add(tag)
+                expected_page = f"https://github.com/TheSpy/open-vilnius-3d/releases/tag/{tag}"
+                if rel.get("release_url") != expected_page:
+                    errors.append(
+                        f"{path}: release_url must equal {expected_page!r} (at releases/{idx}/release_url)"
+                    )
+                assets = rel.get("assets")
+                if isinstance(assets, dict):
+                    for key, expected_fn in expected_filenames.items():
+                        ent = assets.get(key)
+                        if not isinstance(ent, dict):
+                            continue
+                        if ent.get("filename") != expected_fn:
+                            errors.append(
+                                f"{path}: assets.{key}.filename must equal {expected_fn!r} (at releases/{idx}/assets/{key}/filename)"
+                            )
+                        expected_url = f"https://github.com/TheSpy/open-vilnius-3d/releases/download/{tag}/{expected_fn}"
+                        if ent.get("url") != expected_url:
+                            errors.append(
+                                f"{path}: assets.{key}.url must equal {expected_url!r} (at releases/{idx}/assets/{key}/url)"
+                            )
+    active = data.get("active_release")
+    if isinstance(active, str) and active not in seen_tags:
+        errors.append(f"{path}: active_release {active!r} does not match any entry in releases (at active_release)")
+    return errors
+
+
 def validate_json_file(path: Path, schema_name: str) -> list[str]:
     v = load_validator(schema_name)
     try:
@@ -178,6 +228,8 @@ def validate_json_file(path: Path, schema_name: str) -> list[str]:
     ]
     if schema_name in ("manifest.schema.json", "dataset_manifest.schema.json"):
         errors.extend(validate_manifest_semantics(data, path))
+    elif schema_name == "published_open_city.schema.json":
+        errors.extend(validate_published_open_city_semantics(data, path))
     return errors
 
 
@@ -210,6 +262,12 @@ def main() -> int:
         default=[],
         help="Open city dataset_manifest.json file(s) to validate.",
     )
+    ap.add_argument(
+        "--published-open-city",
+        action="append",
+        default=[],
+        help="Published open-city release catalog JSON file(s) to validate.",
+    )
     ap.add_argument("--all-examples", action="store_true", help="Validate all files in examples/.")
     args = ap.parse_args()
 
@@ -220,6 +278,7 @@ def main() -> int:
         args.proposal.append(str(ROOT / "examples" / "sample_proposal.json"))
         args.manifest.append(str(ROOT / "examples" / "sample_manifest.json"))
         args.dataset_manifest.append(str(ROOT / "examples" / "sample_dataset_manifest.json"))
+        args.published_open_city.append(str(ROOT / "examples" / "sample_published_open_city.json"))
 
     for p in args.scan:
         errors.extend(validate_json_file(Path(p), "scan.schema.json"))
@@ -231,6 +290,8 @@ def main() -> int:
         errors.extend(validate_json_file(Path(p), "manifest.schema.json"))
     for p in args.dataset_manifest:
         errors.extend(validate_json_file(Path(p), "dataset_manifest.schema.json"))
+    for p in args.published_open_city:
+        errors.extend(validate_json_file(Path(p), "published_open_city.schema.json"))
 
     if errors:
         for err in errors:
@@ -243,6 +304,7 @@ def main() -> int:
         + len(args.proposal)
         + len(args.manifest)
         + len(args.dataset_manifest)
+        + len(args.published_open_city)
     )
     print(f"OK: validated {checked} file(s) with 0 schema errors.")
     return 0
