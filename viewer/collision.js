@@ -253,6 +253,141 @@ export function extractBoxObstaclesFromObject3D(
 }
 
 /**
+ * Extract walkable archway portal bounds (e.g. Vilniaus g. 23 tunnel + courtyard) directly from named
+ * structural meshes in `vilnius_50m_pbr.glb` so 3D geometry and collision bounds share one source of truth.
+ */
+export function extractArchPortalFromObject3D(root, { prefix = 'arch23' } = {}) {
+  if (!root) return null;
+  root.updateMatrixWorld(true);
+  const parts = new Map();
+  const box3 = new THREE.Box3();
+  const wanted = new Set([
+    `${prefix}_wall_n`,
+    `${prefix}_wall_s`,
+    `${prefix}_vault`,
+    `${prefix}_courtyard_back`,
+    `${prefix}_courtyard_wall_n`,
+    `${prefix}_courtyard_wall_s`,
+  ]);
+
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry) return;
+    const nm = wanted.has(obj.name || '')
+      ? obj.name
+      : (obj.parent && wanted.has(obj.parent.name || '') ? obj.parent.name : null);
+    if (!nm) return;
+    box3.setFromObject(obj);
+    if (box3.isEmpty()) return;
+    const prev = parts.get(nm);
+    if (prev) prev.union(box3);
+    else parts.set(nm, box3.clone());
+  });
+
+  const wallN = parts.get(`${prefix}_wall_n`);
+  const wallS = parts.get(`${prefix}_wall_s`);
+  const vault = parts.get(`${prefix}_vault`);
+  const cyBack = parts.get(`${prefix}_courtyard_back`);
+  const cyN = parts.get(`${prefix}_courtyard_wall_n`);
+  const cyS = parts.get(`${prefix}_courtyard_wall_s`);
+  if (!wallN || !wallS || !cyBack || !cyN || !cyS) return null;
+
+  const frontX = Number(Math.max(wallN.max.x, wallS.max.x).toFixed(4));
+  const backX = Number(Math.min(wallN.min.x, wallS.min.x).toFixed(4));
+  const pilasterInset = 0.08;
+  const minZ = Number((wallN.max.z + pilasterInset).toFixed(4));
+  const maxZ = Number((wallS.min.z - pilasterInset).toFixed(4));
+  const maxY = Number((vault ? vault.max.y : Math.max(wallN.max.y, wallS.max.y) + 1.75).toFixed(4));
+  const courtyardBackX = Number(cyBack.max.x.toFixed(4));
+  const courtyardMinZ = Number(cyN.max.z.toFixed(4));
+  const courtyardMaxZ = Number(cyS.min.z.toFixed(4));
+
+  if (!(maxZ > minZ + 1.0 && frontX > backX + 1.0 && backX > courtyardBackX + 1.0 && courtyardMaxZ > courtyardMinZ + 2.0)) {
+    return null;
+  }
+
+  return {
+    id: prefix,
+    frontX,
+    backX,
+    minZ,
+    maxZ,
+    centerZ: Number(((minZ + maxZ) * 0.5).toFixed(4)),
+    maxY,
+    courtyardBackX,
+    courtyardMinZ,
+    courtyardMaxZ,
+  };
+}
+
+/**
+ * Carve a walkable portal opening out of vertical street-facing wall segments at `portal.frontX`
+ * and append the real 3D tunnel side walls + rear courtyard enclosure perimeter walls.
+ */
+export function carveWallPortalOpening(wallSegments, portal, { frontTolX = 0.55 } = {}) {
+  if (!portal) return Array.isArray(wallSegments) ? wallSegments.slice() : [];
+  const out = [];
+  for (const s of (wallSegments || [])) {
+    const nearFront = Math.abs(s.ax - portal.frontX) <= frontTolX && Math.abs(s.bx - portal.frontX) <= frontTolX;
+    if (!nearFront) {
+      out.push(s);
+      continue;
+    }
+    const swapped = s.az > s.bz;
+    const ax = swapped ? s.bx : s.ax;
+    const az = swapped ? s.bz : s.az;
+    const bx = swapped ? s.ax : s.bx;
+    const bz = swapped ? s.az : s.bz;
+    if (bz <= portal.minZ || az >= portal.maxZ) {
+      out.push(s);
+      continue;
+    }
+    const spanZ = Math.max(bz - az, 1e-6);
+    const xAt = (z) => ax + ((z - az) / spanZ) * (bx - ax);
+    if (portal.minZ - az > 0.05) {
+      out.push({ ax, az, bx: xAt(portal.minZ), bz: portal.minZ });
+    }
+    if (bz - portal.maxZ > 0.05) {
+      out.push({ ax: xAt(portal.maxZ), az: portal.maxZ, bx, bz });
+    }
+  }
+
+  // Append tunnel side walls + rear return walls + rear courtyard enclosure walls
+  const { frontX, backX, minZ, maxZ, courtyardBackX, courtyardMinZ, courtyardMaxZ } = portal;
+  out.push(
+    { ax: frontX, az: minZ, bx: backX, bz: minZ },
+    { ax: frontX, az: maxZ, bx: backX, bz: maxZ },
+    { ax: backX, az: courtyardMinZ, bx: backX, bz: minZ },
+    { ax: backX, az: maxZ, bx: backX, bz: courtyardMaxZ },
+    { ax: backX, az: courtyardMinZ, bx: courtyardBackX, bz: courtyardMinZ },
+    { ax: backX, az: courtyardMaxZ, bx: courtyardBackX, bz: courtyardMaxZ },
+    { ax: courtyardBackX, az: courtyardMinZ, bx: courtyardBackX, bz: courtyardMaxZ },
+  );
+  return out;
+}
+
+/**
+ * 2D XZ ray vs wall-segment intersection returning the closest parametric distance `t in [0, maxDist]` or `null`.
+ */
+function raycastWallSegments2D(ox, oz, dx, dz, maxDist, segments) {
+  let bestT = null;
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    const sx = s.bx - s.ax;
+    const sz = s.bz - s.az;
+    const denom = dx * sz - dz * sx;
+    if (Math.abs(denom) < 1e-8) continue;
+    const qpx = s.ax - ox;
+    const qpz = s.az - oz;
+    const t = (qpx * sz - qpz * sx) / denom;
+    if (t < 0.01 || t > maxDist) continue;
+    const u = (qpx * dz - qpz * dx) / denom;
+    if (u < 0.0 || u > 1.0) continue;
+    if (bestT === null || t < bestT) bestT = t;
+  }
+  return bestT;
+}
+
+/**
  * Push a circle `(x, z, radius)` smoothly out of 2D wall segments, circular obstacles,
  * axis-aligned box obstacles (e.g. sidewalk planters), and outer playable bounds.
  */
@@ -412,7 +547,9 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
   let groundRoot = null;
   let heightfield = null;
   let buildingsRoot = null;
+  let rawWallSegments = [];
   let wallSegments = [];
+  let walkablePortals = [];
   let staticCircles = [];
   let staticBoxes = [];
 
@@ -421,6 +558,64 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
   const tmpPivotSafe = new THREE.Vector3();
   const tmpOut = new THREE.Vector3();
 
+  function rebuildWallSegments() {
+    let segs = rawWallSegments.slice();
+    for (const portal of walkablePortals) {
+      segs = carveWallPortalOpening(segs, portal);
+    }
+    wallSegments = segs;
+  }
+
+  function isPointInOpenPortal(pt) {
+    for (let i = 0; i < walkablePortals.length; i++) {
+      const p = walkablePortals[i];
+      if (
+        Math.abs(pt.x - p.frontX) <= 0.55
+        && pt.z >= p.minZ
+        && pt.z <= p.maxZ
+        && pt.y <= p.maxY
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function raycastSolidWallDist(startPos, dirNorm, maxDist) {
+    let bestDist = null;
+    if (buildingsRoot) {
+      camRay.set(startPos, dirNorm);
+      camRay.near = 0.01;
+      camRay.far = maxDist;
+      const hits = camRay.intersectObject(buildingsRoot, true);
+      for (let i = 0; i < hits.length; i++) {
+        if (!isPointInOpenPortal(hits[i].point)) {
+          bestDist = hits[i].distance;
+          break;
+        }
+      }
+    }
+    // Also clip 3rd-person camera cleanly against carved tunnel & courtyard walls in wallSegments
+    if (walkablePortals.length && wallSegments.length) {
+      const horizLen = Math.hypot(dirNorm.x, dirNorm.z);
+      if (horizLen > 1e-4) {
+        const hit2d = raycastWallSegments2D(
+          startPos.x,
+          startPos.z,
+          dirNorm.x / horizLen,
+          dirNorm.z / horizLen,
+          maxDist * horizLen,
+          wallSegments,
+        );
+        if (hit2d !== null) {
+          const dist3d = hit2d / horizLen;
+          if (bestDist === null || dist3d < bestDist) bestDist = dist3d;
+        }
+      }
+    }
+    return bestDist;
+  }
+
   function setGroundMesh(root) {
     groundRoot = root;
     heightfield = buildGroundHeightfield(root);
@@ -428,7 +623,13 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
 
   function setBuildingsMesh(root) {
     buildingsRoot = root;
-    wallSegments = extractWallSegmentsFromObject3D(root);
+    rawWallSegments = extractWallSegmentsFromObject3D(root);
+    rebuildWallSegments();
+  }
+
+  function setWalkablePortals(portals) {
+    walkablePortals = Array.isArray(portals) ? portals.filter(Boolean) : [];
+    rebuildWallSegments();
   }
 
   function setStaticObstacles(circles) {
@@ -458,17 +659,14 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
     let origin = pivotPos;
     if (anchorPos) {
       tmpPivotSafe.copy(pivotPos);
-      if (buildingsRoot) {
+      if (buildingsRoot || walkablePortals.length) {
         tmpDir.subVectors(pivotPos, anchorPos);
         const pDist = tmpDir.length();
         if (pDist >= 0.02) {
           tmpDir.divideScalar(pDist);
-          camRay.set(anchorPos, tmpDir);
-          camRay.near = 0.01;
-          camRay.far = pDist + camRadius;
-          const pHits = camRay.intersectObject(buildingsRoot, true);
-          if (pHits.length) {
-            const clampedPivotDist = Math.max(0.0, pHits[0].distance - camRadius);
+          const pHitDist = raycastSolidWallDist(anchorPos, tmpDir, pDist + camRadius);
+          if (pHitDist !== null) {
+            const clampedPivotDist = Math.max(0.0, pHitDist - camRadius);
             tmpPivotSafe.copy(anchorPos).addScaledVector(tmpDir, Math.min(pDist, clampedPivotDist));
           }
         }
@@ -483,18 +681,15 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
 
     // 2. Raycast from safe pivot toward desired camera position (strictly before any wall hit)
     tmpOut.copy(desiredCamPos);
-    if (buildingsRoot) {
+    if (buildingsRoot || walkablePortals.length) {
       tmpDir.subVectors(desiredCamPos, origin);
       const dist = tmpDir.length();
       if (dist >= 0.02) {
         tmpDir.divideScalar(dist);
-        camRay.set(origin, tmpDir);
-        camRay.near = 0.01;
-        camRay.far = dist;
-        const hits = camRay.intersectObject(buildingsRoot, true);
-        if (hits.length) {
-          const clearance = Math.min(margin, Math.max(camRadius, hits[0].distance * 0.5));
-          const safeDist = Math.max(0.0, hits[0].distance - clearance);
+        const hitDist = raycastSolidWallDist(origin, tmpDir, dist);
+        if (hitDist !== null) {
+          const clearance = Math.min(margin, Math.max(camRadius, hitDist * 0.5));
+          const safeDist = Math.max(0.0, hitDist - clearance);
           tmpOut.copy(origin).addScaledVector(tmpDir, safeDist);
         }
       }
@@ -506,18 +701,15 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
       tmpOut.x = cSlide.x;
       tmpOut.z = cSlide.z;
       // Re-verify line-of-sight from anchor/origin after lateral push-out so corners stay outside buildings
-      if (buildingsRoot) {
+      if (buildingsRoot || walkablePortals.length) {
         const losStart = anchorPos || origin;
         tmpDir.subVectors(tmpOut, losStart);
         const losDist = tmpDir.length();
         if (losDist >= 0.02) {
           tmpDir.divideScalar(losDist);
-          camRay.set(losStart, tmpDir);
-          camRay.near = 0.01;
-          camRay.far = losDist;
-          const losHits = camRay.intersectObject(buildingsRoot, true);
-          if (losHits.length) {
-            const safeDist = Math.max(0.0, losHits[0].distance - camRadius);
+          const losHitDist = raycastSolidWallDist(losStart, tmpDir, losDist);
+          if (losHitDist !== null) {
+            const safeDist = Math.max(0.0, losHitDist - camRadius);
             tmpOut.copy(losStart).addScaledVector(tmpDir, safeDist);
           }
         }
@@ -532,6 +724,7 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
   return {
     setGroundMesh,
     setBuildingsMesh,
+    setWalkablePortals,
     setStaticObstacles,
     setStaticBoxes,
     sampleGroundY,
@@ -539,8 +732,10 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
     clampCamera,
     getWallSegments: () => wallSegments,
     getStaticBoxes: () => staticBoxes,
+    getWalkablePortals: () => walkablePortals,
     getStats: () => ({
       wallSegmentCount: wallSegments.length,
+      portalCount: walkablePortals.length,
       staticObstacleCount: staticCircles.length,
       staticBoxCount: staticBoxes.length,
       groundReady: Boolean(groundRoot && heightfield),

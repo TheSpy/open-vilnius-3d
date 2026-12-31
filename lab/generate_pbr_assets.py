@@ -147,6 +147,7 @@ def derive_pbr_maps(
     out_emissive_clean: Path | None = None,
     depth_path: Path | None = None,
     kind: str = "facade",
+    matte_rects_uv: list[tuple[float, float, float, float]] | None = None,
 ) -> None:
     """Derive +Y-up tangent-space normal map, glTF ORM map (R=AO, G=rough, B=metal), and clean night emissive."""
     im = Image.open(albedo_path).convert("RGB")
@@ -226,14 +227,30 @@ def derive_pbr_maps(
             cav_wide = np.maximum(0.0, gaussian_filter(d_s, sigma=20.0) - d_s)
             recess = np.clip((0.52 - d_s) / 0.52, 0.0, 1.0)
             ao = np.clip(1.0 - 1.7 * cav_fine - 1.15 * cav_wide - 0.28 * recess, 0.24, 1.0)
-            deep_window = np.clip((0.28 - d_s) / 0.18, 0.0, 1.0)
-            glass_mask = np.maximum(np.maximum(np.clip(em_glow * 1.5, 0.0, 1.0), 0.75 * deep_window), 0.55 * dark_glass)
+            # Only treat deeply recessed pixels as glossy glass when backed by dark neutral glass or interior glow;
+            # recessed stone thresholds, cobblestones, and shadowed masonry stay matte.
+            glass_evidence = np.maximum(dark_glass, np.clip(em_glow * 1.6, 0.0, 1.0))
+            deep_window = np.clip((0.28 - d_s) / 0.18, 0.0, 1.0) * glass_evidence
+            glass_mask = np.maximum(np.maximum(np.clip(em_glow * 1.5, 0.0, 1.0), 0.85 * deep_window), 0.55 * dark_glass)
             stone_trim = np.clip((d_s - 0.72) / 0.22, 0.0, 1.0)
-            rough = np.clip(0.86 - 0.14 * stone_trim - 0.74 * glass_mask, 0.08, 0.92)
-            metal = np.clip(0.02 + 0.09 * glass_mask, 0.02, 0.12)
         else:
             ao = np.ones_like(lum)
             glass_mask = np.maximum(np.clip(em_glow * 1.5, 0.0, 1.0), 0.65 * dark_glass)
+            stone_trim = None
+
+        if matte_rects_uv:
+            h_px, w_px = glass_mask.shape
+            for u0, v0, u1, v1 in matte_rects_uv:
+                x0 = max(0, min(w_px, int(round(min(u0, u1) * w_px))))
+                x1 = max(0, min(w_px, int(round(max(u0, u1) * w_px))))
+                y0 = max(0, min(h_px, int(round((1.0 - max(v0, v1)) * h_px))))
+                y1 = max(0, min(h_px, int(round((1.0 - min(v0, v1)) * h_px))))
+                glass_mask[y0:y1, x0:x1] = 0.0
+
+        if stone_trim is not None:
+            rough = np.clip(0.86 - 0.14 * stone_trim - 0.74 * glass_mask, 0.08, 0.92)
+            metal = np.clip(0.02 + 0.09 * glass_mask, 0.02, 0.12)
+        else:
             rough = np.clip(0.84 - 0.72 * glass_mask, 0.08, 0.90)
             metal = np.clip(0.02 + 0.08 * glass_mask, 0.02, 0.12)
 
@@ -256,6 +273,7 @@ def generate_facade_pair(
     image_model: str = DEFAULT_IMAGE_MODEL,
     reuse_albedo: Path | None = None,
     reuse_emissive: Path | None = None,
+    matte_rects_uv: list[tuple[float, float, float, float]] | None = None,
 ) -> dict[str, str]:
     albedo_path = out_dir / f"{bldg_key}_albedo.png"
     emissive_raw = out_dir / f"{bldg_key}_emissive_raw.png"
@@ -352,6 +370,7 @@ def generate_facade_pair(
         out_emissive_clean=emissive_clean,
         depth_path=depth_path,
         kind="facade",
+        matte_rects_uv=matte_rects_uv,
     )
     return {
         "albedo": albedo_path.name,
@@ -750,6 +769,7 @@ def main() -> int:
             "bldg_key": "bldg_2_west_archway_daantonio",
             "building_index": 2,
             "ref_images": [img_dir / "frame_0088.jpg", img_dir / "frame_0102.jpg"],
+            "matte_rects_uv": [(0.65, 0.0, 0.86, 0.62)],
             "albedo_prompt": (
                 "Fuse the right-hand historic Vilnius Old Town building facade shown across these two frames "
                 "(Vilniaus g. 23 stone courtyard archway with '#23' plaque and ornate wrought-iron balcony above, "
@@ -885,6 +905,7 @@ def main() -> int:
                 out_dir=out_dir,
                 reuse_albedo=j.get("reuse_albedo"),
                 reuse_emissive=j.get("reuse_emissive"),
+                matte_rects_uv=j.get("matte_rects_uv"),
             ): j
             for j in facade_jobs
         }

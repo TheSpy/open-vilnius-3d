@@ -6,7 +6,11 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createWorldCollider, extractBoxObstaclesFromObject3D } from './collision.js';
+import {
+  createWorldCollider,
+  extractArchPortalFromObject3D,
+  extractBoxObstaclesFromObject3D,
+} from './collision.js';
 import {
   createWinterPerson,
   animateWinterPerson,
@@ -22,7 +26,7 @@ const VIEW_LABELS = { third: '3rd Person', first: '1st Person', orbit: 'Free Orb
 
 const LANDMARKS = [
   { id: 'pinavija', name: 'Vilniaus g. 21 · Pinavija Bakery', minX: -8.5, maxX: -4.2, minZ: -20.5, maxZ: -11.5 },
-  { id: 'arch23', name: 'Vilniaus g. 23 · Old Town Courtyard Arch', minX: -8.5, maxX: -4.2, minZ: 4.5, maxZ: 13.0 },
+  { id: 'arch23', name: 'Vilniaus g. 23 · Old Town Courtyard Arch', minX: -20.5, maxX: -4.2, minZ: 4.5, maxZ: 14.0 },
   { id: 'daantonio', name: 'Vilniaus g. 25 · Da Antonio Trattoria', minX: -8.5, maxX: -4.2, minZ: 14.0, maxZ: 24.5 },
   { id: 'east_cafes', name: 'Vilniaus g. 18 · Old Town Cafés', minX: 2.8, maxX: 6.2, minZ: -15.0, maxZ: 6.0 },
 ];
@@ -619,9 +623,15 @@ export async function bootVilniusWalkGame() {
   state.aoMaterialsCount = aoMatsSeen.size;
   state.pbrTriangles = triTotal;
 
-  // Register exact LiDAR ground, LoD2.2 building hulls, and the 10 solid sidewalk planter boxes with collider
+  // Register exact LiDAR ground, LoD2.2 building hulls, walkable #23 archway portal, and 10 planter boxes
   collider.setGroundMesh(groundG.scene);
   collider.setBuildingsMesh(bldgG.scene);
+  const arch23Portal = extractArchPortalFromObject3D(pbrG.scene, { prefix: 'arch23' });
+  if (arch23Portal) {
+    collider.setWalkablePortals([arch23Portal]);
+  } else {
+    console.warn('No arch23 walk-in tunnel meshes found in PBR GLB; #23 portal collision disabled');
+  }
   let planterBoxes = extractBoxObstaclesFromObject3D(pbrG.scene, { namePattern: /^planter_rim_\d+$/i });
   if (planterBoxes.length === 0) {
     planterBoxes = extractBoxObstaclesFromObject3D(pbrG.scene, { namePattern: /^planter_box_\d+$/i });
@@ -644,15 +654,17 @@ export async function bootVilniusWalkGame() {
     lightsGroup.add(pt);
     if (isPole) poleObstacles.push({ x: px, z: pz, radius: 0.22 });
   }
-  for (const z of [-19, -11, 2, 13, 21]) {
-    const f = new THREE.PointLight(0xffa94d, 9.5, 13.0, 1.8);
-    f.position.set(-6.4, 2.3, z);
+  // Consolidated sidewalk bounce lights (net -4 PointLights vs prior 8 bounce lights for smoother Night FPS)
+  for (const [lx, ly, lz, intensity] of [[-6.3, 2.7, -15.5, 11.0], [-6.3, 2.7, 17.0, 11.0], [4.1, 2.7, -3.5, 9.0]]) {
+    const f = new THREE.PointLight(0xffad52, intensity, 18.0, 1.75);
+    f.position.set(lx, ly, lz);
     lightsGroup.add(f);
   }
-  for (const z of [-14, -2, 10]) {
-    const f = new THREE.PointLight(0xffb566, 7.5, 12.0, 1.8);
-    f.position.set(4.1, 2.4, z);
-    lightsGroup.add(f);
+  if (arch23Portal) {
+    // Warm hanging tunnel lantern illuminating the 3D vaulted stone ribs, cobblestones, and rear courtyard doorway
+    const tunnelLamp = new THREE.PointLight(0xffa84c, 13.0, 19.0, 1.65);
+    tunnelLamp.position.set(0.5 * (arch23Portal.frontX + arch23Portal.backX) - 0.6, 5.15, arch23Portal.centerZ);
+    lightsGroup.add(tunnelLamp);
   }
   collider.setStaticObstacles(poleObstacles);
 

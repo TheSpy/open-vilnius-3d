@@ -34,6 +34,59 @@ except ImportError:  # Allows offline unit tests to import pure-Python validator
     bpy = None  # type: ignore[assignment]
 
 
+ARCH23_SPEC: dict[str, float] = {
+    "z_center": 9.78,
+    "half_w": 1.80,
+    "y_spring": 5.05,
+    "ry": 1.78,
+    "collar_w": 0.38,
+    "tunnel_depth": 6.80,
+    "courtyard_depth": 4.65,
+    "courtyard_half_w": 3.85,
+    "courtyard_height": 11.4,
+}
+
+
+def point_inside_arch23_opening(
+    z_g: float,
+    y_g: float,
+    spec: dict[str, float] = ARCH23_SPEC,
+    *,
+    margin_m: float = 0.0,
+) -> bool:
+    """Return True if ENU `(z_g, y_g)` lies inside the Vilniaus g. 23 arched courtyard passage opening."""
+    hw = float(spec["half_w"]) - float(margin_m)
+    ry = float(spec["ry"]) - float(margin_m)
+    if hw <= 1e-4 or ry <= 1e-4 or y_g < -1.0:
+        return False
+    dz = abs(float(z_g) - float(spec["z_center"]))
+    if dz >= hw:
+        return False
+    ys = float(spec["y_spring"])
+    if y_g <= ys:
+        return True
+    dy = float(y_g) - ys
+    return ((dz / hw) ** 2 + (dy / ry) ** 2) < 1.0
+
+
+def arch23_rim_clearance(
+    z_g: float,
+    y_g: float,
+    spec: dict[str, float] = ARCH23_SPEC,
+) -> float:
+    """Approximate outward clearance (m) from the Vilniaus g. 23 arch perimeter (0.0 inside)."""
+    if point_inside_arch23_opening(z_g, y_g, spec):
+        return 0.0
+    dz = abs(float(z_g) - float(spec["z_center"]))
+    hw = float(spec["half_w"])
+    ys = float(spec["y_spring"])
+    ry = float(spec["ry"])
+    if y_g <= ys:
+        return max(0.0, dz - hw)
+    r_norm = math.hypot(dz / max(hw, 1e-4), (float(y_g) - ys) / max(ry, 1e-4))
+    return max(0.0, (r_norm - 1.0) * 0.5 * (hw + ry))
+
+
 def validate_expected_depth_grids(
     expected_facades: list[int],
     depth_grids: dict[int, np.ndarray],
@@ -342,8 +395,8 @@ def _subdivide_and_displace_street_facades(
     protrude_max_m: float = 0.12,
     recess_max_m: float = 0.28,
     wall_baseline: float = 0.62,
-) -> int:
-    """Weld LoD2.2 wall triangles, dissolve interior diagonal seams, cut a regular grid, and displace by depth map."""
+) -> tuple[int, float]:
+    """Weld LoD2.2 wall triangles, cut regular grid, carve #23 arch opening, and displace street facades."""
     # Derive expected street-facing facade IDs independently of loaded depth maps (fail closed on missing maps!)
     expected_facades = sorted({int(f.material_index) for f in bm.faces if _is_street_facing_wall(f)})
     depth_grids: dict[int, np.ndarray] = {}
@@ -425,10 +478,40 @@ def _subdivide_and_displace_street_facades(
     bm.verts.ensure_lookup_table()
     bm.normal_update()
 
-    # Assign exact planar UVs on the clean regular grid BEFORE vertex displacement
+    # Assign exact planar UVs on the clean regular grid BEFORE carving & vertex displacement
     _assign_wall_uvs(bm, uv_layer, buildings_meta, b_ranges)
 
-    # 3. Identify pinned boundary vertices (connected to any non-street face or true outer open edge)
+    # 2b. Carve a true 3D walk-in opening through Building [2] at the Vilniaus g. 23 courtyard archway.
+    # Delete any street face whose center OR any vertex falls inside the arch opening so zero 20cm grid
+    # stair-step corners poke into the curved bore (the 38cm limestone collar covers the outer rim cleanly).
+    arch23_faces = []
+    for f in bm.faces:
+        if f.material_index != 2 or not _is_street_facing_wall(f):
+            continue
+        c = f.calc_center_median()
+        if point_inside_arch23_opening(-c.y, c.z, ARCH23_SPEC, margin_m=-0.02) or any(
+            point_inside_arch23_opening(-v.co.y, v.co.z, ARCH23_SPEC, margin_m=0.01) for v in f.verts
+        ):
+            arch23_faces.append(f)
+    if len(arch23_faces) < 200:
+        raise RuntimeError(
+            f"Expected to carve >=200 street-facing wall faces for #23 archway on bldg_2, found {len(arch23_faces)}"
+        )
+    carved_zs = [-f.calc_center_median().y for f in arch23_faces]
+    zc_arch = float(ARCH23_SPEC["z_center"])
+    if not (min(carved_zs) < zc_arch - 1.2 and max(carved_zs) > zc_arch + 1.2):
+        raise RuntimeError(
+            f"Partial #23 archway carve detected (z span [{min(carved_zs):.2f}, {max(carved_zs):.2f}] around {zc_arch:.2f})"
+        )
+    arch23_front_x = float(np.median([v.co.x for f in arch23_faces for v in f.verts]))
+    bmesh.ops.delete(bm, geom=arch23_faces, context="FACES")
+    bm.faces.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.verts.ensure_lookup_table()
+    bm.normal_update()
+    print(f"Carved {len(arch23_faces)} faces from bldg_2 for #23 walk-in archway (front_x={arch23_front_x:.3f}m)", flush=True)
+
+    # 3. Identify pinned boundary vertices (connected to any non-street face or true outer/carved open edge)
     street_face_set = {f for f in bm.faces if _is_street_facing_wall(f)}
     pinned_verts = set()
     for f in bm.faces:
@@ -486,7 +569,11 @@ def _subdivide_and_displace_street_facades(
         w_z = max(0.0, min(1.0, (margin_z - 0.12) / 0.35))
         w_bot = max(0.0, min(1.0, (margin_y_bot - 0.08) / 0.28))
         w_top = max(0.0, min(1.0, (margin_y_top - 0.15) / 0.45))
-        edge_weight = w_z * w_bot * w_top
+        w_arch = 1.0
+        if bidx == 2:
+            # Keep wall flush behind the sculpted 3D #23 limestone archivolt collar so there are zero seams
+            w_arch = max(0.0, min(1.0, (arch23_rim_clearance(z_g, y_g) - 0.34) / 0.28))
+        edge_weight = w_z * w_bot * w_top * w_arch
         if edge_weight <= 1e-4:
             continue
 
@@ -518,7 +605,7 @@ def _subdivide_and_displace_street_facades(
         f"{len(expected_facades)} facades (per_facade={displaced_per_facade})",
         flush=True,
     )
-    return displaced_count
+    return displaced_count, arch23_front_x
 
 
 def process_buildings(
@@ -527,7 +614,7 @@ def process_buildings(
     buildings_meta: list[dict[str, Any]],
     pbr_dir: Path,
     pbr_manifest: dict[str, Any],
-) -> None:
+) -> float:
     walls_obj.data.materials.clear()
     for bidx in range(len(buildings_meta)):
         finfo = pbr_manifest["facades"][str(bidx)]
@@ -553,8 +640,10 @@ def process_buildings(
         c = face.calc_center_median()
         face.material_index = _find_building_index(c.x, -c.y, buildings_meta)
 
-    # Weld triangles, dissolve diagonal seams, slice regular grid, assign UVs & physically displace facades
-    _subdivide_and_displace_street_facades(bm, uv_layer, buildings_meta, b_ranges, pbr_dir, pbr_manifest)
+    # Weld triangles, dissolve diagonal seams, slice regular grid, carve #23 arch, assign UVs & physically displace
+    _, arch23_front_x = _subdivide_and_displace_street_facades(
+        bm, uv_layer, buildings_meta, b_ranges, pbr_dir, pbr_manifest
+    )
 
     bm.to_mesh(walls_obj.data)
     bm.free()
@@ -583,6 +672,7 @@ def process_buildings(
     bm_r.to_mesh(roofs_obj.data)
     bm_r.free()
     roofs_obj.data.update()
+    return arch23_front_x
 
 
 def process_ground(ground_obj: bpy.types.Object, pbr_dir: Path, pbr_manifest: dict[str, Any]) -> None:
@@ -778,7 +868,7 @@ def add_architectural_relief_and_props(
     if planter_mat is not None:
         planter_spots = [
             (-7.35, -22.2), (-7.35, -16.8), (-7.35, -11.2), (-7.45, 4.8),
-            (-7.45, 11.4), (-7.45, 17.2), (-7.45, 22.8),
+            (-7.45, 12.6), (-7.45, 17.2), (-7.45, 22.8),
             (4.85, -13.0), (4.85, -2.5), (4.85, 9.2),
         ]
         box_w, box_h = 0.54, 0.40
@@ -839,6 +929,615 @@ def add_architectural_relief_and_props(
             l_obj.data.materials.append(bulb_mat)
 
 
+def _enu_to_b(p: tuple[float, float, float]) -> tuple[float, float, float]:
+    """Convert glTF ENU (x=East, y=Up, z=South) to Blender (x=East, y=-South, z=Up)."""
+    return (float(p[0]), -float(p[2]), float(p[1]))
+
+
+def _add_oriented_quad(
+    bm: bmesh.types.BMesh,
+    uv_layer: bmesh.types.BMLayerItem,
+    pts_enu: list[tuple[float, float, float]],
+    normal_hint_enu: tuple[float, float, float],
+    uvs: tuple[tuple[float, float], ...] | None = None,
+    *,
+    smooth: bool = False,
+) -> bmesh.types.BMFace:
+    p0, p1, p2 = np.asarray(pts_enu[0]), np.asarray(pts_enu[1]), np.asarray(pts_enu[2])
+    n = np.cross(p1 - p0, p2 - p0)
+    ordered = list(pts_enu)
+    ordered_uvs = list(uvs) if uvs is not None else [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    if float(np.dot(n, np.asarray(normal_hint_enu))) < 0.0:
+        ordered = [ordered[0], ordered[3], ordered[2], ordered[1]]
+        ordered_uvs = [ordered_uvs[0], ordered_uvs[3], ordered_uvs[2], ordered_uvs[1]]
+    bverts = [bm.verts.new(_enu_to_b(p)) for p in ordered]
+    face = bm.faces.new(bverts)
+    face.smooth = smooth
+    for loop, uv in zip(face.loops, ordered_uvs):
+        loop[uv_layer].uv = uv
+    return face
+
+
+def _add_arch_ring_extrusion(
+    name: str,
+    *,
+    x_outer: float,
+    x_inner: float,
+    z_center: float,
+    hw_in: float,
+    hw_out: float,
+    y_bot: float,
+    y_spring: float,
+    ry_in: float,
+    ry_out: float,
+    mat: bpy.types.Material,
+    n_arc: int = 24,
+) -> bpy.types.Object:
+    """Build a solid 3D arch surround collar (vertical stone jambs + curved semi-elliptical archivolt)."""
+    x_lo, x_hi = min(x_outer, x_inner), max(x_outer, x_inner)
+
+    # Profile polyline from South floor jamb -> South springline -> curved arch crown -> North springline -> North floor jamb
+    in_pts: list[tuple[float, float]] = [(z_center + hw_in, y_bot)]
+    out_pts: list[tuple[float, float]] = [(z_center + hw_out, y_bot)]
+    for k in range(n_arc + 1):
+        ang = math.pi * (k / float(n_arc))
+        c, s = math.cos(ang), math.sin(ang)
+        in_pts.append((z_center + hw_in * c, y_spring + ry_in * s))
+        out_pts.append((z_center + hw_out * c, y_spring + ry_out * s))
+    in_pts.append((z_center - hw_in, y_bot))
+    out_pts.append((z_center - hw_out, y_bot))
+
+    mesh = bpy.data.meshes.new(name)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    bm = bmesh.new()
+    uv = bm.loops.layers.uv.verify()
+
+    for i in range(len(in_pts) - 1):
+        z_i0, y_i0 = in_pts[i]
+        z_i1, y_i1 = in_pts[i + 1]
+        z_o0, y_o0 = out_pts[i]
+        z_o1, y_o1 = out_pts[i + 1]
+        is_curved = 1 <= i <= n_arc
+
+        # Front (+X) and Back (-X) ring faces
+        _add_oriented_quad(
+            bm, uv,
+            [(x_hi, y_i0, z_i0), (x_hi, y_o0, z_o0), (x_hi, y_o1, z_o1), (x_hi, y_i1, z_i1)],
+            (1.0, 0.0, 0.0),
+            smooth=False,
+        )
+        _add_oriented_quad(
+            bm, uv,
+            [(x_lo, y_i0, z_i0), (x_lo, y_i1, z_i1), (x_lo, y_o1, z_o1), (x_lo, y_o0, z_o0)],
+            (-1.0, 0.0, 0.0),
+            smooth=False,
+        )
+        # Inner intrados face (pointing inward toward tunnel center axis)
+        zm = 0.5 * (z_i0 + z_i1)
+        ym = 0.5 * (y_i0 + y_i1)
+        in_dir_z = z_center - zm
+        in_dir_y = (y_spring - ym) if is_curved else 0.0
+        _add_oriented_quad(
+            bm, uv,
+            [(x_lo, y_i0, z_i0), (x_hi, y_i0, z_i0), (x_hi, y_i1, z_i1), (x_lo, y_i1, z_i1)],
+            (0.0, in_dir_y, in_dir_z),
+            smooth=is_curved,
+        )
+        # Outer extrados face (pointing outward away from tunnel center axis)
+        _add_oriented_quad(
+            bm, uv,
+            [(x_lo, y_o0, z_o0), (x_lo, y_o1, z_o1), (x_hi, y_o1, z_o1), (x_hi, y_o0, z_o0)],
+            (0.0, -in_dir_y, -in_dir_z),
+            smooth=is_curved,
+        )
+
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-4)
+    bm.normal_update()
+    bm.to_mesh(mesh)
+    bm.free()
+    obj.data.materials.append(mat)
+    return obj
+
+
+def _make_grained_masonry_material(
+    name: str,
+    rgba: tuple[float, float, float, float],
+    *,
+    roughness: float = 0.85,
+    metallic: float = 0.02,
+    normal_path: Path | None = None,
+    normal_strength: float = 0.42,
+) -> bpy.types.Material:
+    """Create a matte architectural stone/plaster material reusing an already-packed normal map (0 extra GLB bytes)."""
+    mat = bpy.data.materials.new(name=name)
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Base Color"].default_value = rgba
+    bsdf.inputs["Roughness"].default_value = roughness
+    bsdf.inputs["Metallic"].default_value = metallic
+    if normal_path is not None and normal_path.is_file():
+        tex_nrm = nt.nodes.new("ShaderNodeTexImage")
+        tex_nrm.location = (-360, -260)
+        tex_nrm.image = load_image(normal_path, colorspace="Non-Color")
+        nrm_node = nt.nodes.new("ShaderNodeNormalMap")
+        nrm_node.location = (-60, -260)
+        nrm_node.inputs["Strength"].default_value = normal_strength
+        nt.links.new(tex_nrm.outputs["Color"], nrm_node.inputs["Color"])
+        nt.links.new(nrm_node.outputs["Normal"], bsdf.inputs["Normal"])
+    return mat
+
+
+def _assign_world_box_uvs(obj: bpy.types.Object, tile_m: float = 2.4) -> None:
+    """Assign clean metric triplanar-style UVs to a box mesh so reused stone/plaster normal maps never stretch."""
+    bpy.context.view_layer.update()
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    uv = bm.loops.layers.uv.verify()
+    mat_w = obj.matrix_world
+    for face in bm.faces:
+        n = face.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        for loop in face.loops:
+            p = mat_w @ loop.vert.co
+            if ax >= ay and ax >= az:
+                loop[uv].uv = (p.y / tile_m, p.z / tile_m)
+            elif ay >= ax and ay >= az:
+                loop[uv].uv = (p.x / tile_m, p.z / tile_m)
+            else:
+                loop[uv].uv = (p.x / tile_m, p.y / tile_m)
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+
+
+def add_arch23_walkin_tunnel_and_courtyard(
+    ground_obj: bpy.types.Object,
+    x_front: float,
+    pbr_dir: Path,
+    pbr_manifest: dict[str, Any],
+    spec: dict[str, float] = ARCH23_SPEC,
+) -> None:
+    """Build a real 3D walk-in vaulted passage & Old Town courtyard behind the carved Vilniaus g. 23 arch."""
+    zc = float(spec["z_center"])
+    hw = float(spec["half_w"])
+    ys = float(spec["y_spring"])
+    ry = float(spec["ry"])
+    collar_w = float(spec["collar_w"])
+    t_depth = float(spec["tunnel_depth"])
+    cy_depth = float(spec["courtyard_depth"])
+    cy_hw = float(spec["courtyard_half_w"])
+    cy_h = float(spec["courtyard_height"])
+
+    x_back = x_front - t_depth
+    x_cy_back = x_back - cy_depth
+
+    # Reuse already-packed fine granite normal map (`ground_sidewalk_normal.png`) for tactile stone/plaster grain (0 extra bytes!)
+    sidewalk_nrm_name = ((pbr_manifest.get("materials") or {}).get("ground_sidewalk") or {}).get("normal")
+    stone_nrm_path = (pbr_dir / sidewalk_nrm_name) if sidewalk_nrm_name else None
+
+    cobble_mat = bpy.data.materials.get("pbr_ground_cobblestone") or make_simple_material(
+        "pbr_arch23_cobble_fallback", (0.24, 0.24, 0.26, 1.0), roughness=0.35
+    )
+    iron_mat = bpy.data.materials.get("pbr_cast_iron") or make_simple_material(
+        "pbr_arch23_iron", (0.055, 0.06, 0.07, 1.0), roughness=0.40, metallic=0.84
+    )
+    bulb_mat = bpy.data.materials.get("pbr_lamp_bulb_warm") or make_simple_material(
+        "pbr_arch23_bulb", (1.0, 0.88, 0.65, 1.0), roughness=0.15, emission=(1.0, 0.76, 0.42, 1.0), emission_strength=6.0
+    )
+    limestone_mat = _make_grained_masonry_material(
+        "pbr_arch23_limestone", (0.44, 0.37, 0.29, 1.0), roughness=0.86, metallic=0.02, normal_path=stone_nrm_path, normal_strength=0.55
+    )
+    tunnel_plaster_mat = _make_grained_masonry_material(
+        "pbr_arch23_tunnel_plaster", (0.50, 0.43, 0.34, 1.0), roughness=0.88, metallic=0.01, normal_path=stone_nrm_path, normal_strength=0.32
+    )
+    courtyard_plaster_mat = _make_grained_masonry_material(
+        "pbr_arch23_courtyard_plaster", (0.68, 0.62, 0.52, 1.0), roughness=0.86, metallic=0.01, normal_path=stone_nrm_path, normal_strength=0.35
+    )
+    plinth_mat = _make_grained_masonry_material(
+        "pbr_arch23_plinth_stone", (0.34, 0.30, 0.26, 1.0), roughness=0.86, metallic=0.02, normal_path=stone_nrm_path, normal_strength=0.50
+    )
+    door_mat = make_simple_material("pbr_arch23_door_slate", (0.20, 0.23, 0.27, 1.0), roughness=0.56, metallic=0.06)
+    door_panel_mat = make_simple_material("pbr_arch23_door_panel", (0.16, 0.19, 0.22, 1.0), roughness=0.52, metallic=0.06)
+    brass_mat = make_simple_material("pbr_arch23_brass", (0.72, 0.56, 0.26, 1.0), roughness=0.32, metallic=0.85)
+    trim_white_mat = make_simple_material("pbr_arch23_window_trim", (0.84, 0.82, 0.77, 1.0), roughness=0.58, metallic=0.02)
+    eave_mat = make_simple_material("pbr_arch23_eave_slate", (0.15, 0.14, 0.14, 1.0), roughness=0.68, metallic=0.12)
+    # Prefix `pbr_facade_` so viewer Day/Night controller scales courtyard window glow automatically
+    courtyard_window_glow_mat = make_simple_material(
+        "pbr_facade_arch23_courtyard_window",
+        (0.24, 0.23, 0.22, 1.0),
+        roughness=0.14,
+        metallic=0.08,
+        emission=(1.0, 0.78, 0.45, 1.0),
+        emission_strength=1.0,
+    )
+
+    def add_grained_box(
+        name: str,
+        *,
+        center_enu: tuple[float, float, float],
+        size_enu: tuple[float, float, float],
+        mat: bpy.types.Material,
+        tile_m: float = 2.2,
+    ) -> bpy.types.Object:
+        obj = _add_box(name, center_enu=center_enu, size_enu=size_enu, mat=mat)
+        _assign_world_box_uvs(obj, tile_m=tile_m)
+        return obj
+
+    # Sample exact LiDAR ground_50m.glb heights across the tunnel + courtyard so floor never clips or floats
+    g_verts = np.array([[v.co.x, v.co.z, -v.co.y] for v in ground_obj.data.vertices], dtype=np.float64)
+    in_patch = (
+        (g_verts[:, 0] >= x_cy_back - 2.0)
+        & (g_verts[:, 0] <= x_front + 2.5)
+        & (g_verts[:, 2] >= zc - cy_hw - 2.0)
+        & (g_verts[:, 2] <= zc + cy_hw + 2.0)
+    )
+    patch_pts = g_verts[in_patch] if np.any(in_patch) else g_verts
+
+    def sample_floor_y(x_g: float, z_g: float) -> float:
+        d2 = (patch_pts[:, 0] - x_g) ** 2 + (patch_pts[:, 2] - z_g) ** 2
+        k = min(6, len(d2))
+        idx = np.argpartition(d2, k - 1)[:k]
+        w = 1.0 / (np.sqrt(d2[idx]) + 0.08)
+        y_idw = float(np.sum(w * patch_pts[idx, 1]) / np.sum(w))
+        near = d2 <= 0.45 ** 2
+        y_local_max = float(np.max(patch_pts[near, 1])) if np.any(near) else y_idw
+        # Sit +3.5 cm proud of LiDAR ground_50m.glb (matches collider.sampleGroundY +4.0 cm sidewalk offset)
+        return max(y_idw + 0.035, y_local_max + 0.018)
+
+    y_entry = sample_floor_y(x_front, zc)
+    y_back_floor = sample_floor_y(x_back, zc)
+    y_cy_floor = sample_floor_y(x_cy_back + 0.4, zc)
+
+    # 1. Sculpted 3D limestone archivolt surround collars (stepped 3cm proud of inner tunnel plaster -> 0 Z-fighting!)
+    collar_f = _add_arch_ring_extrusion(
+        "arch23_collar_front",
+        x_outer=x_front + 0.11,
+        x_inner=x_front - 0.28,
+        z_center=zc,
+        hw_in=hw - 0.03,
+        hw_out=hw + collar_w,
+        y_bot=y_entry - 0.15,
+        y_spring=ys,
+        ry_in=ry - 0.03,
+        ry_out=ry + collar_w,
+        mat=limestone_mat,
+        n_arc=24,
+    )
+    _assign_world_box_uvs(collar_f, tile_m=2.0)
+    # Sculpted keystone seated neatly in the arch crown
+    add_grained_box(
+        "arch23_keystone_front",
+        center_enu=(x_front + 0.09, ys + ry + collar_w * 0.48, zc),
+        size_enu=(0.14, collar_w * 1.02, 0.36),
+        mat=limestone_mat,
+        tile_m=1.8,
+    )
+    collar_b = _add_arch_ring_extrusion(
+        "arch23_collar_back",
+        x_outer=x_back - 0.11,
+        x_inner=x_back + 0.20,
+        z_center=zc,
+        hw_in=hw - 0.03,
+        hw_out=hw + 0.32,
+        y_bot=y_back_floor - 0.15,
+        y_spring=ys,
+        ry_in=ry - 0.03,
+        ry_out=ry + 0.32,
+        mat=limestone_mat,
+        n_arc=24,
+    )
+    _assign_world_box_uvs(collar_b, tile_m=2.0)
+
+    # 2. Structural tunnel side walls (`arch23_wall_n` & `arch23_wall_s` — Box3 bounds drive collision.js portal!)
+    wall_thick = 0.22
+    add_grained_box(
+        "arch23_wall_n",
+        center_enu=(0.5 * (x_front + x_back), 0.5 * ys, zc - hw - wall_thick * 0.5),
+        size_enu=(t_depth, ys + 0.2, wall_thick),
+        mat=tunnel_plaster_mat,
+        tile_m=2.6,
+    )
+    add_grained_box(
+        "arch23_wall_s",
+        center_enu=(0.5 * (x_front + x_back), 0.5 * ys, zc + hw + wall_thick * 0.5),
+        size_enu=(t_depth, ys + 0.2, wall_thick),
+        mat=tunnel_plaster_mat,
+        tile_m=2.6,
+    )
+
+    # 3. Smooth curved barrel-vault ceiling (`arch23_vault` — Box3.max.y drives portal headroom in collision.js!)
+    v_mesh = bpy.data.meshes.new("arch23_vault")
+    v_obj = bpy.data.objects.new("arch23_vault", v_mesh)
+    bpy.context.collection.objects.link(v_obj)
+    bm_v = bmesh.new()
+    uv_v = bm_v.loops.layers.uv.verify()
+    n_v = 24
+    for k in range(n_v):
+        a0 = math.pi * (k / float(n_v))
+        a1 = math.pi * ((k + 1) / float(n_v))
+        z0, y0 = zc + hw * math.cos(a0), ys + ry * math.sin(a0)
+        z1, y1 = zc + hw * math.cos(a1), ys + ry * math.sin(a1)
+        am = 0.5 * (a0 + a1)
+        u_a0, u_a1 = (a0 * hw) / 2.4, (a1 * hw) / 2.4
+        _add_oriented_quad(
+            bm_v,
+            uv_v,
+            [(x_front, y0, z0), (x_back, y0, z0), (x_back, y1, z1), (x_front, y1, z1)],
+            (0.0, -math.sin(am), -math.cos(am)),
+            uvs=((0.0, u_a0), (t_depth / 2.4, u_a0), (t_depth / 2.4, u_a1), (0.0, u_a1)),
+            smooth=True,
+        )
+    bmesh.ops.remove_doubles(bm_v, verts=bm_v.verts[:], dist=1e-4)
+    bm_v.normal_update()
+    bm_v.to_mesh(v_mesh)
+    bm_v.free()
+    v_obj.data.materials.append(tunnel_plaster_mat)
+
+    # 4. Three projecting stone pilasters + curved transverse ceiling ribs + lower stone plinth + open wrought-iron gates
+    for idx, frac in enumerate((0.24, 0.50, 0.76)):
+        rx = x_front - frac * t_depth
+        rib_obj = _add_arch_ring_extrusion(
+            f"arch23_rib_{idx}",
+            x_outer=rx + 0.13,
+            x_inner=rx - 0.13,
+            z_center=zc,
+            hw_in=hw - 0.10,
+            hw_out=hw + 0.04,
+            y_bot=sample_floor_y(rx, zc) - 0.10,
+            y_spring=ys,
+            ry_in=ry - 0.10,
+            ry_out=ry + 0.04,
+            mat=limestone_mat,
+            n_arc=20,
+        )
+        _assign_world_box_uvs(rib_obj, tile_m=2.0)
+    for side, z_p in (("n", zc - hw + 0.035), ("s", zc + hw - 0.035)):
+        add_grained_box(
+            f"arch23_plinth_{side}",
+            center_enu=(0.5 * (x_front + x_back), 0.90, z_p),
+            size_enu=(t_depth - 0.56, 1.76, 0.065),
+            mat=plinth_mat,
+            tile_m=2.0,
+        )
+        # Authentic open wrought-iron courtyard gate frame + vertical pickets folded flush against inner entrance jamb
+        z_gate = z_p + (0.045 if side == "n" else -0.045)
+        gx0, gx1 = x_front - 0.34, x_front - 1.54
+        gxm = 0.5 * (gx0 + gx1)
+        gy0, gy1 = y_entry + 0.12, y_entry + 2.95
+        gh = gy1 - gy0
+        gw = abs(gx0 - gx1)
+        _add_box(f"arch23_gate_{side}_post_a", center_enu=(gx0, gy0 + gh * 0.5, z_gate), size_enu=(0.055, gh, 0.045), mat=iron_mat)
+        _add_box(f"arch23_gate_{side}_post_b", center_enu=(gx1, gy0 + gh * 0.5, z_gate), size_enu=(0.055, gh, 0.045), mat=iron_mat)
+        for ry_frac in (0.02, 0.28, 0.62, 0.98):
+            _add_box(
+                f"arch23_gate_{side}_rail_{ry_frac:.2f}",
+                center_enu=(gxm, gy0 + gh * ry_frac, z_gate),
+                size_enu=(gw, 0.048, 0.042),
+                mat=iron_mat,
+            )
+        # Solid lower kick-plate at very bottom (classic Vilnius carriage gate) + slender wrought-iron bars above
+        _add_box(f"arch23_gate_{side}_kick", center_enu=(gxm, gy0 + gh * 0.15, z_gate), size_enu=(gw - 0.06, gh * 0.24, 0.025), mat=iron_mat)
+        for b_i in range(1, 6):
+            bx_bar = gx0 - gw * (b_i / 6.0)
+            _add_box(f"arch23_gate_{side}_bar_{b_i}", center_enu=(bx_bar, gy0 + gh * 0.50, z_gate), size_enu=(0.024, gh - 0.04, 0.024), mat=iron_mat)
+
+    # 5. Hanging Old Town wrought-iron tunnel lantern suspended from the central vault crown
+    lx = x_front - 0.50 * t_depth
+    ly_bulb = ys + ry - 0.88
+    _add_box("arch23_lantern_rod", center_enu=(lx, ys + ry - 0.36, zc), size_enu=(0.04, 0.78, 0.04), mat=iron_mat)
+    _add_box("arch23_lantern_cap", center_enu=(lx, ly_bulb + 0.18, zc), size_enu=(0.34, 0.08, 0.34), mat=iron_mat)
+    _add_box("arch23_lantern_base", center_enu=(lx, ly_bulb - 0.18, zc), size_enu=(0.24, 0.05, 0.24), mat=iron_mat)
+    for dx in (-0.11, 0.11):
+        for dz in (-0.11, 0.11):
+            _add_box(
+                f"arch23_lantern_strut_{dx:+.2f}_{dz:+.2f}",
+                center_enu=(lx + dx, ly_bulb, zc + dz),
+                size_enu=(0.025, 0.34, 0.025),
+                mat=iron_mat,
+            )
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=0.11, location=_enu_to_b((lx, ly_bulb, zc)))
+    lb_obj = bpy.context.active_object
+    lb_obj.name = "arch23_lantern_bulb"
+    lb_obj.data.materials.append(bulb_mat)
+
+    # 6. Continuous sloped wet cobblestone floor through tunnel + courtyard (follows LiDAR slope +3.5 cm)
+    fl_mesh = bpy.data.meshes.new("arch23_floor")
+    fl_obj = bpy.data.objects.new("arch23_floor", fl_mesh)
+    bpy.context.collection.objects.link(fl_obj)
+    bm_fl = bmesh.new()
+    uv_fl = bm_fl.loops.layers.uv.verify()
+    tile_m = 2.8
+
+    def add_floor_grid(x0: float, x1: float, nx: int, z0: float, z1: float, nz: int) -> None:
+        xs = np.linspace(x0, x1, nx + 1)
+        zs = np.linspace(z0, z1, nz + 1)
+        for ix in range(nx):
+            for iz in range(nz):
+                xa, xb = float(xs[ix]), float(xs[ix + 1])
+                za, zb = float(zs[iz]), float(zs[iz + 1])
+                pts = [
+                    (xa, sample_floor_y(xa, za), za),
+                    (xb, sample_floor_y(xb, za), za),
+                    (xb, sample_floor_y(xb, zb), zb),
+                    (xa, sample_floor_y(xa, zb), zb),
+                ]
+                uvs = tuple((p[0] / tile_m, -p[2] / tile_m) for p in pts)
+                _add_oriented_quad(bm_fl, uv_fl, pts, (0.0, 1.0, 0.0), uvs=uvs, smooth=True)
+
+    # Tunnel cobblestone strip (slight +0.16 m overlap into sidewalk threshold with subtle bevel)
+    add_floor_grid(x_front + 0.16, x_back, 14, zc - hw - 0.06, zc + hw + 0.06, 4)
+    # Rear courtyard cobblestone plaza
+    add_floor_grid(x_back, x_cy_back - 0.04, 10, zc - cy_hw - 0.06, zc + cy_hw + 0.06, 8)
+    bmesh.ops.remove_doubles(bm_fl, verts=bm_fl.verts[:], dist=1e-4)
+    bm_fl.normal_update()
+    bm_fl.to_mesh(fl_mesh)
+    bm_fl.free()
+    fl_obj.data.materials.append(cobble_mat)
+
+    # 7. Real 3D Old Town Courtyard Enclosure (structural walls drive collision.js courtyard bounds!)
+    cy_wall_t = 0.24
+    # Rear courtyard facade facing +X (straight ahead as seen from Vilniaus g.!)
+    add_grained_box(
+        "arch23_courtyard_back",
+        center_enu=(x_cy_back - cy_wall_t * 0.5, 0.5 * cy_h, zc),
+        size_enu=(cy_wall_t, cy_h, cy_hw * 2.0 + cy_wall_t * 2.0),
+        mat=courtyard_plaster_mat,
+        tile_m=2.6,
+    )
+    # North & South flanking courtyard walls
+    add_grained_box(
+        "arch23_courtyard_wall_n",
+        center_enu=(0.5 * (x_back + x_cy_back), 0.5 * cy_h, zc - cy_hw - cy_wall_t * 0.5),
+        size_enu=(cy_depth + 0.2, cy_h, cy_wall_t),
+        mat=courtyard_plaster_mat,
+        tile_m=2.6,
+    )
+    add_grained_box(
+        "arch23_courtyard_wall_s",
+        center_enu=(0.5 * (x_back + x_cy_back), 0.5 * cy_h, zc + cy_hw + cy_wall_t * 0.5),
+        size_enu=(cy_depth + 0.2, cy_h, cy_wall_t),
+        mat=courtyard_plaster_mat,
+        tile_m=2.6,
+    )
+    # Rear wall of bldg_2 facing -X into the courtyard (overlap extends strictly outward, zero bore intrusion)
+    side_wing_w = cy_hw - hw
+    add_grained_box(
+        "arch23_courtyard_return_n",
+        center_enu=(x_back + 0.14, 0.5 * cy_h, zc - hw - side_wing_w * 0.5 - 0.05),
+        size_enu=(0.28, cy_h, side_wing_w + 0.1),
+        mat=courtyard_plaster_mat,
+        tile_m=2.6,
+    )
+    add_grained_box(
+        "arch23_courtyard_return_s",
+        center_enu=(x_back + 0.14, 0.5 * cy_h, zc + hw + side_wing_w * 0.5 + 0.05),
+        size_enu=(0.28, cy_h, side_wing_w + 0.1),
+        mat=courtyard_plaster_mat,
+        tile_m=2.6,
+    )
+    # Spandrel wall closing the space between the curved tunnel vault and upper rear courtyard wall
+    sp_mesh = bpy.data.meshes.new("arch23_courtyard_return_spandrel")
+    sp_obj = bpy.data.objects.new("arch23_courtyard_return_spandrel", sp_mesh)
+    bpy.context.collection.objects.link(sp_obj)
+    bm_sp = bmesh.new()
+    uv_sp = bm_sp.loops.layers.uv.verify()
+    n_sp = 24
+    for k in range(n_sp):
+        a0 = math.pi * (k / float(n_sp))
+        a1 = math.pi * ((k + 1) / float(n_sp))
+        z0, y0 = zc + hw * math.cos(a0), ys + ry * math.sin(a0)
+        z1, y1 = zc + hw * math.cos(a1), ys + ry * math.sin(a1)
+        _add_oriented_quad(
+            bm_sp, uv_sp,
+            [(x_back, y0, z0), (x_back, cy_h, z0), (x_back, cy_h, z1), (x_back, y1, z1)],
+            (-1.0, 0.0, 0.0),
+            uvs=((z0 / 2.6, y0 / 2.6), (z0 / 2.6, cy_h / 2.6), (z1 / 2.6, cy_h / 2.6), (z1 / 2.6, y1 / 2.6)),
+        )
+    bmesh.ops.remove_doubles(bm_sp, verts=bm_sp.verts[:], dist=1e-4)
+    bm_sp.normal_update()
+    bm_sp.to_mesh(sp_mesh)
+    bm_sp.free()
+    sp_obj.data.materials.append(courtyard_plaster_mat)
+
+    # 8. Authentic 3D Vilnius Courtyard Facade Details on `arch23_courtyard_back` (matching Vilniaus g. 23 courtyard)
+    fx = x_cy_back
+    dz_door = zc - 0.42
+    door_w, door_h = 1.46, 2.86
+    # Split stone plinth cleanly around the doorway so the lower door panels stay completely uncovered!
+    z_cy_n, z_cy_s = zc - cy_hw, zc + cy_hw
+    z_dn, z_ds = dz_door - door_w * 0.5 - 0.14, dz_door + door_w * 0.5 + 0.14
+    add_grained_box("arch23_cy_plinth_n", center_enu=(fx + 0.05, y_cy_floor + 0.34, 0.5 * (z_cy_n + z_dn)), size_enu=(0.10, 0.72, max(0.2, z_dn - z_cy_n)), mat=plinth_mat, tile_m=2.0)
+    add_grained_box("arch23_cy_plinth_s", center_enu=(fx + 0.05, y_cy_floor + 0.34, 0.5 * (z_ds + z_cy_s)), size_enu=(0.10, 0.72, max(0.2, z_cy_s - z_ds)), mat=plinth_mat, tile_m=2.0)
+    add_grained_box("arch23_cy_belt", center_enu=(fx + 0.09, 4.95, zc), size_enu=(0.18, 0.18, cy_hw * 2.0), mat=limestone_mat, tile_m=2.0)
+    add_grained_box("arch23_cy_cornice", center_enu=(fx + 0.16, 9.65, zc), size_enu=(0.32, 0.24, cy_hw * 2.0), mat=limestone_mat, tile_m=2.0)
+    _add_box("arch23_cy_eave_roof", center_enu=(fx + 0.38, 9.95, zc), size_enu=(0.95, 0.16, cy_hw * 2.0), mat=eave_mat)
+
+    # Slate-grey paneled double door with recessed 3-piece surround, molded leaf panels, brass handles & warm lit transom
+    _add_box("arch23_cy_door_jamb_n", center_enu=(fx + 0.075, y_cy_floor + door_h * 0.5 + 0.05, dz_door - door_w * 0.5 - 0.06), size_enu=(0.15, door_h + 0.12, 0.12), mat=trim_white_mat)
+    _add_box("arch23_cy_door_jamb_s", center_enu=(fx + 0.075, y_cy_floor + door_h * 0.5 + 0.05, dz_door + door_w * 0.5 + 0.06), size_enu=(0.15, door_h + 0.12, 0.12), mat=trim_white_mat)
+    _add_box("arch23_cy_door_lintel", center_enu=(fx + 0.075, y_cy_floor + door_h + 0.10, dz_door), size_enu=(0.16, 0.12, door_w + 0.24), mat=trim_white_mat)
+    _add_box("arch23_cy_door_slab", center_enu=(fx + 0.035, y_cy_floor + 1.15, dz_door), size_enu=(0.07, 2.24, door_w), mat=door_mat)
+    for side_sign in (-1.0, 1.0):
+        z_leaf = dz_door + side_sign * (door_w * 0.25)
+        _add_box(f"arch23_cy_door_panel_hi_{side_sign:+.0f}", center_enu=(fx + 0.075, y_cy_floor + 1.62, z_leaf), size_enu=(0.025, 0.88, door_w * 0.34), mat=door_panel_mat)
+        _add_box(f"arch23_cy_door_panel_lo_{side_sign:+.0f}", center_enu=(fx + 0.075, y_cy_floor + 0.62, z_leaf), size_enu=(0.025, 0.72, door_w * 0.34), mat=door_panel_mat)
+        _add_box(f"arch23_cy_door_handle_{side_sign:+.0f}", center_enu=(fx + 0.095, y_cy_floor + 1.08, dz_door + side_sign * 0.09), size_enu=(0.04, 0.14, 0.03), mat=brass_mat)
+    _add_box("arch23_cy_door_transom_bar", center_enu=(fx + 0.065, y_cy_floor + 2.28, dz_door), size_enu=(0.09, 0.08, door_w), mat=trim_white_mat)
+    _add_box("arch23_cy_door_seam", center_enu=(fx + 0.08, y_cy_floor + 1.15, dz_door), size_enu=(0.03, 2.20, 0.035), mat=iron_mat)
+    _add_box("arch23_cy_door_transom", center_enu=(fx + 0.03, y_cy_floor + 2.58, dz_door), size_enu=(0.05, 0.54, door_w - 0.06), mat=courtyard_window_glow_mat)
+    _add_box("arch23_cy_door_hood", center_enu=(fx + 0.36, y_cy_floor + door_h + 0.26, dz_door), size_enu=(0.74, 0.08, door_w + 0.54), mat=iron_mat)
+    _add_box("arch23_cy_door_step", center_enu=(fx + 0.24, y_cy_floor + 0.05, dz_door), size_enu=(0.48, 0.10, door_w + 0.36), mat=plinth_mat)
+    bpy.ops.mesh.primitive_uv_sphere_add(
+        segments=10, ring_count=6, radius=0.07,
+        location=_enu_to_b((fx + 0.22, y_cy_floor + door_h + 0.07, dz_door)),
+    )
+    dl_obj = bpy.context.active_object
+    dl_obj.name = "arch23_cy_door_lantern"
+    dl_obj.data.materials.append(bulb_mat)
+
+    # Helper for recessed 3D Old Town courtyard windows with open 4-sided frame, mullions, limestone sills & glowing glass
+    def add_cy_window(wname: str, z_w: float, y_center: float, ww: float, wh: float) -> None:
+        ft = 0.09
+        _add_box(f"{wname}_glass", center_enu=(fx + 0.025, y_center, z_w), size_enu=(0.04, wh, ww), mat=courtyard_window_glow_mat)
+        _add_box(f"{wname}_jamb_n", center_enu=(fx + 0.07, y_center, z_w - ww * 0.5 - ft * 0.5), size_enu=(0.14, wh + ft * 2.0, ft), mat=trim_white_mat)
+        _add_box(f"{wname}_jamb_s", center_enu=(fx + 0.07, y_center, z_w + ww * 0.5 + ft * 0.5), size_enu=(0.14, wh + ft * 2.0, ft), mat=trim_white_mat)
+        _add_box(f"{wname}_lintel", center_enu=(fx + 0.07, y_center + wh * 0.5 + ft * 0.5, z_w), size_enu=(0.14, ft, ww + ft * 2.0), mat=trim_white_mat)
+        _add_box(f"{wname}_mullion_v", center_enu=(fx + 0.06, y_center, z_w), size_enu=(0.05, wh, 0.05), mat=trim_white_mat)
+        _add_box(f"{wname}_mullion_h", center_enu=(fx + 0.06, y_center + wh * 0.18, z_w), size_enu=(0.05, 0.05, ww), mat=trim_white_mat)
+        _add_box(f"{wname}_sill", center_enu=(fx + 0.13, y_center - wh * 0.5 - 0.05, z_w), size_enu=(0.26, 0.10, ww + 0.28), mat=limestone_mat)
+
+    # Ground-floor courtyard windows (left/South visible through arch + right/North)
+    add_cy_window("arch23_cy_win_gf_s", zc + 1.55, y_cy_floor + 1.92, 1.12, 1.82)
+    add_cy_window("arch23_cy_win_gf_n", zc - 2.35, y_cy_floor + 1.92, 1.12, 1.82)
+    # 2nd-floor courtyard windows
+    for idx_w, z_w in enumerate((zc - 2.35, zc - 0.42, zc + 1.55)):
+        add_cy_window(f"arch23_cy_win_2f_{idx_w}", z_w, 6.95, 1.14, 1.95)
+
+    # Sloped South-wing side eave roof jutting into the courtyard (authentic Vilnius Old Town courtyard silhouette)
+    _add_box(
+        "arch23_cy_side_eave_s",
+        center_enu=(0.5 * (x_back + x_cy_back), 5.35, zc + cy_hw - 0.42),
+        size_enu=(cy_depth - 0.3, 0.18, 0.88),
+        mat=eave_mat,
+    )
+
+    # Merge static decorative arch23_* meshes by material to cut ~90 WebGL draw calls while preserving
+    # the 6 collision-contract structural meshes (`arch23_wall_n/s`, `arch23_vault`, `arch23_courtyard_*`).
+    keep_separate = {
+        "arch23_wall_n",
+        "arch23_wall_s",
+        "arch23_vault",
+        "arch23_courtyard_back",
+        "arch23_courtyard_wall_n",
+        "arch23_courtyard_wall_s",
+        "arch23_floor",
+    }
+    by_mat: dict[str, list[bpy.types.Object]] = {}
+    for obj in list(bpy.data.objects):
+        if obj.type != "MESH" or not obj.name.startswith("arch23_") or obj.name in keep_separate:
+            continue
+        mat_name = obj.data.materials[0].name if obj.data.materials else "default"
+        by_mat.setdefault(mat_name, []).append(obj)
+    merged_count = 0
+    for mat_name, objs in by_mat.items():
+        if len(objs) < 2:
+            continue
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in objs:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = objs[0]
+        bpy.ops.object.join()
+        bpy.context.active_object.name = f"arch23_decor_{mat_name}"
+        merged_count += len(objs) - 1
+
+    print(
+        f"Built 3D #23 vaulted tunnel (x={x_front:.2f}..{x_back:.2f}) & courtyard (x={x_back:.2f}..{x_cy_back:.2f}, "
+        f"z={zc - cy_hw:.2f}..{zc + cy_hw:.2f}; merged {merged_count} decor meshes)",
+        flush=True,
+    )
+
+
 def downscale_images_for_web_glb() -> None:
     """Downscale packed images in-memory prior to WebP glTF export for crisp close-ups within <6 MiB budget."""
     for img in bpy.data.images:
@@ -880,7 +1579,7 @@ def main() -> int:
     if not all((walls_obj, roofs_obj, ground_obj)):
         raise RuntimeError(f"Expected imported glTF objects missing; found {list(bpy.data.objects.keys())}")
 
-    process_buildings(walls_obj, roofs_obj, sq_man["buildings"], args.pbr_dir, pbr_man)
+    arch23_front_x = process_buildings(walls_obj, roofs_obj, sq_man["buildings"], args.pbr_dir, pbr_man)
     process_ground(ground_obj, args.pbr_dir, pbr_man)
     add_architectural_relief_and_props(
         args.pbr_dir,
@@ -888,6 +1587,7 @@ def main() -> int:
         lights_data,
         ground_y_m=float(sq_man.get("stats", {}).get("ground_median_y_m", 0.14)),
     )
+    add_arch23_walkin_tunnel_and_courtyard(ground_obj, arch23_front_x, args.pbr_dir, pbr_man)
 
     sun_data = bpy.data.lights.new(name="VilniusSun", type="SUN")
     sun_data.energy = 2.5
@@ -907,7 +1607,7 @@ def main() -> int:
         export_yup=True,
         export_materials="EXPORT",
         export_image_format="WEBP",
-        export_image_quality=80,
+        export_image_quality=78,
         export_texcoords=True,
         export_normals=True,
         export_lights=False,

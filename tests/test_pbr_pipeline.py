@@ -104,6 +104,28 @@ def test_derive_pbr_maps_directional_normals_depth_ao_mr_and_emissive_clean(tmp_
     assert float(mr[45, 45, 1]) < 0.25
     assert float(mr[45, 16, 1]) < 0.45
 
+    # 4. Recessed matte stone/cobble (low depth, non-dark non-glow) must NOT leak into glossy glass,
+    # and matte_rects_uv must force stone archways/jambs matte even in dark shadows.
+    arch_alb = np.full((64, 64, 3), [138, 122, 102], dtype=np.uint8)  # warm matte stone (~lum 0.49)
+    arch_alb[36:56, 40:56] = [32, 33, 35]                             # dark shadowed stone inside matte rect
+    arch_alb_path = tmp_path / "arch_alb.png"
+    Image.fromarray(arch_alb, mode="RGB").save(arch_alb_path)
+    arch_dep = np.full((64, 64), 24, dtype=np.uint8)                  # deeply recessed (d ~ 0.09)
+    arch_dep_path = tmp_path / "arch_dep.png"
+    Image.fromarray(arch_dep, mode="L").save(arch_dep_path)
+    arch_mr = tmp_path / "arch_mr.png"
+    generate_pbr_assets.derive_pbr_maps(
+        arch_alb_path,
+        out_normal=tmp_path / "arch_nrm.png",
+        out_mr=arch_mr,
+        depth_path=arch_dep_path,
+        kind="facade",
+        matte_rects_uv=[(0.55, 0.0, 0.95, 0.50)],
+    )
+    amr = np.asarray(Image.open(arch_mr).convert("RGB"), dtype=np.float32) / 255.0
+    assert float(amr[16, 16, 1]) > 0.78, f"recessed matte stone leaked gloss: rough={amr[16, 16, 1]:.3f}"
+    assert float(amr[46, 48, 1]) > 0.78, f"matte_rects_uv failed to zero dark archway gloss: rough={amr[46, 48, 1]:.3f}"
+
     out_c_nrm = tmp_path / "c_nrm.png"
     out_c_mr = tmp_path / "c_mr.png"
     generate_pbr_assets.derive_pbr_maps(alb_path, out_normal=out_c_nrm, out_mr=out_c_mr, kind="cobblestone")
@@ -191,6 +213,24 @@ def test_pbr_python_modules_compile_cleanly_with_3d_wall_displacement_and_gltf_a
     assert "glTF Material Output" in blender_src
     assert "bisect_plane" in blender_src
     assert 'colorspace_settings.name = "Non-Color"' in blender_src
+
+
+def test_arch23_opening_geometry_and_rim_clearance_helpers() -> None:
+    """Verify pure-Python #23 arched opening test and collar rim clearance falloff."""
+    spec = blender_build_pbr.ARCH23_SPEC
+    zc = spec["z_center"]
+    ys = spec["y_spring"]
+    # Inside vertical jambs and curved arch crown
+    assert blender_build_pbr.point_inside_arch23_opening(zc, 1.5) is True
+    assert blender_build_pbr.point_inside_arch23_opening(zc, ys + spec["ry"] - 0.15) is True
+    # Outside jambs, above crown, and at upper corner outside ellipse
+    assert blender_build_pbr.point_inside_arch23_opening(zc + spec["half_w"] + 0.15, 2.0) is False
+    assert blender_build_pbr.point_inside_arch23_opening(zc, ys + spec["ry"] + 0.15) is False
+    assert blender_build_pbr.point_inside_arch23_opening(zc + spec["half_w"] - 0.1, ys + spec["ry"] - 0.1) is False
+    # Rim clearance: 0 inside, small right behind collar, large at #23 plaque
+    assert blender_build_pbr.arch23_rim_clearance(zc, 2.0) == 0.0
+    assert blender_build_pbr.arch23_rim_clearance(zc + spec["half_w"] + 0.20, 2.0) < 0.30
+    assert blender_build_pbr.arch23_rim_clearance(zc + spec["half_w"] + 0.80, 2.0) > 0.70
 
 
 def test_b2_facade_displacement_validators_fail_closed_on_missing_maps_and_zero_movement() -> None:
