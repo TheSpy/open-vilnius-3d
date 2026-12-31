@@ -1,5 +1,7 @@
 # Open Vilnius 3D — 50m × 50m Walk-In Quality Micro-Lab
 
+**Live Demo (GitHub Pages):** https://thespy.github.io/open-vilnius-3d/ *(interactive Three.js + SparkJS 2.5.0 walk-in viewer with A/B comparison, 2025 airborne LiDAR, LoD2.2 roofs, CC BY 4.0 NŽT orthophoto, and COLMAP cameras)*
+
 A lean, single-focus scientific workbench for solving **street-level 3D Gaussian Splat walk-in quality** on one real **50.0 m × 50.0 m** square of historic Vilnius Old Town (`vilnius_vilniaus_g_50m`, Vilniaus g. 14–23: Pinavija → #23 Archway → Da Antonio), backed by overlapping **2025 airborne LiDAR**, **5 cm/px 2024 orthophoto**, **LoD2.2 pitched-roof buildings**, and **4K 10-bit HLG handheld video**.
 
 ## Coordinate Convention (`enu_yup_rhs`)
@@ -37,7 +39,8 @@ uv pip install --python .venv/bin/python -e ".[dev,sfm]"
 | Path | Role |
 | :--- | :--- |
 | `config/square_50m.json` | Locked 50m × 50m site spec (`vilnius_vilniaus_g_50m`), EPSG:3346/WGS84 bounds, ENU origin, and source paths. |
-| `lab/` | Core geospatial/ENU transforms (`geo.py`), zero-dep glTF writer (`glb_writer.py`), SPZ/PLY I/O (`spz_io.py`), metric Sim(3) LiDAR alignment & masked PSNR/SSIM evaluation (`align_eval.py`), 1-command square builder (`build_square.py`), local HTTP server (`serve_lab.py`), and offline vendor verifier (`vendor_check.py`). |
+| `config/published_lab_50m.json` | SHA-256-pinned catalog of CC BY 4.0, GDPR-redacted 50m GitHub Release assets (`lab-50m-v1`) staged by `.github/workflows/pages.yml`. |
+| `lab/` | Core geospatial/ENU transforms (`geo.py`), zero-dep glTF writer (`glb_writer.py`), SPZ/PLY I/O (`spz_io.py`), metric Sim(3) LiDAR alignment & masked PSNR/SSIM evaluation (`align_eval.py`), 1-command square builder (`build_square.py`), local HTTP server (`serve_lab.py`), static Pages packer/stager (`pages_site.py`), and offline vendor verifier (`vendor_check.py`). |
 | `experiments/` | Isolated SOTA 3DGS quality ladder (`Exp 0 → Exp 6` + empirically proven `champion_50m`, `train_50m.py`), peer-reviewed v1.6 primitives (`v16_primitives.py`), local M2 Pro `brush` runner (`run_local_brush.py`), and thin Colab launcher (`colab_50m_lab.ipynb`). |
 | `docs/50m-lab-results.md` | Full 9-run Tesla T4 CUDA ablation scorecard, visual inspection takeaways, and verified `gsplat==1.5.3` `3DGUT` limits. |
 | `viewer/` | Lean Three.js `0.188.0` + SparkJS `2.5.0` first-person walk-in & A/B experiment viewer with aligned LiDAR, LoD2.2, 5 cm orthophoto, and camera frustum overlays (100% offline vendored JS). |
@@ -53,7 +56,7 @@ Raw media and large geospatial inputs are gitignored under `data/`. Before runni
 - **5 cm/px Orthophoto (`ORTO_2024_LKS` / `ORT10LT_2024_2026`)**: Fetched and cached automatically by `lab.build_square`.
 - **Handheld Video (`data/raw/videos/PXL_20261230_093206471.mp4`)**: Local 4K street walk clip covering Vilniaus g. 14–23 (`[176.5, 202.5]` s), or substitute your own video and update `config/square_50m.json`.
 
-> **Archive & Pages note:** Git tag `archive/pilot-2.1km2-v1` preserves the complete pre-reset 2.1 km² MapLibre/deck.gl/tram viewer and open-city pipeline. Removing `.github/workflows/pages.yml` stops new automatic Pages deployments from `main` without altering existing GitHub Releases.
+> **Archive & Pages note:** Git tag `archive/pilot-2.1km2-v1` preserves the complete pre-reset 2.1 km² MapLibre/deck.gl/tram viewer and open-city pipeline. `.github/workflows/pages.yml` deploys the static 50m Walk-In Quality Lab from `main` using SHA-256-verified CC BY 4.0 release assets (`config/published_lab_50m.json`, NŽT `ORT10LT_2024_2026` orthophoto, and GDPR-redacted `.spz` models).
 
 ## Experiment Ladder (`Exp 0 → Exp 6` + `champion_50m`, Colab CUDA `gsplat 1.5.3`)
 
@@ -83,4 +86,4 @@ See [`docs/50m-lab-results.md`](docs/50m-lab-results.md) for the complete 9-run 
 ## Licensing
 
 - **Code:** MIT (`LICENSE`). Third-party vendored JS in `viewer/vendor/` retains upstream licenses (`viewer/vendor/manifest.json`).
-- **Open Geospatial Data (CC BY 4.0):** 2025 `Lidar_DR_LT` © Nacionalinė žemės tarnyba prie Aplinkos ministerijos (NŽT) via geoportal.lt; GRPK footprints © AM / SSVA; NŽT `ORT10LT_2024_2026` orthophoto fallback. Vilnius municipal `ORTO_2024_LKS` is used locally as a cached top-down RGB reference.
+- **Open Geospatial Data (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/):** 2025 `Lidar_DR_LT` © Nacionalinė žemės tarnyba prie Aplinkos ministerijos (NŽT) via geoportal.lt; GRPK footprints © AM / SSVA; NŽT `ORT10LT_2024_2026` orthophoto (cropped to the 50 m ENU square and used to colorize the published `lidar_50m.ply`). Local builds and LiDAR-initialized training runs (`exp5_default_50m`, `exp5_default_20k_50m`) also use Vilnius municipal `ORTO_2024_LKS` © SĮ „Vilniaus planas“ / Vilniaus m. savivaldybė as an initial top-down RGB reference. Published `.spz` models delete Gaussians inside the `#23` archway parked vehicle license-plate 3D box prior to release.
