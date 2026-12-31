@@ -39,13 +39,16 @@ from experiments.run_local_brush import (
     validate_brush_split,
 )
 from experiments.train_50m import (
+    ALL_PRESETS,
     COORD_FRAME,
     EXP_PRESETS,
     PRESET_ORDER,
+    STANDALONE_PRESETS,
     build_camera_pose_opt_torch,
     build_fallback_bilagrid_torch,
     build_gsplat_raster_kwargs,
     build_metrics_scorecard,
+    compute_bilagrid_identity_loss_torch,
     compute_color_corrected_psnr,
     compute_exp0_l1_mse_loss_torch,
     compute_masked_depth_loss_torch,
@@ -381,9 +384,10 @@ def test_exp0_through_exp6_preset_ladder_progression() -> None:
     assert c2.sh_degree == 3 and c2.sh_warmup_every == 1000 and c2.rasterize_mode == "antialiased"
     assert c2.spz_sh1_bits == 6 and c2.spz_sh_rest_bits == 5 and c2.use_bilagrid is False
 
-    # Exp 3: fused_bilagrid + TV=10.0
+    # Exp 3: fused_bilagrid + TV=10.0 + identity anchor (0.1)
     c3 = cfgs["exp3"]
     assert c3.use_bilagrid is True and c3.bilagrid_shape == (16, 16, 8) and c3.bilagrid_tv_weight == pytest.approx(10.0)
+    assert c3.bilagrid_identity_weight == pytest.approx(0.1)
     assert c3.strategy == "default"
 
     # Exp 4: MCMCStrategy 500k + opacity/scale reg
@@ -398,28 +402,112 @@ def test_exp0_through_exp6_preset_ladder_progression() -> None:
     assert c5.lidar_depth_weight == pytest.approx(0.2) and c5.lambda_flat == pytest.approx(0.01)
     assert c5.use_3dgut is False and c5.pose_opt is False
 
-    # Exp 6: OPENCV + 3DGUT + pose_opt + PLY vs SPZ real post-decode audit
+    # Exp 6: OPENCV + 3DGUT (MCMC, 3-ch RGB, no pose_opt per gsplat 1.5.3 limits) + PLY vs SPZ real post-decode audit
     c6 = cfgs["exp6"]
-    assert c6.camera_model == "OPENCV" and c6.use_3dgut is True
+    assert c6.camera_model == "OPENCV" and c6.use_3dgut is True and c6.strategy == "mcmc"
     assert c6.with_ut is True and c6.with_eval3d is True
-    assert c6.pose_opt is True and c6.pose_opt_lr == pytest.approx(1e-4)
+    assert c6.pose_opt is False and c6.pose_opt_lr == 0.0
+    assert c6.render_mode == "RGB" and c6.lidar_depth_weight == 0.0
     assert c6.export_formats == ("ply", "spz") and c6.eval_post_decode is True
 
-    # Overrides + incompatible override validation + inert unimplemented flags rejected (B6) + dry-run CLI
+    # Empirically proven champion_50m synthesis preset (exact parity with measured exp5_default_50m at 10k)
+    assert "champion_50m" in STANDALONE_PRESETS and "champion_50m" in ALL_PRESETS
+    champ = resolve_experiment_config("champion_50m")
+    assert champ.exp_id == "champion_50m" and champ.steps == 10_000
+    assert champ.strategy == "default" and champ.sh_degree == 3 and champ.rasterize_mode == "antialiased"
+    assert champ.use_bilagrid is False and champ.bilagrid_identity_weight == 0.0
+    assert champ.opacity_reg == 0.0 and champ.scale_reg == 0.0
+    assert champ.init_source == "sfm_plus_lidar" and champ.render_mode == "RGB+ED"
+    assert champ.lidar_depth_weight == pytest.approx(0.2) and champ.lambda_flat == pytest.approx(0.01)
+    assert champ.use_3dgut is False and champ.pose_opt is False
+
+    # Overrides + fail-fast gsplat 1.5.3 3DGUT & regularization guards (negative/NaN/Inf) + inert flags rejected
     c5_seg = resolve_experiment_config("exp5", overrides={"sky_mask_mode": "segformer"})
     assert c5_seg.sky_mask_mode == "segformer"
     c1_pose = resolve_experiment_config("exp1", overrides={"pose_opt": True})
     assert c1_pose.pose_opt is True and c1_pose.pose_opt_lr == pytest.approx(1e-4)
+    c5_nod = resolve_experiment_config("exp5", overrides={"lidar_depth_weight": 0.0})
+    assert c5_nod.render_mode == "RGB"
     with pytest.raises(ValueError, match="pose_opt_lr > 0"):
         resolve_experiment_config("exp1", overrides={"pose_opt": True, "pose_opt_lr": 0.0})
     with pytest.raises(ValueError, match="use_3dgut=True requires camera_model='OPENCV'"):
-        resolve_experiment_config("exp1", overrides={"use_3dgut": True, "camera_model": "SIMPLE_PINHOLE"})
+        resolve_experiment_config("exp4", overrides={"use_3dgut": True, "camera_model": "SIMPLE_PINHOLE"})
+    with pytest.raises(ValueError, match="incompatible with strategy='default'"):
+        resolve_experiment_config("exp2", overrides={"use_3dgut": True})
+    with pytest.raises(ValueError, match="incompatible with strategy='default'"):
+        resolve_experiment_config("exp2", overrides={"with_eval3d": True})
+    with pytest.raises(ValueError, match="incompatible with pose_opt=True"):
+        resolve_experiment_config("exp6", overrides={"pose_opt": True})
+    with pytest.raises(ValueError, match="only supports render_mode='RGB'"):
+        resolve_experiment_config("exp6", overrides={"lidar_depth_weight": 0.2})
+    for bad_reg in (
+        {"opacity_reg": -0.01},
+        {"scale_reg": -0.01},
+        {"bilagrid_identity_weight": -0.1},
+        {"opacity_reg": float("nan")},
+        {"scale_reg": float("inf")},
+        {"bilagrid_identity_weight": float("nan")},
+        {"lambda_flat": float("inf")},
+    ):
+        with pytest.raises(ValueError, match="must be finite and >= 0"):
+            resolve_experiment_config("exp4", overrides=bad_reg)
     for removed_flag in ("use_moge2", "render_2dgs", "moge_depth_weight"):
         with pytest.raises(ValueError, match="Unknown ExperimentConfig override"):
             resolve_experiment_config("exp5", overrides={removed_flag: True})
-    assert train_50m_main(["--exp", "exp4", "--steps", "5000", "--dry-run"]) == 0
     with pytest.raises(ValueError, match="Unsupported experiment preset"):
         resolve_experiment_config("exp99")
+
+
+def test_b3_cli_dry_run_json_wiring_and_no_3dgut_raster_kwargs(capsys: pytest.CaptureFixture[str]) -> None:
+    """B3: Parse --dry-run JSON for all new CLI flags and verify --exp exp6 --no-3dgut clears with_ut/with_eval3d."""
+    def _dry(argv: list[str]) -> dict:
+        assert train_50m_main([*argv, "--dry-run"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    d_champ = _dry(["--exp", "champion_50m", "--steps", "20000", "--eval-post-decode"])
+    assert d_champ["exp_id"] == "champion_50m" and d_champ["steps"] == 20000 and d_champ["eval_post_decode"] is True
+    assert d_champ["strategy"] == "default" and d_champ["opacity_reg"] == 0.0 and d_champ["scale_reg"] == 0.0
+
+    d_exp4 = _dry(["--exp", "exp4", "--steps", "5000", "--opacity-reg", "0.002", "--scale-reg", "0.003", "--no-bilagrid"])
+    assert d_exp4["steps"] == 5000 and d_exp4["opacity_reg"] == pytest.approx(0.002)
+    assert d_exp4["scale_reg"] == pytest.approx(0.003) and d_exp4["use_bilagrid"] is False
+
+    d_exp3 = _dry(["--exp", "exp3", "--bilagrid-identity-weight", "0.25"])
+    assert d_exp3["use_bilagrid"] is True and d_exp3["bilagrid_identity_weight"] == pytest.approx(0.25)
+
+    d_pose_on = _dry(["--exp", "exp2", "--pose-opt"])
+    assert d_pose_on["pose_opt"] is True and d_pose_on["pose_opt_lr"] == pytest.approx(1e-4)
+    d_pose_off = _dry(["--exp", "exp2", "--pose-opt", "--no-pose-opt"])
+    assert d_pose_off["pose_opt"] is False
+
+    d_exp6_noeval = _dry(["--exp", "exp6", "--no-eval-post-decode"])
+    assert d_exp6_noeval["eval_post_decode"] is False and d_exp6_noeval["use_3dgut"] is True
+
+    # Crucial B3 guard: --exp exp6 --no-3dgut --strategy default MUST clear with_ut & with_eval3d in config & rasterizer kwargs
+    d_exp6_no3dgut = _dry(["--exp", "exp6", "--no-3dgut", "--strategy", "default"])
+    assert d_exp6_no3dgut["strategy"] == "default"
+    assert d_exp6_no3dgut["use_3dgut"] is False
+    assert d_exp6_no3dgut["with_ut"] is False
+    assert d_exp6_no3dgut["with_eval3d"] is False
+
+    cfg_no3dgut = resolve_experiment_config("exp6", overrides={"use_3dgut": False, "strategy": "default"})
+    assert cfg_no3dgut.use_3dgut is False and cfg_no3dgut.with_ut is False and cfg_no3dgut.with_eval3d is False
+    dummy_view = {"width": 64, "height": 48, "K": np.eye(3, dtype=np.float32), "radial_coeffs": [0.01] * 6, "tangential_coeffs": [0.0, 0.0]}
+    rk = build_gsplat_raster_kwargs(
+        dummy_view,
+        cfg_no3dgut,
+        means=None,
+        quats=None,
+        scales=None,
+        opacities=None,
+        colors=None,
+        viewmat=np.eye(4, dtype=np.float32),
+        sh_degree=3,
+        device="cpu",
+        torch_mod=None,
+        is_eval=False,
+    )
+    assert "with_ut" not in rk and "with_eval3d" not in rk and "radial_coeffs" not in rk
 
 
 def test_b1_split_schema_contract_and_fail_loud(tmp_path: Path) -> None:
@@ -640,6 +728,12 @@ def test_b2_b3_faithful_gsplat153_end_to_end_exp0_to_exp6(tmp_path: Path) -> Non
             assert camera_model == "pinhole" and with_eval3d is True
             assert radial_coeffs is not None and tuple(radial_coeffs.shape) == (1, 6)
             assert tangential_coeffs is not None and tuple(tangential_coeffs.shape) == (1, 2)
+        if with_eval3d:
+            # Mirror real gsplat 1.5.3 kernel limits (3-ch RGB only; viewmats backward raises NotImplementedError)
+            if render_mode != "RGB":
+                raise ValueError("gsplat 1.5.3 with_eval3d only supports 3-channel RGB")
+            if viewmats.requires_grad:
+                raise NotImplementedError("gsplat 1.5.3 with_eval3d viewmats backward not implemented")
         lifecycle_log["raster_calls"].append(
             {
                 "sh_degree": sh_degree,
@@ -720,9 +814,9 @@ def test_b2_b3_faithful_gsplat153_end_to_end_exp0_to_exp6(tmp_path: Path) -> Non
         )
     )
 
-    # Execute ALL 7 presets end-to-end through train_gsplat_experiment!
+    # Execute ALL ladder presets (exp0..exp6) + champion_50m + pose_opt on exp2 end-to-end through train_gsplat_experiment!
     out_root = tmp_path / "runs"
-    for preset in PRESET_ORDER:
+    for preset in ALL_PRESETS:
         lifecycle_log["raster_calls"].clear()
         lifecycle_log["pre_steps"].clear()
         lifecycle_log["post_steps"].clear()
@@ -732,17 +826,23 @@ def test_b2_b3_faithful_gsplat153_end_to_end_exp0_to_exp6(tmp_path: Path) -> Non
         expected_strat = "mcmc" if preset in ("exp4", "exp5", "exp6") else "default"
         assert all(s[0] == expected_strat for s in lifecycle_log["post_steps"])
         assert card["config"]["effective_spz_version"] == 3 and card["config"]["spz_encoder"] == "python_v3"
-        if preset in ("exp2", "exp3", "exp4", "exp5", "exp6"):
+        if preset in ("exp2", "exp3", "exp4", "exp5", "exp6", "champion_50m"):
             assert any(rc["colors_k"] == 16 and rc["sh_degree"] == 3 for rc in lifecycle_log["raster_calls"])
             assert card["config"]["spz_antialiased_flag"] is True
         if preset in ("exp3", "exp4", "exp5", "exp6"):
             assert card["heldout_cc_psnr_db"] is not None
-        if preset in ("exp5", "exp6"):
+        if preset in ("exp5", "champion_50m"):
             assert card["lidar_init_used"] is True and card["config"]["lidar_used_for_depth"] is True
         if preset == "exp6":
+            assert card["lidar_init_used"] is True and card["config"]["lidar_used_for_depth"] is False
             # Both train AND eval AND post-decode SPZ eval used 3DGUT (`with_ut=True, with_eval3d=True`)
             assert all(rc["with_ut"] and rc["with_eval3d"] for rc in lifecycle_log["raster_calls"])
             assert card["post_decode"]["spz_decode_eval"]["post_decode_spz_psnr_db"] is not None
+
+    # Verify pose_opt=True works cleanly end-to-end on undistorted DefaultStrategy (exp2)
+    cfg_pose = resolve_experiment_config("exp2", exp_id="exp2_pose_50m", overrides={"steps": 100, "pose_opt": True})
+    card_pose = train_gsplat_experiment(cfg_pose, sq, out_root, gsplat_mod=StrictGsplatModule, device_override="cpu")
+    assert card_pose["config"]["pose_opt"] is True and card_pose["config"]["use_3dgut"] is False
 
 
 def test_b3_b4_lidar_depth_occlusion_and_opencv_distortion(tmp_path: Path) -> None:
@@ -1029,12 +1129,20 @@ def test_torch_exp0_exp3_exp5_exp6_losses_and_modules() -> None:
     tot0, l1_0, mse_0 = compute_exp0_l1_mse_loss_torch(pred, gt, mask, mse_weight=0.2, torch_mod=torch)
     assert float(tot0.item()) == pytest.approx(0.8 * float(l1_0.item()) + 0.2 * float(mse_0.item()), abs=1e-6)
 
-    # Exp 3 fallback bilateral grid identity at init + zero TV at init
+    # Exp 3 fallback bilateral grid identity at init + zero TV & identity-anchor loss at init
     bg = build_fallback_bilagrid_torch(num_views=4, grid_shape=(4, 4, 4), device="cpu")
     rgb_in = torch.rand((h, w, 3), dtype=torch.float32)
     rgb_out = bg.apply(1, rgb_in)
     assert torch.allclose(rgb_out, rgb_in, atol=1e-5)
     assert float(bg.tv_loss().item()) == pytest.approx(0.0, abs=1e-8)
+    assert float(compute_bilagrid_identity_loss_torch(bg.grids, torch_mod=torch).item()) == pytest.approx(0.0, abs=1e-8)
+    shifted = (bg.grids.detach() + 0.25).requires_grad_(True)
+    id_loss = compute_bilagrid_identity_loss_torch(shifted, torch_mod=torch)
+    assert float(id_loss.item()) == pytest.approx(0.0625, abs=1e-6)
+    id_loss.backward()
+    assert shifted.grad is not None and torch.isfinite(shifted.grad).all() and float(shifted.grad.abs().max().item()) > 0.0
+    with pytest.raises(ValueError, match="Expected bilateral grids shape"):
+        compute_bilagrid_identity_loss_torch(torch.zeros((4, 3, 2, 2, 2)), torch_mod=torch)
 
     # Exp 5 thin-axis scale-flattening & sparse LiDAR depth loss
     scales_log = torch.tensor([[-2.0, -2.0, -5.0], [-1.0, -4.0, -1.0]], dtype=torch.float32, requires_grad=True)
@@ -1093,6 +1201,7 @@ def test_colab_50m_notebook_schema_ast_thinness_and_zero_leakage() -> None:
     assert "square_50m_colmap.zip" in joined
     assert "gsplat==1.5.3" in joined
     assert "BUILD_SPZ_CLI = False" in joined and "zstandard" in joined
+    assert "ARCH_CACHE_DIR" in joined and "EXP_PRESET = 'champion_50m'" in joined
     # Zero personal email addresses or Google Drive file/folder IDs
     assert not re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", joined)
     assert not re.search(r"drive\.google\.com/(?:file/d|drive/folders)/[A-Za-z0-9_-]{15,}", joined)
@@ -1110,6 +1219,8 @@ def test_colab_50m_notebook_schema_ast_thinness_and_zero_leakage() -> None:
                 bound.add(a.asname or a.name)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             bound.add(node.id)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
     undefined = [
         (getattr(n, "lineno", 0), n.id)
         for n in ast.walk(combined_tree)

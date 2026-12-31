@@ -38,7 +38,8 @@ uv pip install --python .venv/bin/python -e ".[dev,sfm]"
 | :--- | :--- |
 | `config/square_50m.json` | Locked 50m × 50m site spec (`vilnius_vilniaus_g_50m`), EPSG:3346/WGS84 bounds, ENU origin, and source paths. |
 | `lab/` | Core geospatial/ENU transforms (`geo.py`), zero-dep glTF writer (`glb_writer.py`), SPZ/PLY I/O (`spz_io.py`), metric Sim(3) LiDAR alignment & masked PSNR/SSIM evaluation (`align_eval.py`), 1-command square builder (`build_square.py`), local HTTP server (`serve_lab.py`), and offline vendor verifier (`vendor_check.py`). |
-| `experiments/` | Isolated SOTA 3DGS quality ladder (`Exp 0 → Exp 6`, `train_50m.py`), peer-reviewed v1.6 primitives (`v16_primitives.py`), local M2 Pro `brush` runner (`run_local_brush.py`), and thin Colab launcher (`colab_50m_lab.ipynb`). |
+| `experiments/` | Isolated SOTA 3DGS quality ladder (`Exp 0 → Exp 6` + empirically proven `champion_50m`, `train_50m.py`), peer-reviewed v1.6 primitives (`v16_primitives.py`), local M2 Pro `brush` runner (`run_local_brush.py`), and thin Colab launcher (`colab_50m_lab.ipynb`). |
+| `docs/50m-lab-results.md` | Full 9-run Tesla T4 CUDA ablation scorecard, visual inspection takeaways, and verified `gsplat==1.5.3` `3DGUT` limits. |
 | `viewer/` | Lean Three.js `0.188.0` + SparkJS `2.5.0` first-person walk-in & A/B experiment viewer with aligned LiDAR, LoD2.2, 5 cm orthophoto, and camera frustum overlays (100% offline vendored JS). |
 | `tests/` | Fast unit tests covering core geometry/alignment/SPZ/server (`test_lab_core.py`), experiments (`test_experiments_50m.py`), and viewer/vendor integrity (`test_viewer_50m.py`). |
 | `data/` *(gitignored)* | Local build workspace (`data/square_50m/` and `data/experiments/<exp_id>/`). |
@@ -54,17 +55,20 @@ Raw media and large geospatial inputs are gitignored under `data/`. Before runni
 
 > **Archive & Pages note:** Git tag `archive/pilot-2.1km2-v1` preserves the complete pre-reset 2.1 km² MapLibre/deck.gl/tram viewer and open-city pipeline. Removing `.github/workflows/pages.yml` stops new automatic Pages deployments from `main` without altering existing GitHub Releases.
 
-## Experiment Ladder (`Exp 0 → Exp 6`, Colab CUDA `gsplat 1.5.3`)
+## Experiment Ladder (`Exp 0 → Exp 6` + `champion_50m`, Colab CUDA `gsplat 1.5.3`)
+
+See [`docs/50m-lab-results.md`](docs/50m-lab-results.md) for the complete 9-run Tesla T4 CUDA scorecard and empirical findings.
 
 | Exp | Cumulative Interventions Added | Primary Target |
 | :--- | :--- | :--- |
+| **`champion_50m`** | **Recommended synthesis (`Exp 2` `DefaultStrategy` + `SH3` Mip `antialiased` + `SfM ∪ Ortho-RGB LiDAR` init + `RGB+ED` occluded depth + `lambda_flat=0.01`, `10k` default / `20k` HQ)** | **Best empirical walk-in sharpness (`0.786` SSIM, `0.262` LPIPS at `10k` / `0.247` at `20k`, `97.4%` LiDAR ground fit — *disclosed LiDAR-init circularity; independent LoD2 fit `63.0%` vs `exp2` `67.0%`, scale `0.958×` vs `1.007×`*)** |
 | **Exp 0** | Control baseline (`L1+MSE`, `sh0`, `DefaultStrategy`, `SIMPLE_PINHOLE` passthrough, SfM-only init) | Ground-truth 50 m control |
 | **Exp 1** | `0.8*L1 + 0.2*(1-SSIM)` + SfM-vetoed sky alpha (`0.05`) + `OPENCV` undistortion + `absgrad` + tuned densification thresholds | Sharp masonry & zero sky floaters |
 | **Exp 2** | `sh_degree=3` progressive + Mip-Splatting (`antialiased`) + SPZ SH3 export | Specular glass/wet-cobble & anti-shimmer |
-| **Exp 3** | Per-frame `fused_bilagrid` exposure harmonization + TV loss (`10.0`) + color-corrected held-out PSNR | Eliminate HLG auto-exposure curtains |
+| **Exp 3** | Per-frame `fused_bilagrid` exposure harmonization + TV loss (`10.0`) + identity anchor (`0.1`) + color-corrected held-out PSNR | Eliminate HLG auto-exposure curtains without global contrast washout |
 | **Exp 4** | `MCMCStrategy` (`cap_max=500k`, opacity/scale reg `0.01`) | Stable density & locked browser budget |
 | **Exp 5** | Metric `SfM ∪ Ortho-RGB LiDAR` init + `RGB+ED` LoD2-occluded LiDAR depth + thin-axis surfel flattening | Tighter ground & facade geometry *(disclosed LiDAR-init circularity)* |
-| **Exp 6** | Native `OPENCV` + `3DGUT` (`with_ut`, `with_eval3d`, consistent distorted eval + effective-pose depth) + `pose_opt` + real post-decode `.spz` audit | Distortion/rolling-shutter & SPZ quantization audit |
+| **Exp 6** | Native `OPENCV` + `3DGUT` (`with_ut`, `with_eval3d`, `MCMCStrategy`, 3-ch `RGB`, `pose_opt=False` per `gsplat==1.5.3` kernel limits) + real post-decode `.spz` audit | Distortion/rolling-shutter & SPZ quantization audit |
 
 *Planned future follow-ons (not yet implemented in `train_50m.py`):* monocular MoGe-2 depth/normal priors and 2DGS surfel rasterization.
 

@@ -6,12 +6,14 @@ Pure-Python implementation of the scientific ablation ladder on the pre-aligned 
   - exp0: v1.5 baseline (L1+MSE, SH0, DefaultStrategy, no sky mask, classic rasterizer)
   - exp1: 0.8*L1 + 0.2*(1-SSIM) + sky alpha suppression (0.05, v1.6 SfM-vetoed / SegFormer-b0)
   - exp2: SH degree 3 (progressive warmup + f_rest_0..44) + Mip-Splatting (`antialiased`)
-  - exp3: Per-image exposure harmonization (`fused_bilagrid`) + TV loss (10.0)
+  - exp3: Per-image exposure harmonization (`fused_bilagrid`) + TV loss (10.0) + identity anchor (0.1)
   - exp4: `MCMCStrategy(cap_max=500_000, opacity_reg=0.01, scale_reg=0.01)`
   - exp5: Pre-aligned metric LiDAR (`SfM U Ortho-RGB LiDAR` init) + `RGB+ED` occluded LiDAR depth
           + thin-axis scale-flattening (`lambda_flat`)
-  - exp6: `OPENCV` + `3DGUT` (`with_ut=True, with_eval3d=True`) + `pose_opt`
+  - exp6: `OPENCV` + `3DGUT` (`with_ut=True, with_eval3d=True`, `MCMCStrategy`, 3-ch `RGB`, `pose_opt=False`)
           + `.ply` vs `.spz` real post-decode evaluation
+  - champion_50m: Empirically proven synthesis (`exp2` `DefaultStrategy` + `SH3` + Mip `antialiased`
+          + `SfM U Ortho-RGB LiDAR` init + `RGB+ED` occluded depth + `lambda_flat=0.01`, `10,000` steps default / `20,000` HQ)
 
 Works without PyTorch/CUDA for config resolution, COLMAP/PLY/LiDAR utilities, dry-run checks,
 and offline evaluation; lazy-imports `torch` and `gsplat` only when GPU training executes.
@@ -100,6 +102,7 @@ class ExperimentConfig:
     use_bilagrid: bool = False
     bilagrid_shape: tuple[int, int, int] = (16, 16, 8)
     bilagrid_tv_weight: float = 0.0
+    bilagrid_identity_weight: float = 0.0
     bilagrid_lr: float = 2e-3
 
     # Density control (DefaultStrategy vs MCMCStrategy)
@@ -157,6 +160,7 @@ EXP_PRESETS: dict[str, dict[str, Any]] = {
         "rasterize_mode": "classic",
         "use_bilagrid": False,
         "bilagrid_tv_weight": 0.0,
+        "bilagrid_identity_weight": 0.0,
         "strategy": "default",
         "use_absgrad": False,
         "grow_grad2d": 0.0002,
@@ -200,10 +204,11 @@ EXP_PRESETS: dict[str, dict[str, Any]] = {
         "spz_sh_rest_bits": 5,
     },
     "exp3": {
-        "title": "Exp 3: Exposure Harmonization (fused_bilagrid + TV=10)",
+        "title": "Exp 3: Exposure Harmonization (fused_bilagrid + TV=10 + Identity Anchor)",
         "use_bilagrid": True,
         "bilagrid_shape": (16, 16, 8),
         "bilagrid_tv_weight": 10.0,
+        "bilagrid_identity_weight": 0.1,
         "bilagrid_lr": 2e-3,
     },
     "exp4": {
@@ -223,19 +228,43 @@ EXP_PRESETS: dict[str, dict[str, Any]] = {
         "lambda_flat": 0.01,
     },
     "exp6": {
-        "title": "Exp 6: OPENCV + 3DGUT + pose_opt + PLY vs SPZ Post-Decode Audit",
+        "title": "Exp 6: OPENCV + 3DGUT (MCMC) + PLY vs SPZ Post-Decode Audit",
         "camera_model": "OPENCV",
         "use_3dgut": True,
         "with_ut": True,
         "with_eval3d": True,
-        "pose_opt": True,
-        "pose_opt_lr": 1e-4,
+        "pose_opt": False,
+        "pose_opt_lr": 0.0,
+        "lidar_depth_weight": 0.0,
+        "render_mode": "RGB",
         "export_formats": ("ply", "spz"),
         "eval_post_decode": True,
     },
 }
 
 PRESET_ORDER: tuple[str, ...] = ("exp0", "exp1", "exp2", "exp3", "exp4", "exp5", "exp6")
+
+# Empirically proven non-cumulative synthesis presets (built on top of an explicit ladder base)
+STANDALONE_PRESETS: dict[str, dict[str, Any]] = {
+    "champion_50m": {
+        "_base_preset": "exp2",
+        "title": "Champion 50m: Exp2 Default + SH3 Mip + LiDAR Init + RGB+ED Depth + Surfel Flat",
+        "steps": 10_000,
+        "use_bilagrid": False,
+        "bilagrid_tv_weight": 0.0,
+        "bilagrid_identity_weight": 0.0,
+        "strategy": "default",
+        "opacity_reg": 0.0,
+        "scale_reg": 0.0,
+        "init_source": "sfm_plus_lidar",
+        "render_mode": "RGB+ED",
+        "lidar_depth_weight": 0.2,
+        "lambda_flat": 0.01,
+        "eval_post_decode": False,
+    },
+}
+
+ALL_PRESETS: tuple[str, ...] = (*PRESET_ORDER, *STANDALONE_PRESETS.keys())
 
 
 def resolve_experiment_config(
@@ -245,18 +274,27 @@ def resolve_experiment_config(
     title: str | None = None,
     overrides: dict[str, Any] | None = None,
 ) -> ExperimentConfig:
-    """Resolve cumulative `exp0`..`exp6` ladder preset plus explicit validated overrides."""
+    """Resolve cumulative `exp0`..`exp6` ladder or standalone `champion_50m` preset plus validated overrides."""
     preset_norm = str(preset or "").strip().lower()
-    if preset_norm not in EXP_PRESETS:
-        raise ValueError(f"Unsupported experiment preset {preset!r}; expected one of {PRESET_ORDER}.")
-
-    merged: dict[str, Any] = {}
-    target_idx = PRESET_ORDER.index(preset_norm)
-    for name in PRESET_ORDER[: target_idx + 1]:
-        merged.update(EXP_PRESETS[name])
+    if preset_norm in EXP_PRESETS:
+        merged: dict[str, Any] = {}
+        target_idx = PRESET_ORDER.index(preset_norm)
+        for name in PRESET_ORDER[: target_idx + 1]:
+            merged.update(EXP_PRESETS[name])
+    elif preset_norm in STANDALONE_PRESETS:
+        spec = dict(STANDALONE_PRESETS[preset_norm])
+        base_name = str(spec.pop("_base_preset", "exp0"))
+        merged = {}
+        target_idx = PRESET_ORDER.index(base_name)
+        for name in PRESET_ORDER[: target_idx + 1]:
+            merged.update(EXP_PRESETS[name])
+        merged.update(spec)
+    else:
+        raise ValueError(f"Unsupported experiment preset {preset!r}; expected one of {ALL_PRESETS}.")
 
     merged["exp_preset"] = preset_norm
-    merged["exp_id"] = str(exp_id).strip() if exp_id else f"{preset_norm}_50m"
+    default_exp_id = preset_norm if preset_norm.endswith("_50m") else f"{preset_norm}_50m"
+    merged["exp_id"] = str(exp_id).strip() if exp_id else default_exp_id
     if title:
         merged["title"] = str(title).strip()
 
@@ -287,6 +325,13 @@ def resolve_experiment_config(
 
     if float(merged.get("lidar_depth_weight", 0.0)) > 0.0:
         merged["render_mode"] = "RGB+ED"
+    elif (
+        overrides
+        and overrides.get("lidar_depth_weight") is not None
+        and float(overrides["lidar_depth_weight"]) == 0.0
+        and overrides.get("render_mode") is None
+    ):
+        merged["render_mode"] = "RGB"
 
     if isinstance(merged.get("bilagrid_shape"), list):
         merged["bilagrid_shape"] = tuple(int(x) for x in merged["bilagrid_shape"])
@@ -321,14 +366,38 @@ def _validate_experiment_config(cfg: ExperimentConfig) -> None:
         raise ValueError(f"Unsupported render_mode: {cfg.render_mode!r}")
     if cfg.camera_model not in ("SIMPLE_PINHOLE", "PINHOLE", "SIMPLE_RADIAL", "OPENCV"):
         raise ValueError(f"Unsupported camera_model: {cfg.camera_model!r}")
-    if cfg.use_3dgut and cfg.camera_model != "OPENCV":
+    uses_3dgut = bool(cfg.use_3dgut or cfg.with_ut or cfg.with_eval3d)
+    if uses_3dgut and cfg.camera_model != "OPENCV":
         raise ValueError(f"use_3dgut=True requires camera_model='OPENCV', got {cfg.camera_model!r}.")
+    if uses_3dgut and cfg.strategy == "default":
+        raise ValueError(
+            "use_3dgut=True (with_eval3d=True) is incompatible with strategy='default' on gsplat 1.5.3 "
+            "(means2d.requires_grad is False, crashing DefaultStrategy.step_pre_backward); use --strategy mcmc."
+        )
+    if uses_3dgut and cfg.pose_opt:
+        raise ValueError(
+            "use_3dgut=True (with_eval3d=True) is incompatible with pose_opt=True on gsplat 1.5.3 "
+            "(viewmats backward raises NotImplementedError in gsplat/cuda/_wrapper.py); disable --pose-opt or --use-3dgut."
+        )
+    if uses_3dgut and cfg.render_mode != "RGB":
+        raise ValueError(
+            "use_3dgut=True (with_eval3d=True) only supports render_mode='RGB' (3 channels) on gsplat 1.5.3; "
+            "set --lidar-depth-weight 0.0."
+        )
     if cfg.pose_opt and cfg.pose_opt_lr <= 0.0:
         raise ValueError(f"pose_opt=True requires pose_opt_lr > 0, got {cfg.pose_opt_lr}.")
     if cfg.eval_post_decode and "spz" not in cfg.export_formats:
         raise ValueError("eval_post_decode=True requires 'spz' in export_formats.")
-    if cfg.lambda_flat < 0.0 or cfg.lidar_depth_weight < 0.0 or cfg.bilagrid_tv_weight < 0.0:
-        raise ValueError("Regularization weights must be >= 0.")
+    for name, val in (
+        ("lambda_flat", cfg.lambda_flat),
+        ("lidar_depth_weight", cfg.lidar_depth_weight),
+        ("bilagrid_tv_weight", cfg.bilagrid_tv_weight),
+        ("bilagrid_identity_weight", cfg.bilagrid_identity_weight),
+        ("opacity_reg", cfg.opacity_reg),
+        ("scale_reg", cfg.scale_reg),
+    ):
+        if not math.isfinite(val) or val < 0.0:
+            raise ValueError(f"Regularization weight {name} must be finite and >= 0, got {val!r}.")
     if cfg.max_gaussians < 1000 or cfg.mcmc_cap_max < 1000:
         raise ValueError("Gaussian cap must be >= 1000.")
 
@@ -1413,6 +1482,19 @@ def build_fallback_bilagrid_torch(num_views: int, grid_shape: tuple[int, int, in
     return FallbackBilateralGrid().to(device)
 
 
+def compute_bilagrid_identity_loss_torch(grids: Any, torch_mod: Any = None) -> Any:
+    """Identity-anchor penalty `mean((grids - I_3x4)^2)` preventing global exposure/contrast washout drift."""
+    torch = torch_mod if torch_mod is not None else __import__("torch")
+    if grids.ndim != 5 or int(grids.shape[1]) != 12:
+        raise ValueError(f"Expected bilateral grids shape (N, 12, L, Y, X), got {tuple(grids.shape)}")
+    eye12 = torch.tensor(
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        dtype=grids.dtype,
+        device=grids.device,
+    ).view(1, 12, 1, 1, 1)
+    return (grids - eye12).pow(2).mean()
+
+
 def build_camera_pose_opt_torch(num_views: int, device: Any = "cpu") -> Any:
     """Exp 6 SE(3) tangent-space per-camera pose refinement module (`delta_rot`, `delta_trans`)."""
     import torch
@@ -2241,6 +2323,10 @@ def train_gsplat_experiment(
         if bilagrid_mod is not None and cfg.bilagrid_tv_weight > 0.0:
             tv_val = total_variation_loss(bilagrid_mod.grids) if bilagrid_backend == "fused_bilagrid" else bilagrid_mod.tv_loss()
             loss = loss + cfg.bilagrid_tv_weight * tv_val
+        if bilagrid_mod is not None and cfg.bilagrid_identity_weight > 0.0:
+            loss = loss + cfg.bilagrid_identity_weight * compute_bilagrid_identity_loss_torch(
+                bilagrid_mod.grids, torch_mod=torch
+            )
 
         if cfg.opacity_reg > 0.0:
             loss = loss + cfg.opacity_reg * torch.sigmoid(params_dict["opacities"]).mean()
@@ -2456,28 +2542,35 @@ def train_gsplat_experiment(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="50m x 50m Vilnius Walk-In 3DGS Experiment Runner (Exp 0 -> Exp 6)")
-    p.add_argument("--exp", default="exp0", choices=list(PRESET_ORDER), help="Experiment ladder preset (exp0..exp6)")
-    p.add_argument("--exp-id", default=None, help="Output experiment folder ID (default: <exp>_50m)")
+    p = argparse.ArgumentParser(description="50m x 50m Vilnius Walk-In 3DGS Experiment Runner (Exp 0 -> Exp 6 + champion_50m)")
+    p.add_argument("--exp", default="exp0", choices=list(ALL_PRESETS), help="Experiment preset (exp0..exp6 or champion_50m)")
+    p.add_argument("--exp-id", default=None, help="Output experiment folder ID (default: <exp>_50m or champion_50m)")
     p.add_argument("--title", default=None, help="Human-readable experiment title for viewer HUD")
     p.add_argument("--data-dir", type=Path, default=Path("data/square_50m"), help="Pre-built 50m square dataset dir")
     p.add_argument("--out-dir", type=Path, default=Path("data/experiments"), help="Experiments output root directory")
-    p.add_argument("--steps", type=int, default=None, help="Training iterations (default 10000)")
+    p.add_argument("--steps", type=int, default=None, help="Training iterations (default 10000; use 20000 for HQ LPIPS)")
     p.add_argument("--sh-degree", type=int, default=None, choices=[0, 1, 2, 3])
     p.add_argument("--ssim-weight", type=float, default=None)
     p.add_argument("--sky-alpha-weight", type=float, default=None)
     p.add_argument("--sky-mask-mode", default=None, choices=["none", "v16_sfm_veto", "segformer"])
     p.add_argument("--rasterize-mode", default=None, choices=["classic", "antialiased"])
     p.add_argument("--strategy", default=None, choices=["default", "mcmc"])
+    p.add_argument("--opacity-reg", type=float, default=None)
+    p.add_argument("--scale-reg", type=float, default=None)
     p.add_argument("--bilagrid", dest="use_bilagrid", action="store_true", default=None)
     p.add_argument("--no-bilagrid", dest="use_bilagrid", action="store_false")
     p.add_argument("--bilagrid-tv-weight", type=float, default=None)
+    p.add_argument("--bilagrid-identity-weight", type=float, default=None)
     p.add_argument("--init-source", default=None, choices=["sfm", "sfm_plus_lidar"])
     p.add_argument("--lidar-depth-weight", type=float, default=None)
     p.add_argument("--lambda-flat", type=float, default=None)
     p.add_argument("--camera-model", default=None, choices=["SIMPLE_PINHOLE", "PINHOLE", "SIMPLE_RADIAL", "OPENCV"])
-    p.add_argument("--use-3dgut", action="store_true", default=None)
-    p.add_argument("--pose-opt", action="store_true", default=None)
+    p.add_argument("--use-3dgut", dest="use_3dgut", action="store_true", default=None)
+    p.add_argument("--no-3dgut", dest="use_3dgut", action="store_false")
+    p.add_argument("--pose-opt", dest="pose_opt", action="store_true", default=None)
+    p.add_argument("--no-pose-opt", dest="pose_opt", action="store_false")
+    p.add_argument("--eval-post-decode", dest="eval_post_decode", action="store_true", default=None)
+    p.add_argument("--no-eval-post-decode", dest="eval_post_decode", action="store_false")
     p.add_argument("--spz-cli", type=Path, default=None, help="Optional path to Niantic ply_to_spz binary")
     p.add_argument("--dry-run", action="store_true", help="Print resolved config JSON and exit without GPU training")
     return p
@@ -2493,14 +2586,18 @@ def main(argv: list[str] | None = None) -> int:
         "sky_mask_mode": args.sky_mask_mode,
         "rasterize_mode": args.rasterize_mode,
         "strategy": args.strategy,
+        "opacity_reg": args.opacity_reg,
+        "scale_reg": args.scale_reg,
         "use_bilagrid": args.use_bilagrid,
         "bilagrid_tv_weight": args.bilagrid_tv_weight,
+        "bilagrid_identity_weight": args.bilagrid_identity_weight,
         "init_source": args.init_source,
         "lidar_depth_weight": args.lidar_depth_weight,
         "lambda_flat": args.lambda_flat,
         "camera_model": args.camera_model,
         "use_3dgut": args.use_3dgut,
         "pose_opt": args.pose_opt,
+        "eval_post_decode": args.eval_post_decode,
     }
     cfg = resolve_experiment_config(args.exp, exp_id=args.exp_id, title=args.title, overrides=overrides)
     if args.dry_run:
