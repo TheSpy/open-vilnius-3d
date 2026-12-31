@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { createWorldCollider } from './collision.js';
+import { createWorldCollider, extractBoxObstaclesFromObject3D } from './collision.js';
 import {
   createWinterPerson,
   animateWinterPerson,
@@ -108,14 +108,14 @@ function buildSnowfall(scene) {
   };
 }
 
-/** Enable real-time cast/receive shadows on opaque actor meshes while leaving soft blob planes untouched. */
+/** Enable real-time cast/receive shadows on opaque actor meshes while leaving blobs, glass & beam cones untouched. */
 function enableActorShadows(root) {
   root.traverse((o) => {
     if (!o.isMesh || !o.material) return;
     const mats = Array.isArray(o.material) ? o.material : [o.material];
-    const isBlobPlane = mats.some((m) => m.transparent || m.isMeshBasicMaterial);
-    o.castShadow = !isBlobPlane;
-    o.receiveShadow = !isBlobPlane;
+    const skipShadow = Boolean(o.userData?.noShadow) || mats.some((m) => m.transparent || m.isMeshBasicMaterial);
+    o.castShadow = !skipShadow;
+    o.receiveShadow = !skipShadow;
   });
 }
 
@@ -582,6 +582,7 @@ export async function bootVilniusWalkGame() {
 
   pbrGroup.add(pbrG.scene);
   const aoMatsSeen = new Set();
+  const scaledNormalMats = new Set();
   let triTotal = 0;
   pbrG.scene.traverse((o) => {
     if (!o.isMesh || !o.material) return;
@@ -603,7 +604,10 @@ export async function bootVilniusWalkGame() {
       if (m.map) m.map.anisotropy = maxAniso;
       if (m.normalMap) {
         m.normalMap.anisotropy = maxAniso;
-        if (nm.startsWith('pbr_facade_')) scaleFacadeNormalMap(m, 1.2);
+        if (nm.startsWith('pbr_facade_') && !scaledNormalMats.has(m)) {
+          scaleFacadeNormalMap(m, 1.2);
+          scaledNormalMats.add(m);
+        }
       }
       if (m.aoMap) {
         m.aoMap.anisotropy = maxAniso;
@@ -615,9 +619,17 @@ export async function bootVilniusWalkGame() {
   state.aoMaterialsCount = aoMatsSeen.size;
   state.pbrTriangles = triTotal;
 
-  // Register exact LiDAR ground & LoD2.2 building hulls with collider + optional [L] LoD2 wireframe overlay
+  // Register exact LiDAR ground, LoD2.2 building hulls, and the 10 solid sidewalk planter boxes with collider
   collider.setGroundMesh(groundG.scene);
   collider.setBuildingsMesh(bldgG.scene);
+  let planterBoxes = extractBoxObstaclesFromObject3D(pbrG.scene, { namePattern: /^planter_rim_\d+$/i });
+  if (planterBoxes.length === 0) {
+    planterBoxes = extractBoxObstaclesFromObject3D(pbrG.scene, { namePattern: /^planter_box_\d+$/i });
+  }
+  if (planterBoxes.length === 0) {
+    console.warn('No planter_rim_*/planter_box_* meshes found in PBR GLB; planter box collisions disabled');
+  }
+  collider.setStaticBoxes(planterBoxes);
   lod2WireGroup = buildLod2Wireframe(bldgG.scene);
   scene.add(lod2WireGroup);
 
@@ -644,8 +656,8 @@ export async function bootVilniusWalkGame() {
   }
   collider.setStaticObstacles(poleObstacles);
 
-  // Spawn ambient Vilnius pedestrians & cars (with real shadows on opaque actor parts)
-  peds = createPedestrianSystem(scene, (x, z) => collider.sampleGroundY(x, z));
+  // Spawn ambient Vilnius pedestrians (steering around planter boxes) & cars with real shadows
+  peds = createPedestrianSystem(scene, (x, z) => collider.sampleGroundY(x, z), planterBoxes);
   traffic = createTrafficSystem(scene, (x, z) => collider.sampleGroundY(x, z));
   enableActorShadows(peds.group);
   enableActorShadows(traffic.group);

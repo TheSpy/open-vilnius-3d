@@ -203,8 +203,58 @@ export function buildGroundHeightfield(root, { minX = -25, maxX = 25, minZ = -25
 }
 
 /**
+ * Extract world-space 2D XZ AABB box obstacles from named Three.js meshes (e.g. `planter_rim_0..9`).
+ */
+export function extractBoxObstaclesFromObject3D(
+  root,
+  { namePattern = /^planter_rim_\d+$/i, pad = 0.0 } = {},
+) {
+  if (!root) return [];
+  root.updateMatrixWorld(true);
+  const byId = new Map();
+  const box3 = new THREE.Box3();
+
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry) return;
+    const matchName = namePattern.test(obj.name || '')
+      ? obj.name
+      : (obj.parent && namePattern.test(obj.parent.name || '') ? obj.parent.name : null);
+    if (!matchName) return;
+    box3.setFromObject(obj);
+    if (box3.isEmpty()) return;
+    const prev = byId.get(matchName);
+    if (prev) {
+      prev.minX = Math.min(prev.minX, box3.min.x - pad);
+      prev.maxX = Math.max(prev.maxX, box3.max.x + pad);
+      prev.minZ = Math.min(prev.minZ, box3.min.z - pad);
+      prev.maxZ = Math.max(prev.maxZ, box3.max.z + pad);
+    } else {
+      byId.set(matchName, {
+        id: matchName,
+        minX: box3.min.x - pad,
+        maxX: box3.max.x + pad,
+        minZ: box3.min.z - pad,
+        maxZ: box3.max.z + pad,
+      });
+    }
+  });
+
+  return Array.from(byId.values())
+    .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
+    .map((b) => ({
+      id: b.id,
+      minX: Number(b.minX.toFixed(4)),
+      maxX: Number(b.maxX.toFixed(4)),
+      minZ: Number(b.minZ.toFixed(4)),
+      maxZ: Number(b.maxZ.toFixed(4)),
+      cx: Number(((b.minX + b.maxX) * 0.5).toFixed(4)),
+      cz: Number(((b.minZ + b.maxZ) * 0.5).toFixed(4)),
+    }));
+}
+
+/**
  * Push a circle `(x, z, radius)` smoothly out of 2D wall segments, circular obstacles,
- * and outer playable bounds using iterative closest-point projection.
+ * axis-aligned box obstacles (e.g. sidewalk planters), and outer playable bounds.
  */
 export function resolveCircleMovement(
   x,
@@ -214,6 +264,7 @@ export function resolveCircleMovement(
   circleObstacles = [],
   bounds = DEFAULT_PLAY_BOUNDS,
   iterations = 4,
+  boxObstacles = [],
 ) {
   let px = x;
   let pz = z;
@@ -276,6 +327,35 @@ export function resolveCircleMovement(
       }
     }
 
+    for (let i = 0; i < boxObstacles.length; i++) {
+      const b = boxObstacles[i];
+      const cx = Math.max(b.minX, Math.min(b.maxX, px));
+      const cz = Math.max(b.minZ, Math.min(b.maxZ, pz));
+      const dx = px - cx;
+      const dz = pz - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < r2) {
+        hitObstacle = true;
+        if (d2 > 1e-10) {
+          const d = Math.sqrt(d2);
+          const push = radius - d + 0.002;
+          px += (dx / d) * push;
+          pz += (dz / d) * push;
+        } else {
+          // Center lies directly inside the AABB: push out across the nearest face
+          const dLeft = Math.abs(px - b.minX);
+          const dRight = Math.abs(b.maxX - px);
+          const dMinZ = Math.abs(pz - b.minZ);
+          const dMaxZ = Math.abs(b.maxZ - pz);
+          const m = Math.min(dLeft, dRight, dMinZ, dMaxZ);
+          if (m === dLeft) px = b.minX - radius - 0.002;
+          else if (m === dRight) px = b.maxX + radius + 0.002;
+          else if (m === dMinZ) pz = b.minZ - radius - 0.002;
+          else pz = b.maxZ + radius + 0.002;
+        }
+      }
+    }
+
     if (bounds) {
       if (px < bounds.minX + radius) { px = bounds.minX + radius; hitWall = true; }
       if (px > bounds.maxX - radius) { px = bounds.maxX - radius; hitWall = true; }
@@ -300,6 +380,7 @@ export function sweepCircleMovement(
   wallSegments,
   circleObstacles = [],
   bounds = DEFAULT_PLAY_BOUNDS,
+  boxObstacles = [],
 ) {
   const dx = toX - fromX;
   const dz = toZ - fromZ;
@@ -315,7 +396,7 @@ export function sweepCircleMovement(
   const stepZ = dz / steps;
 
   for (let s = 0; s < steps; s++) {
-    const r = resolveCircleMovement(cx + stepX, cz + stepZ, radius, wallSegments, circleObstacles, bounds);
+    const r = resolveCircleMovement(cx + stepX, cz + stepZ, radius, wallSegments, circleObstacles, bounds, 4, boxObstacles);
     cx = r.x;
     cz = r.z;
     if (r.hitWall) hitWall = true;
@@ -333,6 +414,7 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
   let buildingsRoot = null;
   let wallSegments = [];
   let staticCircles = [];
+  let staticBoxes = [];
 
   const camRay = new THREE.Raycaster();
   const tmpDir = new THREE.Vector3();
@@ -353,6 +435,10 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
     staticCircles = Array.isArray(circles) ? circles.slice() : [];
   }
 
+  function setStaticBoxes(boxes) {
+    staticBoxes = Array.isArray(boxes) ? boxes.slice() : [];
+  }
+
   function sampleGroundY(x, z, fallbackY = 0.14) {
     const baseY = heightfield ? heightfield.sample(x, z, fallbackY) : fallbackY;
     const onSidewalk = x < -5.5 || x > 3.5;
@@ -362,9 +448,9 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
   function resolvePlayer(x, z, radius = 0.42, dynamicCircles = [], fromX = null, fromZ = null) {
     const allCircles = dynamicCircles.length ? staticCircles.concat(dynamicCircles) : staticCircles;
     if (fromX !== null && fromZ !== null) {
-      return sweepCircleMovement(fromX, fromZ, x, z, radius, wallSegments, allCircles, bounds);
+      return sweepCircleMovement(fromX, fromZ, x, z, radius, wallSegments, allCircles, bounds, staticBoxes);
     }
-    return resolveCircleMovement(x, z, radius, wallSegments, allCircles, bounds);
+    return resolveCircleMovement(x, z, radius, wallSegments, allCircles, bounds, 4, staticBoxes);
   }
 
   function clampCamera(pivotPos, desiredCamPos, margin = 0.28, anchorPos = null, camRadius = 0.22) {
@@ -447,13 +533,16 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
     setGroundMesh,
     setBuildingsMesh,
     setStaticObstacles,
+    setStaticBoxes,
     sampleGroundY,
     resolvePlayer,
     clampCamera,
     getWallSegments: () => wallSegments,
+    getStaticBoxes: () => staticBoxes,
     getStats: () => ({
       wallSegmentCount: wallSegments.length,
       staticObstacleCount: staticCircles.length,
+      staticBoxCount: staticBoxes.length,
       groundReady: Boolean(groundRoot && heightfield),
       groundFilledRatio: heightfield ? Number(heightfield.filledRatio.toFixed(4)) : 0,
       buildingsReady: Boolean(buildingsRoot),

@@ -384,6 +384,160 @@ try {
     assert "NORMAL_HANDEDNESS_OK" in out
 
 
+def test_planter_box_colliders_and_curbside_pedestrian_avoidance_with_real_three() -> None:
+    """Verify 10 planter AABB extraction, player box-sliding/anti-tunneling, and zero pedestrian planter clipping."""
+    out = _run_viewer_node_esm(
+        """
+import * as THREE from 'three';
+globalThis.document = {
+  createElement: () => ({
+    width: 64,
+    height: 64,
+    getContext: () => ({
+      createRadialGradient: () => ({ addColorStop() {} }),
+      createLinearGradient: () => ({ addColorStop() {} }),
+      fillRect() {},
+    }),
+  }),
+};
+import {
+  extractBoxObstaclesFromObject3D,
+  createWorldCollider,
+} from './collision.js';
+import {
+  createPedestrianSystem,
+  createTrafficSystem,
+  createWinterPerson,
+  animateWinterPerson,
+} from './actors.js';
+
+// 1. Build a scene containing all 10 canonical planter_rim_0..9 boxes matching lab/blender_build_pbr.py
+const spots = [
+  [-7.35, -22.2], [-7.35, -16.8], [-7.35, -11.2], [-7.45, 4.8],
+  [-7.45, 11.4], [-7.45, 17.2], [-7.45, 22.8],
+  [4.85, -13.0], [4.85, -2.5], [4.85, 9.2],
+];
+const pbrMock = new THREE.Group();
+const rimGeo = new THREE.BoxGeometry(0.58, 0.03, 0.58);
+const rimMat = new THREE.MeshBasicMaterial();
+spots.forEach(([px, pz], idx) => {
+  const m = new THREE.Mesh(rimGeo, rimMat);
+  m.name = `planter_rim_${idx}`;
+  m.position.set(px, 0.55, pz);
+  pbrMock.add(m);
+});
+
+const boxes = extractBoxObstaclesFromObject3D(pbrMock);
+if (boxes.length !== 10) throw new Error(`expected 10 planter boxes, got ${boxes.length}`);
+if (Math.abs(boxes[0].minX - (-7.64)) > 1e-3 || Math.abs(boxes[0].maxX - (-7.06)) > 1e-3) {
+  throw new Error('wrong planter_rim_0 X bounds: ' + JSON.stringify(boxes[0]));
+}
+
+// 2. Player collision against planter AABB (direct center recovery, side push-out, and swept anti-tunneling)
+const col = createWorldCollider();
+col.setStaticBoxes(boxes);
+if (col.getStats().staticBoxCount !== 10) throw new Error('staticBoxCount mismatch');
+
+const rDirect = col.resolvePlayer(-7.35, -16.8, 0.42);
+if (!rDirect.hitObstacle) throw new Error('expected hitObstacle on direct planter center');
+const dx0 = Math.max(boxes[1].minX - rDirect.x, 0, rDirect.x - boxes[1].maxX);
+const dz0 = Math.max(boxes[1].minZ - rDirect.z, 0, rDirect.z - boxes[1].maxZ);
+if (Math.hypot(dx0, dz0) < 0.415) throw new Error('player remained inside planter AABB: ' + JSON.stringify(rDirect));
+
+// Swept move straight through planter_rim_7 at (4.85, -13.0) must stop cleanly outside
+const rSweep = col.resolvePlayer(4.85, -11.5, 0.42, [], 4.85, -14.5);
+if (!rSweep.hitObstacle || rSweep.z > boxes[7].minZ - 0.41) {
+  throw new Error('swept move tunneled through East planter: ' + JSON.stringify(rSweep));
+}
+
+// 3. Upgraded articulated winter person knee/elbow animation & smooth curb-side pedestrian planter avoidance
+const walker = createWinterPerson({ hatStyle: 'cap', coatStyle: 'parka', hasBag: true, hasCoffee: false });
+for (let i = 0; i < 20; i++) animateWinterPerson(walker, 0.05, 2.2);
+if (!Number.isFinite(walker.leftLeg.knee.rotation.x) || walker.leftLeg.knee.rotation.x < 0.02) {
+  throw new Error('expected articulated knee bend on walking stride');
+}
+
+const scene = new THREE.Scene();
+const peds = createPedestrianSystem(scene, () => 0.14, boxes);
+let westPasses = 0;
+let eastPasses = 0;
+for (let step = 0; step < 300; step++) {
+  peds.update(0.05, null);
+  const st = peds.getPedestriansState();
+  for (const p of st) {
+    for (const b of boxes) {
+      const cx = Math.max(b.minX, Math.min(b.maxX, p.x));
+      const cz = Math.max(b.minZ, Math.min(b.maxZ, p.z));
+      const dist = Math.hypot(p.x - cx, p.z - cz);
+      if (dist < 0.28) {
+        throw new Error(`pedestrian clipped planter ${b.id} at step ${step}: dist=${dist.toFixed(3)}m`);
+      }
+    }
+  }
+  // Verify opposing same-sidewalk walkers diverge & maintain >= 0.60m center separation when passing
+  for (let i = 0; i < st.length; i++) {
+    for (let j = i + 1; j < st.length; j++) {
+      if (st[i].isWest !== st[j].isWest || st[i].dir === st[j].dir) continue;
+      if (Math.abs(st[i].z - st[j].z) < 0.45) {
+        if (st[i].isWest) westPasses++;
+        else eastPasses++;
+        const sep = Math.hypot(st[i].x - st[j].x, st[i].z - st[j].z);
+        if (sep < 0.60) {
+          throw new Error(`opposing walkers interpenetrated on ${st[i].isWest ? 'West' : 'East'} at step ${step}: sep=${sep.toFixed(3)}m (${JSON.stringify(st[i])} vs ${JSON.stringify(st[j])})`);
+        }
+      }
+    }
+  }
+}
+if (westPasses === 0 || eastPasses === 0) {
+  throw new Error(`expected opposing passes on both sidewalks (west=${westPasses}, east=${eastPasses})`);
+}
+
+// Verify planter steering & hard push-out even when a player pushes a pedestrian toward an encroaching planter box
+const wideBox = [{ id: 'planter_wide', minX: -7.5, maxX: -6.55, minZ: -17.2, maxZ: -16.4, cx: -7.025, cz: -16.8 }];
+const pedsPush = createPedestrianSystem(new THREE.Scene(), () => 0.14, wideBox);
+for (let step = 0; step < 60; step++) {
+  pedsPush.update(0.05, { x: -5.9, y: 0.18, z: -16.8 });
+  for (const p of pedsPush.getPedestriansState()) {
+    const cx = Math.max(wideBox[0].minX, Math.min(wideBox[0].maxX, p.x));
+    const cz = Math.max(wideBox[0].minZ, Math.min(wideBox[0].maxZ, p.z));
+    if (Math.hypot(p.x - cx, p.z - cz) < 0.29) {
+      throw new Error(`player-pushed pedestrian clipped wide planter box at step ${step}: ${JSON.stringify(p)}`);
+    }
+  }
+}
+
+// 4. Upgraded Old Town cars: reflective MeshPhysicalMaterial glass, clearcoat paint, and night volumetric headlight cones
+const traffic = createTrafficSystem(scene, () => 0.14);
+let physicalCount = 0;
+let additiveConeCount = 0;
+traffic.group.traverse((o) => {
+  if (!o.isMesh || !o.material) return;
+  if (o.material.isMeshPhysicalMaterial) physicalCount++;
+  if (o.material.blending === THREE.AdditiveBlending) {
+    additiveConeCount++;
+    if (!o.userData?.noShadow) throw new Error('additive headlight effect must opt out of shadow casting');
+  }
+});
+if (physicalCount < 6) throw new Error(`expected physical paint + glass meshes across 3 cars, got ${physicalCount}`);
+if (additiveConeCount < 9) throw new Error(`expected 2 headlight cones + 1 pool per car (>=9), got ${additiveConeCount}`);
+
+traffic.setNightMode(false);
+let visibleConesDay = 0;
+traffic.group.traverse((o) => { if (o.isMesh && o.material?.blending === THREE.AdditiveBlending && o.parent?.visible) visibleConesDay++; });
+if (visibleConesDay !== 0) throw new Error('headlight cones should be hidden in Day mode');
+
+traffic.setNightMode(true);
+let visibleConesNight = 0;
+traffic.group.traverse((o) => { if (o.isMesh && o.material?.blending === THREE.AdditiveBlending && o.parent?.visible) visibleConesNight++; });
+if (visibleConesNight < 9) throw new Error('headlight cones should be visible in Night mode');
+
+console.log(`PLANTERS_AND_ACTORS_OK boxes=${boxes.length} physical=${physicalCount} cones=${additiveConeCount}`);
+"""
+    )
+    assert "PLANTERS_AND_ACTORS_OK" in out
+
+
 def test_serve_lab_unified_viewer_routes_mime_types_and_confinement(tmp_path: Path) -> None:
     py_compile.compile(str(ROOT / "lab" / "serve_lab.py"), doraise=True)
     sq_dir = tmp_path / "square"
