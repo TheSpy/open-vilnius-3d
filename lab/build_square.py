@@ -834,6 +834,40 @@ def extract_frames_and_clip(
     }
 
 
+def _compute_colmap_cache_fingerprint(
+    images_dir: Path,
+    origin: ENUOrigin,
+    bbox_lks94: list[float] | None = None,
+) -> dict[str, Any]:
+    """Content-sensitive fingerprint tying cached COLMAP reconstruction to images, ENU origin, and bbox."""
+    frame_files = sorted(images_dir.glob("frame_*.jpg"))
+    return {
+        "frames": [[p.name, int(p.stat().st_size)] for p in frame_files],
+        "origin_enu": [round(float(origin.e), 3), round(float(origin.n), 3), round(float(origin.z_las07), 3)],
+        "bbox_lks94": [round(float(v), 3) for v in bbox_lks94] if bbox_lks94 is not None else None,
+    }
+
+
+def _reconcile_skip_colmap_artifacts(
+    out_dir: Path,
+    origin: ENUOrigin,
+    bbox_lks94: list[float] | None = None,
+) -> bool:
+    """Return True iff existing sparse/0 matches current images+origin+bbox; otherwise purge stale COLMAP artifacts."""
+    want_fp = _compute_colmap_cache_fingerprint(out_dir / "images", origin, bbox_lks94)
+    fp_path = out_dir / ".colmap_raw" / "frames_fingerprint.json"
+    if (
+        fp_path.is_file()
+        and (out_dir / "sparse" / "0").is_dir()
+        and json.loads(fp_path.read_text(encoding="utf-8")) == want_fp
+    ):
+        return True
+    shutil.rmtree(out_dir / "sparse", ignore_errors=True)
+    for stale_art in ("cameras.json", "alignment.json", "square_50m_colmap.zip"):
+        (out_dir / stale_art).unlink(missing_ok=True)
+    return False
+
+
 # ─────────────────────────── Stage 4: pycolmap GLOMAP + Metric ENU Anchor + ZIP ───────────────────────────
 def run_colmap_and_anchor(
     out_dir: Path,
@@ -844,6 +878,7 @@ def run_colmap_and_anchor(
     walk_path_lks94: list[list[float]] | None,
     origin: ENUOrigin,
     *,
+    bbox_lks94: list[float] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
     """Run pycolmap OPENCV + exhaustive + global_mapping (GLOMAP), anchor to LiDAR in `enu_yup_rhs`, export sparse/0 + cameras.json."""
@@ -859,8 +894,7 @@ def run_colmap_and_anchor(
     t_sfm_start = time.perf_counter()
     mapper_used = "global_mapping"
     best_rec: Any = None
-    frame_files = sorted(images_dir.glob("frame_*.jpg"))
-    frames_sig = [[p.name, int(p.stat().st_size)] for p in frame_files]
+    frames_sig = _compute_colmap_cache_fingerprint(images_dir, origin, bbox_lks94)
     fp_path = raw_cache_dir / "frames_fingerprint.json"
     raw_cache_valid = (
         not force
@@ -1214,19 +1248,13 @@ def build_square(
             lod2_wall_samples_enu=bldg_res["lod2_wall_samples_enu"],
             walk_path_lks94=cfg.get("walk_path_lks94"),
             origin=origin,
+            bbox_lks94=bbox_lks94,
             force=force,
         )
         sparse_is_consistent = True
     else:
-        # In --skip-colmap mode, never package stale reconstruction artifacts that mismatch current extracted frames (B7)
-        cur_sig = [[p.name, int(p.stat().st_size)] for p in sorted((out_dir / "images").glob("frame_*.jpg"))]
-        fp_path = out_dir / ".colmap_raw" / "frames_fingerprint.json"
-        if fp_path.is_file() and json.loads(fp_path.read_text(encoding="utf-8")) == cur_sig and (out_dir / "sparse" / "0").is_dir():
-            sparse_is_consistent = True
-        else:
-            shutil.rmtree(out_dir / "sparse", ignore_errors=True)
-            for stale_art in ("cameras.json", "alignment.json", "square_50m_colmap.zip"):
-                (out_dir / stale_art).unlink(missing_ok=True)
+        # In --skip-colmap mode, never package stale reconstruction artifacts that mismatch images, origin, or bbox (B7)
+        sparse_is_consistent = _reconcile_skip_colmap_artifacts(out_dir, origin, bbox_lks94)
 
     half = 0.5 * float(cfg.get("size_m", 50.0))
     manifest: dict[str, Any] = {

@@ -481,6 +481,11 @@ def test_b1_split_schema_contract_and_fail_loud(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="does not partition"):
         load_train_eval_split(tmp_path, names, eval_every=8)
 
+    # Missing train_eval_split.json MUST fail loudly in validate_brush_split before training starts
+    (tmp_path / "train_eval_split.json").unlink()
+    with pytest.raises(FileNotFoundError, match="Missing canonical"):
+        validate_brush_split(tmp_path, names, eval_every=8)
+
 
 def test_b1_brush_eval_render_exact_population_and_failures(tmp_path: Path) -> None:
     """B1: Brush eval scoring requires exact 1-to-1 fresh renders matching pinned eval_frames (missing/dup/extra fail)."""
@@ -804,6 +809,18 @@ def test_b3_b4_lidar_depth_occlusion_and_opencv_distortion(tmp_path: Path) -> No
     u_sh = int(round(100.0 * ((0.2 - 0.6) / 6.0) + 50.0 - 0.5))
     assert u_sh != u_clear and v_sh[40, u_sh] and not v_sh[40, u_clear] and d_sh[40, u_sh] == pytest.approx(6.0, abs=1e-4)
 
+    # N1 OPENCV non-monotonic radial folding guard: k1=0.1, k2=-0.2 folds (0, 1.55, 0.98) onto principal point (r^2=2.5)!
+    # Guard MUST reject out-of-domain point before applying forward polynomial so NO false 0.98m depth is written!
+    fold_dist = (0.1, -0.2, 0.0, 0.0)
+    fold_pts = np.array([[0.0, 1.55, 0.98], [0.0, 0.0, 5.0]], dtype=np.float64)
+    d_fold, v_fold = project_lidar_depth_map(fold_pts, K, w2c, width=100, height=80, distortion_coeffs=fold_dist)
+    # Without the valid in-FOV point, principal point (50, 40) MUST have zero depth; with it, true 5.0m wins (not 0.98m!)
+    d_fold_only, v_fold_only = project_lidar_depth_map(
+        np.array([[0.0, 1.55, 0.98]], dtype=np.float64), K, w2c, width=100, height=80, distortion_coeffs=fold_dist
+    )
+    assert not np.any(v_fold_only), "Out-of-FOV folded point MUST NOT write any depth pixel!"
+    assert v_fold[40, 50] and d_fold[40, 50] == pytest.approx(5.0, abs=1e-4)
+
     # B3: OPENCV distortion shifts off-axis projected depth pixel consistently with forward distortion model
     pt_off = np.array([[2.0, 1.5, 5.0]], dtype=np.float64)
     dist = (-0.22, 0.06, 0.008, -0.005)
@@ -881,6 +898,51 @@ def test_b6_real_post_decode_spz_scoring_and_cc_psnr(tmp_path: Path) -> None:
     exposed_pred = np.clip(0.75 * base_img + 0.08, 0.0, 1.0)
     cc_psnr = compute_color_corrected_psnr(exposed_pred, base_img, np.ones((48, 64), dtype=np.uint8))
     assert cc_psnr > 60.0
+
+    # B6: External SPZ CLI reads effective_spz_version & spz_antialiased_flag from exported file header (not hardcoded 4/None)
+    import stat, sys as sys_mod
+    from experiments.train_50m import _export_formats_and_score_post_decode
+
+    fake_cli = tmp_path / "fake_ply_to_spz.py"
+    fake_cli.write_text(
+        f"#!{sys_mod.executable}\nimport shutil, sys\nshutil.copyfile({str(spz_path)!r}, sys.argv[2])\n",
+        encoding="utf-8",
+    )
+    fake_cli.chmod(fake_cli.stat().st_mode | stat.S_IXUSR)
+    dummy_ply = tmp_path / "dummy.ply"
+    dummy_ply.write_bytes(b"ply\nend_header\n")
+    cli_out = tmp_path / "cli_out"
+    cli_out.mkdir(parents=True, exist_ok=True)
+    exp_out = _export_formats_and_score_post_decode(
+        cfg6,
+        cli_out,
+        dummy_ply,
+        spz_cli=fake_cli,
+        heldout_views=[view],
+        rasterization_fn=fake_raster,
+        device=torch.device("cpu"),
+        torch_mod=torch,
+        pre_psnr_db=35.0,
+        pre_ssim=0.99,
+    )
+    assert exp_out["spz_encoder"] == "niantic_cli"
+    assert exp_out["effective_spz_version"] == 3
+    assert exp_out["spz_antialiased_flag"] is True
+    assert exp_out["spz_decode_eval"]["decoded_gaussians"] == n
+
+    # Pre-training zstd guard: if --spz-cli + eval_post_decode=True has no zstd decoder, fail BEFORE step 0!
+    from unittest.mock import patch
+
+    with patch("experiments.train_50m._has_zstd_decoder", return_value=False):
+        with pytest.raises(RuntimeError, match="zstandard"):
+            train_gsplat_experiment(
+                cfg6,
+                tmp_path / "nonexistent_sq",
+                tmp_path / "zstd_fail",
+                spz_cli=fake_cli,
+                gsplat_mod=type("G", (), {"DefaultStrategy": object, "MCMCStrategy": object, "rasterization": object}),
+                device_override="cpu",
+            )
 
 
 def test_ply_sh3_roundtrip_lidar_merge_depth_projection_and_eval(tmp_path: Path) -> None:
@@ -1030,6 +1092,7 @@ def test_colab_50m_notebook_schema_ast_thinness_and_zero_leakage() -> None:
     assert "experiments.train_50m" in joined
     assert "square_50m_colmap.zip" in joined
     assert "gsplat==1.5.3" in joined
+    assert "BUILD_SPZ_CLI = False" in joined and "zstandard" in joined
     # Zero personal email addresses or Google Drive file/folder IDs
     assert not re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", joined)
     assert not re.search(r"drive\.google\.com/(?:file/d|drive/folders)/[A-Za-z0-9_-]{15,}", joined)

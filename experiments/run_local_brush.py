@@ -714,11 +714,17 @@ def _render_preview_png(
 
 
 def validate_brush_split(data_dir: Path, image_names: list[str], eval_every: int = 8) -> dict[str, Any]:
-    """Validate canonical `train_eval_split.json` aligns with Brush's `--eval-split-every N` (offset 0) selection."""
+    """Validate canonical `train_eval_split.json` exists and aligns with Brush's `--eval-split-every N` (offset 0)."""
     dpath = Path(data_dir)
+    split_path = dpath / "train_eval_split.json"
+    if not split_path.is_file():
+        raise FileNotFoundError(
+            f"Missing canonical {split_path}: Brush uses offset-0 eval stride while fallback stride uses offset "
+            f"{int(eval_every) // 2}. Run lab.build_square to generate train_eval_split.json with eval_offset=0."
+        )
     split_res = load_train_eval_split(dpath, image_names, eval_every=eval_every)
     brush_expected_eval = [i for i in range(len(image_names)) if i % max(2, int(eval_every)) == 0]
-    if (dpath / "train_eval_split.json").exists() and split_res["eval_indices"] != brush_expected_eval:
+    if split_res["eval_indices"] != brush_expected_eval:
         raise ValueError(
             f"Pinned train_eval_split.json eval_indices={split_res['eval_indices']} do not match Brush "
             f"--eval-split-every {eval_every} (offset 0 -> {brush_expected_eval}). Rebuild split with eval_offset=0."

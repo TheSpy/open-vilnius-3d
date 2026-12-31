@@ -11,7 +11,7 @@ Pure-Python implementation of the scientific ablation ladder on the pre-aligned 
   - exp5: Pre-aligned metric LiDAR (`SfM U Ortho-RGB LiDAR` init) + `RGB+ED` occluded LiDAR depth
           + thin-axis scale-flattening (`lambda_flat`)
   - exp6: `OPENCV` + `3DGUT` (`with_ut=True, with_eval3d=True`) + `pose_opt`
-          + `.ply` / `.spz` / `.sog` real post-decode evaluation
+          + `.ply` vs `.spz` real post-decode evaluation
 
 Works without PyTorch/CUDA for config resolution, COLMAP/PLY/LiDAR utilities, dry-run checks,
 and offline evaluation; lazy-imports `torch` and `gsplat` only when GPU training executes.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import importlib.util
 import json
 import math
 import shutil
@@ -896,6 +897,43 @@ def load_glb_triangles_enu(glb_path: Path) -> np.ndarray:
     return np.concatenate(tris_list, axis=0) if tris_list else np.zeros((0, 3, 3), dtype=np.float64)
 
 
+def _max_valid_opencv_r2(
+    K_3x3: np.ndarray,
+    width: int,
+    height: int,
+    distortion_coeffs: tuple[float, float, float, float],
+) -> float:
+    """Upper bound on normalized `r^2 = u^2 + v^2` inside both the FOV and the monotonic OPENCV radial domain (N1).
+
+    Prevents out-of-FOV points from folding back into the image when `r * (1 + k1*r^2 + k2*r^4)` turns over:
+    the first turning point satisfies `d/dr [r*(1 + k1*r^2 + k2*r^4)] = 1 + 3*k1*s + 5*k2*s^2 = 0` (`s = r^2 > 0`).
+    """
+    fx = max(abs(float(K_3x3[0, 0])), 1e-6)
+    fy = max(abs(float(K_3x3[1, 1])), 1e-6)
+    cx = float(K_3x3[0, 2])
+    cy = float(K_3x3[1, 2])
+    max_u = max(abs(0.0 - cx), abs(float(width) - cx)) / fx
+    max_v = max(abs(0.0 - cy), abs(float(height) - cy)) / fy
+    r2_fov = 1.25 * (max_u * max_u + max_v * max_v)
+
+    k1, k2 = float(distortion_coeffs[0]), float(distortion_coeffs[1])
+    s_turn = float("inf")
+    if abs(k2) < 1e-12:
+        if k1 < 0.0:
+            s_turn = -1.0 / (3.0 * k1)
+    else:
+        a = 5.0 * k2
+        b = 3.0 * k1
+        disc = b * b - 4.0 * a
+        if disc >= 0.0:
+            sq = math.sqrt(disc)
+            roots = [(-b - sq) / (2.0 * a), (-b + sq) / (2.0 * a)]
+            pos_roots = [r for r in roots if r > 0.0]
+            if pos_roots:
+                s_turn = min(pos_roots)
+    return float(min(r2_fov, 0.95 * s_turn))
+
+
 def _distort_normalized_opencv(
     u: np.ndarray,
     v: np.ndarray,
@@ -1046,6 +1084,12 @@ def project_lidar_depth_map(
     cam_v = cam_pts[in_z]
     z_v = z[in_z]
     un, vn = cam_v[:, 0] / z_v, cam_v[:, 1] / z_v
+    if distortion_coeffs is not None:
+        r2_limit = _max_valid_opencv_r2(K, w, h, distortion_coeffs)
+        in_dom = (un * un + vn * vn) <= r2_limit
+        if not np.any(in_dom):
+            return depth_hw, valid_hw
+        cam_v, z_v, un, vn = cam_v[in_dom], z_v[in_dom], un[in_dom], vn[in_dom]
     ud, vd = _distort_normalized_opencv(un, vn, distortion_coeffs)
     u = K[0, 0] * ud + K[0, 2] - 0.5
     v = K[1, 1] * vd + K[1, 2] - 0.5
@@ -1782,6 +1826,11 @@ def score_post_decode_spz(
     }
 
 
+def _has_zstd_decoder() -> bool:
+    """Return True if either the `zstandard` Python package or `zstd` CLI binary is available for SPZ v4 decode."""
+    return importlib.util.find_spec("zstandard") is not None or shutil.which("zstd") is not None
+
+
 def _export_formats_and_score_post_decode(
     cfg: ExperimentConfig,
     exp_dir: Path,
@@ -1815,11 +1864,15 @@ def _export_formats_and_score_post_decode(
             results["spz_path"] = str(spz_path)
             results["spz_bytes"] = int(spz_path.stat().st_size)
             results["spz_encoder"] = "niantic_cli"
-            results["effective_spz_version"] = 4
-            results["spz_antialiased_flag"] = None  # external CLI uses PLY defaults
+            # Read actual SPZ version and antialiased flag directly from the exported binary header (B6)
+            from lab.spz_io import load_spz  # type: ignore[import-not-found]
+
+            hdr_cloud = load_spz(spz_path)
+            results["effective_spz_version"] = int(hdr_cloud.version)
+            results["spz_antialiased_flag"] = bool(hdr_cloud.antialiased)
         else:
             try:
-                from lab.spz_io import encode_spz_v3_bytes, read_3dgs_ply  # type: ignore[import-not-found]
+                from lab.spz_io import encode_spz_v3_bytes, load_spz, read_3dgs_ply  # type: ignore[import-not-found]
 
                 cloud_ply = read_3dgs_ply(ply_path)
                 anti = cfg.rasterize_mode == "antialiased"
@@ -1835,11 +1888,12 @@ def _export_formats_and_score_post_decode(
                     sh_rest_bits=cfg.spz_sh_rest_bits,
                 )
                 spz_path.write_bytes(spz_bytes_raw)
+                hdr_cloud = load_spz(spz_path)
                 results["spz_path"] = str(spz_path)
                 results["spz_bytes"] = int(len(spz_bytes_raw))
                 results["spz_encoder"] = "python_v3"
-                results["effective_spz_version"] = 3
-                results["spz_antialiased_flag"] = anti
+                results["effective_spz_version"] = int(hdr_cloud.version)
+                results["spz_antialiased_flag"] = bool(hdr_cloud.antialiased)
             except Exception as exc:
                 results["spz_export_error"] = f"{type(exc).__name__}: {exc}"
                 warnings.warn(f"SPZ export failed for {ply_path}: {exc}", RuntimeWarning, stacklevel=2)
@@ -1900,6 +1954,15 @@ def train_gsplat_experiment(
     torch.manual_seed(int(cfg.seed))
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(int(cfg.seed))
+
+    # Preflight SPZ v4 decode dependency before training starts when an external CLI will produce SPZ for post-decode eval (B6)
+    resolved_cli = spz_cli or (Path("/content/spz_build/ply_to_spz") if Path("/content/spz_build/ply_to_spz").exists() else None)
+    if cfg.eval_post_decode and "spz" in cfg.export_formats and resolved_cli is not None and Path(resolved_cli).exists():
+        if not _has_zstd_decoder():
+            raise RuntimeError(
+                f"Experiment {cfg.exp_id} uses external SPZ CLI ({resolved_cli}) with eval_post_decode=True, "
+                "which requires `zstandard` or the `zstd` binary to decode SPZ v4. Install `zstandard` or omit --spz-cli to use Python SPZ v3."
+            )
 
     t0 = time.time()
     data_path = Path(data_dir)

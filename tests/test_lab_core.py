@@ -24,7 +24,9 @@ from lab.align_eval import (
     load_square_lidar_targets,
 )
 from lab.build_square import (
+    _compute_colmap_cache_fingerprint,
     _fill_terrain_holes,
+    _reconcile_skip_colmap_artifacts,
     extract_frames_and_clip,
     fetch_or_load_ortho,
     select_sharpest_frames_by_bin,
@@ -153,6 +155,11 @@ def test_spz_v3_and_3dgs_ply_sh3_roundtrip(tmp_path: Path):
     assert np.max(np.abs(dec.positions - pos)) < 0.002
     assert np.max(np.abs(dec.rgb - rgb)) < 0.03
     assert np.max(np.abs(dec.alphas - alp)) < 0.01
+    # Verify quantized rotations, scales, and higher-order SH values round-trip accurately
+    q_dot = np.abs(np.sum(dec.rotations_xyzw * q, axis=1))
+    assert float(np.min(q_dot)) > 0.999
+    assert float(np.max(np.abs(dec.scales_log - scl))) < 0.08
+    assert float(np.max(np.abs(dec.sh_rest - sh_rest))) < 0.08
 
     # Round-trip through 3DGS binary PLY (checks f_rest channel-major <-> interleaved transpose!)
     ply_path = tmp_path / "model.ply"
@@ -398,9 +405,25 @@ def test_b7_cache_invalidation_on_config_and_video_change(tmp_path: Path, monkey
         extract_frames_and_clip(vid, [10.0, 20.0], out_dir, target_frames=12, eval_every=4, eval_offset=0)
     assert ffmpeg_called["n"] == 1
 
-    # 3. Verify COLMAP frames_sig JSON round-trip uses list-of-lists so cache hits cleanly
-    sig = [[p.name, int(p.stat().st_size)] for p in sorted((out_dir / "images").glob("frame_*.jpg"))]
-    assert json.loads(json.dumps(sig)) == sig
+    # 3. Verify COLMAP fingerprint includes images + origin + bbox and --skip-colmap purges stale artifacts on mismatch
+    orig1 = ENUOrigin(e=582500.0, n=6061780.0, z_las07=103.0)
+    orig2 = ENUOrigin(e=582510.0, n=6061780.0, z_las07=103.0)
+    (out_dir / ".colmap_raw").mkdir(parents=True, exist_ok=True)
+    (out_dir / "sparse" / "0").mkdir(parents=True, exist_ok=True)
+    (out_dir / "cameras.json").write_text("{}", encoding="utf-8")
+    (out_dir / "alignment.json").write_text("{}", encoding="utf-8")
+    (out_dir / "square_50m_colmap.zip").write_bytes(b"PK")
+    fp1 = _compute_colmap_cache_fingerprint(out_dir / "images", orig1, bbox1)
+    (out_dir / ".colmap_raw" / "frames_fingerprint.json").write_text(json.dumps(fp1), encoding="utf-8")
+    # Matching images + origin + bbox keeps sparse artifacts intact
+    assert _reconcile_skip_colmap_artifacts(out_dir, orig1, bbox1) is True
+    assert (out_dir / "sparse" / "0").is_dir() and (out_dir / "square_50m_colmap.zip").is_file()
+    # Changed origin invalidates and purges stale sparse/cameras/alignment/zip
+    assert _reconcile_skip_colmap_artifacts(out_dir, orig2, bbox1) is False
+    assert not (out_dir / "sparse").exists()
+    assert not (out_dir / "cameras.json").exists()
+    assert not (out_dir / "alignment.json").exists()
+    assert not (out_dir / "square_50m_colmap.zip").exists()
 
 
 def test_build_square_helpers_triangulation_terrain_holes_and_frame_bins():
