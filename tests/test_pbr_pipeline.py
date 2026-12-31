@@ -215,6 +215,49 @@ def test_pbr_python_modules_compile_cleanly_with_3d_wall_displacement_and_gltf_a
     assert 'colorspace_settings.name = "Non-Color"' in blender_src
 
 
+def test_terrain_following_curb_profile_and_ground_sampler_track_street_slope() -> None:
+    """Regression: curbs, planters & lamp bases must follow the 0.89m N-S LiDAR slope rather than a flat median Y."""
+    xs = np.array([-6.0, -5.5, -5.0, 3.0, 3.5, 4.0], dtype=np.float64)
+    zs = np.linspace(-25.0, 25.0, 101, dtype=np.float64)
+    gx, gz = np.meshgrid(xs, zs)
+    # Realistic Vilniaus g. N->S upward slope (-0.42m at z=-25m to +0.48m at z=+25m)
+    gy = 0.03 + 0.018 * gz
+    pts = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
+
+    sampler = blender_build_pbr.build_ground_height_sampler(pts, fallback_y=0.14)
+    # On-grid exact lookup
+    assert abs(sampler(-5.5, -16.0) - (0.03 + 0.018 * -16.0)) < 0.01
+    assert abs(sampler(3.5, 18.0) - (0.03 + 0.018 * 18.0)) < 0.01
+    # Off-grid IDW interpolation branch (used by planters & streetlamps between 0.5m grid vertices)
+    assert abs(sampler(-5.3, -16.2) - (0.03 + 0.018 * -16.2)) < 0.015
+    assert abs(sampler(3.7, 18.3) - (0.03 + 0.018 * 18.3)) < 0.015
+
+    # Streetlamp vertical layout tracks sloped sidewalk while keeping globe aligned in-range and clamped at bounds
+    base_n, pole_n, globe_n = blender_build_pbr.compute_streetlamp_vertical_layout(-0.36, 5.20)
+    assert base_n == pytest.approx(-0.38)
+    assert globe_n == pytest.approx(5.20)
+    assert 3.6 <= pole_n <= 5.8
+    _, pole_lo, _ = blender_build_pbr.compute_streetlamp_vertical_layout(0.40, 2.00)
+    _, pole_hi, _ = blender_build_pbr.compute_streetlamp_vertical_layout(-0.40, 8.00)
+    assert pole_lo == pytest.approx(3.6) and pole_hi == pytest.approx(5.8)
+
+    # Fallback on empty ground points returns fallback_y cleanly
+    empty_sampler = blender_build_pbr.build_ground_height_sampler(np.empty((0, 3)), fallback_y=0.22)
+    assert empty_sampler(-5.5, -16.0) == pytest.approx(0.22)
+
+    profile = blender_build_pbr.sample_curb_profile(
+        sampler, -5.5, z_min=-25.0, z_max=25.0, step_m=1.0, top_offset_m=0.09, bottom_depth_m=0.12
+    )
+    assert len(profile) == 51
+    for z, y_bot, y_top in profile:
+        y_true = 0.03 + 0.018 * z
+        # Curb base must stay buried below pavement and curb top must stay ~9 cm proud everywhere
+        assert y_bot < y_true - 0.08, f"curb floated at z={z}: y_bot={y_bot:.3f} vs ground={y_true:.3f}"
+        assert abs((y_top - y_true) - 0.09) < 0.015, f"curb height drifted at z={z}: top={y_top:.3f} vs ground={y_true:.3f}"
+    # North vs South curb top must reflect the full ~0.90 m street grade
+    assert profile[-1][2] - profile[0][2] > 0.85
+
+
 def test_arch23_opening_geometry_and_rim_clearance_helpers() -> None:
     """Verify pure-Python #23 arched opening test and collar rim clearance falloff."""
     spec = blender_build_pbr.ARCH23_SPEC

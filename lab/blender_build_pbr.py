@@ -87,6 +87,72 @@ def arch23_rim_clearance(
     return max(0.0, (r_norm - 1.0) * 0.5 * (hw + ry))
 
 
+def build_ground_height_sampler(
+    ground_pts_enu: np.ndarray,
+    *,
+    fallback_y: float = 0.14,
+    k_nearest: int = 4,
+):
+    """Build a fast IDW ground-height sampler `(x_g, z_g) -> y_g` from ENU ground vertices `(N, 3)`."""
+    pts = np.asarray(ground_pts_enu, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) == 0:
+        return lambda _x, _z: float(fallback_y)
+    xs = pts[:, 0]
+    ys = pts[:, 1]
+    zs = pts[:, 2]
+    k = max(1, min(int(k_nearest), len(pts)))
+
+    def sample(x_g: float, z_g: float) -> float:
+        d2 = (xs - float(x_g)) ** 2 + (zs - float(z_g)) ** 2
+        if k == 1:
+            return float(ys[int(np.argmin(d2))])
+        idx = np.argpartition(d2, k - 1)[:k]
+        d_sel = np.sqrt(d2[idx])
+        if float(d_sel.min()) < 1e-6:
+            return float(ys[idx[int(np.argmin(d_sel))]])
+        w = 1.0 / (d_sel + 0.04)
+        return float(np.sum(w * ys[idx]) / np.sum(w))
+
+    return sample
+
+
+def sample_curb_profile(
+    sample_y,
+    x_curb: float,
+    *,
+    z_min: float = -25.0,
+    z_max: float = 25.0,
+    step_m: float = 1.0,
+    top_offset_m: float = 0.09,
+    bottom_depth_m: float = 0.12,
+) -> list[tuple[float, float, float]]:
+    """Sample `(z, y_bot, y_top)` vertices for a terrain-following granite curb ribbon along `x_curb`."""
+    n_seg = max(1, int(round((float(z_max) - float(z_min)) / max(float(step_m), 0.25))))
+    zs = np.linspace(float(z_min), float(z_max), n_seg + 1)
+    profile: list[tuple[float, float, float]] = []
+    for z in zs:
+        zg = float(z)
+        yg = float(sample_y(x_curb, zg))
+        profile.append((zg, yg - float(bottom_depth_m), yg + float(top_offset_m)))
+    return profile
+
+
+def compute_streetlamp_vertical_layout(
+    ground_y: float,
+    target_globe_y: float,
+    *,
+    embed_m: float = 0.02,
+    globe_offset_m: float = 0.14,
+    min_pole_h: float = 3.6,
+    max_pole_h: float = 5.8,
+) -> tuple[float, float, float]:
+    """Return `(lamp_base_y, pole_h, globe_y)` seating a streetlamp base on `ground_y` with globe near `target_globe_y`."""
+    lamp_y = float(ground_y) - float(embed_m)
+    pole_h = max(float(min_pole_h), min(float(target_globe_y) - lamp_y - float(globe_offset_m), float(max_pole_h)))
+    globe_y = lamp_y + pole_h + float(globe_offset_m)
+    return lamp_y, pole_h, globe_y
+
+
 def validate_expected_depth_grids(
     expected_facades: list[int],
     depth_grids: dict[int, np.ndarray],
@@ -760,15 +826,108 @@ def _add_box(
     return obj
 
 
+def _add_terrain_curb_ribbon(
+    name: str,
+    *,
+    x_curb: float,
+    sample_y,
+    mat: bpy.types.Material,
+    width_x: float = 0.18,
+    z_min: float = -25.0,
+    z_max: float = 25.0,
+    step_m: float = 1.0,
+    top_offset_m: float = 0.09,
+    bottom_depth_m: float = 0.12,
+) -> bpy.types.Object:
+    """Build a continuous terrain-following granite curbstone ribbon hugging exact LiDAR `ground_50m.glb` heights."""
+    profile = sample_curb_profile(
+        sample_y,
+        x_curb,
+        z_min=z_min,
+        z_max=z_max,
+        step_m=step_m,
+        top_offset_m=top_offset_m,
+        bottom_depth_m=bottom_depth_m,
+    )
+    hw = float(width_x) * 0.5
+    x_w, x_e = float(x_curb) - hw, float(x_curb) + hw
+    tile_m = 1.8
+
+    mesh = bpy.data.meshes.new(name)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    bm = bmesh.new()
+    uv = bm.loops.layers.uv.verify()
+
+    for i in range(len(profile) - 1):
+        z0, yb0, yt0 = profile[i]
+        z1, yb1, yt1 = profile[i + 1]
+        u0, u1 = z0 / tile_m, z1 / tile_m
+        # Top granite face (+Y)
+        _add_oriented_quad(
+            bm, uv,
+            [(x_w, yt0, z0), (x_e, yt0, z0), (x_e, yt1, z1), (x_w, yt1, z1)],
+            (0.0, 1.0, 0.0),
+            uvs=((0.0, u0), (width_x / tile_m, u0), (width_x / tile_m, u1), (0.0, u1)),
+        )
+        # East face (+X)
+        _add_oriented_quad(
+            bm, uv,
+            [(x_e, yb0, z0), (x_e, yb1, z1), (x_e, yt1, z1), (x_e, yt0, z0)],
+            (1.0, 0.0, 0.0),
+            uvs=((u0, 0.0), (u1, 0.0), (u1, (yt1 - yb1) / tile_m), (u0, (yt0 - yb0) / tile_m)),
+        )
+        # West face (-X)
+        _add_oriented_quad(
+            bm, uv,
+            [(x_w, yb0, z0), (x_w, yt0, z0), (x_w, yt1, z1), (x_w, yb1, z1)],
+            (-1.0, 0.0, 0.0),
+            uvs=((u0, 0.0), (u0, (yt0 - yb0) / tile_m), (u1, (yt1 - yb1) / tile_m), (u1, 0.0)),
+        )
+
+    # North (-Z) and South (+Z) end caps
+    z_n, ybn, ytn = profile[0]
+    _add_oriented_quad(bm, uv, [(x_w, ybn, z_n), (x_e, ybn, z_n), (x_e, ytn, z_n), (x_w, ytn, z_n)], (0.0, 0.0, -1.0))
+    z_s, ybs, yts = profile[-1]
+    _add_oriented_quad(bm, uv, [(x_w, ybs, z_s), (x_w, yts, z_s), (x_e, yts, z_s), (x_e, ybs, z_s)], (0.0, 0.0, 1.0))
+
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-4)
+    bm.normal_update()
+    bm.to_mesh(mesh)
+    bm.free()
+    obj.data.materials.append(mat)
+    return obj
+
+
 def add_architectural_relief_and_props(
     pbr_dir: Path,
     pbr_manifest: dict[str, Any],
     lights_data: dict[str, Any],
+    ground_obj: bpy.types.Object | None = None,
     ground_y_m: float = 0.14,
 ) -> None:
-    """Add 3D awnings, projecting balconies, solid 3D planter boxes + foliage, blade signs & streetlamps."""
+    """Add 3D awnings, projecting balconies, terrain-following curbs, solid 3D planters, blade signs & streetlamps."""
+    if ground_obj is not None:
+        bpy.context.view_layer.update()
+        mat_w = ground_obj.matrix_world
+        ground_pts_enu = np.array(
+            [[(mat_w @ v.co).x, (mat_w @ v.co).z, -(mat_w @ v.co).y] for v in ground_obj.data.vertices],
+            dtype=np.float64,
+        )
+        if len(ground_pts_enu) == 0:
+            raise RuntimeError("ground_obj has 0 vertices; refusing to fall back to flat curb height")
+    else:
+        print("WARNING: ground_obj not provided to add_architectural_relief_and_props; using flat ground_y_m", flush=True)
+        ground_pts_enu = np.empty((0, 3), dtype=np.float64)
+    sample_y = build_ground_height_sampler(ground_pts_enu, fallback_y=ground_y_m)
+
+    sidewalk_nrm_name = ((pbr_manifest.get("materials") or {}).get("ground_sidewalk") or {}).get("normal")
+    stone_nrm_path = (pbr_dir / sidewalk_nrm_name) if sidewalk_nrm_name else None
+
     iron_mat = make_simple_material("pbr_cast_iron", (0.055, 0.06, 0.07, 1.0), roughness=0.40, metallic=0.84)
-    curb_mat = make_simple_material("pbr_granite_curb", (0.40, 0.41, 0.42, 1.0), roughness=0.48, metallic=0.04)
+    curb_mat = _make_grained_masonry_material(
+        "pbr_granite_curb", (0.38, 0.39, 0.40, 1.0), roughness=0.52, metallic=0.04, normal_path=stone_nrm_path, normal_strength=0.42
+    )
     stone_mat = make_simple_material("pbr_vilnius_stone", (0.58, 0.52, 0.44, 1.0), roughness=0.84, metallic=0.02)
     concrete_mat = make_simple_material("pbr_balcony_slab", (0.45, 0.42, 0.37, 1.0), roughness=0.80, metallic=0.02)
     planter_box_mat = make_simple_material("pbr_planter_pot_slate", (0.13, 0.14, 0.15, 1.0), roughness=0.72, metallic=0.08)
@@ -801,9 +960,20 @@ def add_architectural_relief_and_props(
         else None
     )
 
-    # 1. Exact 0.5m grid raised granite curbs along X=-5.5m (West) and X=+3.5m (East)
+    # 1. Terrain-following granite curbstones along X=-5.5m (West) and X=+3.5m (East) matching 2025 LiDAR slope
     for label, x_curb in (("curb_west", -5.5), ("curb_east", 3.5)):
-        _add_box(label, center_enu=(x_curb, ground_y_m + 0.05, 0.0), size_enu=(0.18, 0.12, 50.0), mat=curb_mat)
+        _add_terrain_curb_ribbon(
+            label,
+            x_curb=x_curb,
+            sample_y=sample_y,
+            mat=curb_mat,
+            width_x=0.18,
+            z_min=-25.0,
+            z_max=25.0,
+            step_m=1.0,
+            top_offset_m=0.09,
+            bottom_depth_m=0.12,
+        )
 
     # 2. Physical 3D Pinavija Red Awning on Building [1] West wall
     def add_slanted_awning(name: str, x_wall: float, z0: float, z1: float, y_top: float, proj_m: float, drop_m: float, mat: bpy.types.Material) -> None:
@@ -875,8 +1045,8 @@ def add_architectural_relief_and_props(
         tree_w, tree_h = 0.80, 0.82
         tree_uvs = ((0.0, 0.38), (1.0, 0.38), (1.0, 1.0), (0.0, 1.0))
         for idx, (px, pz) in enumerate(planter_spots):
-            # Ground slopes gently from -0.30m at North to +0.42m at South along Vilniaus g.
-            local_y = ground_y_m + (pz * 0.015)
+            # Seat each planter directly onto the exact 2025 LiDAR sidewalk height (embedded 1.5 cm so corners never hover)
+            local_y = sample_y(px, pz) - 0.015
             _add_box(f"planter_box_{idx}", center_enu=(px, local_y + box_h * 0.5, pz), size_enu=(box_w, box_h, box_w), mat=planter_box_mat)
             _add_box(f"planter_rim_{idx}", center_enu=(px, local_y + box_h - 0.005, pz), size_enu=(box_w + 0.04, 0.03, box_w + 0.04), mat=planter_box_mat)
             _add_box(f"planter_soil_{idx}", center_enu=(px, local_y + box_h + 0.004, pz), size_enu=(box_w - 0.06, 0.025, box_w - 0.06), mat=soil_mat)
@@ -900,24 +1070,24 @@ def add_architectural_relief_and_props(
         px, py_up, pz_south = [float(v) for v in light["position_enu"]]
         cat = light.get("category", "streetlamp")
         if cat == "streetlamp":
-            pole_h = max(3.8, min(py_up, 5.8))
+            lamp_y, pole_h, globe_y = compute_streetlamp_vertical_layout(sample_y(px, pz_south), py_up)
             bx, by = px, -pz_south
-            bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.065, depth=pole_h, location=(bx, by, ground_y_m + pole_h * 0.5))
+            bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.065, depth=pole_h, location=(bx, by, lamp_y + pole_h * 0.5))
             p_obj = bpy.context.active_object
             p_obj.name = f"streetlamp_pole_{idx}"
             p_obj.data.materials.append(iron_mat)
 
-            bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.135, depth=0.72, location=(bx, by, ground_y_m + 0.36))
+            bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.135, depth=0.72, location=(bx, by, lamp_y + 0.36))
             b_obj = bpy.context.active_object
             b_obj.name = f"streetlamp_base_{idx}"
             b_obj.data.materials.append(iron_mat)
 
-            bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=0.16, location=(bx, by, ground_y_m + pole_h + 0.14))
+            bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=0.16, location=(bx, by, globe_y))
             g_obj = bpy.context.active_object
             g_obj.name = f"streetlamp_globe_{idx}"
             g_obj.data.materials.append(bulb_mat)
 
-            bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=0.22, radius2=0.03, depth=0.22, location=(bx, by, ground_y_m + pole_h + 0.36))
+            bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=0.22, radius2=0.03, depth=0.22, location=(bx, by, globe_y + 0.22))
             c_obj = bpy.context.active_object
             c_obj.name = f"streetlamp_cap_{idx}"
             c_obj.data.materials.append(iron_mat)
@@ -1585,6 +1755,7 @@ def main() -> int:
         args.pbr_dir,
         pbr_man,
         lights_data,
+        ground_obj=ground_obj,
         ground_y_m=float(sq_man.get("stats", {}).get("ground_median_y_m", 0.14)),
     )
     add_arch23_walkin_tunnel_and_courtyard(ground_obj, arch23_front_x, args.pbr_dir, pbr_man)
