@@ -1,0 +1,68 @@
+name: Deploy 50m Walk-In Lab to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv with cached Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+
+      - name: Install project dependencies
+        run: |
+          uv venv --clear --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e .
+
+      - name: Verify vendored viewer assets (offline SHA-256)
+        run: .venv/bin/python -m lab.vendor_check
+
+      - name: Stage SHA-256-verified 50m Lab static site
+        run: |
+          .venv/bin/python -m lab.pages_site stage \
+            --viewer-dir viewer \
+            --catalog config/published_lab_50m.json \
+            --out _site
+          ls -lh _site/ _site/data/ _site/square/ _site/experiments/*/
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

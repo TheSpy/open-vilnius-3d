@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "repo": "TheSpy/open-vilnius-3d",
+  "release_tag": "lab-50m-v1",
+  "site_title": "Vilniaus g. 50m × 50m Walk-In Quality Lab",
+  "default_exp": "exp5_default_50m",
+  "baseline_exp": "exp0_50m",
+  "license": "CC BY 4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "attribution": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) · Lidar_DR_LT & ORT10LT_2024_2026 © Nacionalinė žemės tarnyba prie Aplinkos ministerijos (NŽT) · GRPK © AM / SSVA via geoportal.lt (cropped to 50m ENU square, recolored from ORT10LT) · Handheld 3DGS scans © Open Vilnius 3D contributors (plate-redacted; LiDAR-init runs seeded with Vilnius municipal ORTO_2024_LKS © SĮ „Vilniaus planas“ / Vilniaus m. savivaldybė)",
+  "ortho_source": "ORT10LT_2024_2026",
+  "ortho_source_mode": "cached_png",
+  "ortho_sha256": "bdc38d4e5ee67938688dc97c80d8765ae5fe6abbd0edd84249e12c2784faf37d",
+  "privacy_redacted": true,
+  "redaction_method": "delete_inside_3d_enu_box",
+  "redacted_splats_by_exp": {
+    "exp5_default_50m": 151,
+    "exp5_default_20k_50m": 121,
+    "exp2_50m": 148,
+    "exp0_50m": 152
+  },
+  "redaction_boxes_enu": [
+    {
+      "label": "vilniaus_g_23_archway_vehicle_plate",
+      "min": [
+        -8.38,
+        0.55,
+        16.05
+      ],
+      "max": [
+        -7.35,
+        0.99,
+        16.8
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "name": "square_manifest.json",
+      "target_relpath": "data/square_manifest.json",
+      "bytes": 4876,
+      "sha256": "2e2f6815f985dfce225090962b8a6984b26437c6e3a988a1efa0bd87d9d3dbf9",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/square_manifest.json"
+    },
+    {
+      "name": "experiments.json",
+      "target_relpath": "data/experiments.json",
+      "bytes": 27080,
+      "sha256": "faafa98566ca671d9353f3ac563ca593ef6dcd2e7c2225d5c97f5defa9de56ad",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/experiments.json"
+    },
+    {
+      "name": "lidar_50m.ply",
+      "target_relpath": "square/lidar_50m.ply",
+      "bytes": 1422897,
+      "sha256": "566b61cadb1bedeb6309ab078e6a44b3951102672b787fce391c3a739e37a6b3",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/lidar_50m.ply"
+    },
+    {
+      "name": "ortho_ort10lt_ccby.png",
+      "target_relpath": "square/ortho_ort10lt_ccby.png",
+      "bytes": 440649,
+      "sha256": "bdc38d4e5ee67938688dc97c80d8765ae5fe6abbd0edd84249e12c2784faf37d",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/ortho_ort10lt_ccby.png"
+    },
+    {
+      "name": "ground_50m.glb",
+      "target_relpath": "square/ground_50m.glb",
+      "bytes": 447820,
+      "sha256": "baaf0fedfc91051c659992b5dd426b656e15e09eae80f81c873f024ace87e98e",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/ground_50m.glb"
+    },
+    {
+      "name": "buildings_lod2_50m.glb",
+      "target_relpath": "square/buildings_lod2_50m.glb",
+      "bytes": 158692,
+      "sha256": "8eac8bf91eaf3f08c4d54fe586102df92e0c51fab0c4b1a402eee3912f622262",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/buildings_lod2_50m.glb"
+    },
+    {
+      "name": "cameras.json",
+      "target_relpath": "square/cameras.json",
+      "bytes": 130455,
+      "sha256": "a74810225a6fbb19165b3d1416cf79e92fdb0df96fb8e0f0f81bd224b374d7c8",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/cameras.json"
+    },
+    {
+      "name": "footprints_50m.geojson",
+      "target_relpath": "square/footprints_50m.geojson",
+      "bytes": 10157,
+      "sha256": "46d85bbc0dd056511a6130106cb14305fe42bcaddfc6bb0a0f5a8168aeb700b0",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/footprints_50m.geojson"
+    },
+    {
+      "name": "exp5_default_50m.spz",
+      "target_relpath": "experiments/exp5_default_50m/model.spz",
+      "bytes": 11518056,
+      "sha256": "6fbc6946f665a5f7fcd7fc8e324894acee4fefdf7c0f8356ace2d4978e1349e8",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/exp5_default_50m.spz"
+    },
+    {
+      "name": "exp5_default_20k_50m.spz",
+      "target_relpath": "experiments/exp5_default_20k_50m/model.spz",
+      "bytes": 13169144,
+      "sha256": "b24ed942d0bea7e9ec7106b4459d85a1772e972b0a54b012dc2069bf7f475ca1",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/exp5_default_20k_50m.spz"
+    },
+    {
+      "name": "exp2_50m.spz",
+      "target_relpath": "experiments/exp2_50m/model.spz",
+      "bytes": 10125963,
+      "sha256": "2183d93df77de1dfdd93cfc73c00011d3efeb9505375869dc7187a50754d11b3",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/exp2_50m.spz"
+    },
+    {
+      "name": "exp0_50m.spz",
+      "target_relpath": "experiments/exp0_50m/model.spz",
+      "bytes": 6255182,
+      "sha256": "db0a49f6dda9bac9d67e2211632f3c5cc4c7350f56bf5ee373a6e571d2f99f57",
+      "download_url": "https://github.com/TheSpy/open-vilnius-3d/releases/download/lab-50m-v1/exp0_50m.spz"
+    }
+  ]
+}

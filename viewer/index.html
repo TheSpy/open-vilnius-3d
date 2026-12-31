@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="lab-static" content="false" />
   <title>Vilniaus g. 50m × 50m Walk-In Quality Lab</title>
   <link rel="icon" href="data:," />
   <script type="importmap">
@@ -51,12 +52,14 @@
     .thumb { width:100%; max-height:112px; object-fit:cover; border-radius:7px; border:1px solid var(--bdr); margin-top:5px; display:block; }
     .top-pill { position:fixed; top:12px; right:12px; z-index:19; border-radius:999px; padding:6px 12px; font-size:11.5px; display:flex; align-items:center; gap:8px; font-variant-numeric:tabular-nums; max-width:calc(100vw - 180px); }
     .top-pill .ename { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .status { position:fixed; bottom:max(10px,env(safe-area-inset-bottom)); left:12px; z-index:19; border-radius:8px; padding:5px 10px; font-size:11px; color:var(--mut); font-variant-numeric:tabular-nums; max-width:calc(100vw - 165px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .status { position:fixed; bottom:max(10px,env(safe-area-inset-bottom)); left:12px; z-index:19; border-radius:8px; padding:5px 10px; font-size:11px; color:var(--mut); font-variant-numeric:tabular-nums; max-width:calc(100vw - 165px); }
+    #status-bar { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .credit { font-size:9.5px; color:var(--mut); opacity:.85; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .touch-pad { position:fixed; bottom:max(10px,env(safe-area-inset-bottom)); right:12px; z-index:21; border-radius:12px; padding:6px; display:grid; gap:4px; grid-template-columns:repeat(3,36px); grid-template-rows:repeat(2,34px); }
     .touch-pad button { padding:0; font-size:13px; font-weight:700; touch-action:none; user-select:none; -webkit-user-select:none; }
     .loader { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:30; border-radius:999px; padding:9px 16px; font-size:12.5px; pointer-events:none; }
     .loader.hidden { display:none; }
-    @media (max-width:760px) { .hud { top:8px; left:8px; width:calc(100vw - 16px); max-height:calc(100dvh - 110px); } .top-pill { top:8px; right:8px; font-size:10.5px; padding:5px 9px; } .status { left:8px; max-width:calc(100vw - 148px); font-size:10px; } .touch-pad { right:8px; } }
+    @media (max-width:760px) { .hud { top:8px; left:8px; width:calc(100vw - 16px); max-height:calc(100dvh - 110px); } .hud-title .chip, .top-pill .ename { display:none; } .top-pill { top:8px; right:8px; font-size:10.5px; padding:5px 9px; gap:5px; } .status { left:8px; max-width:calc(100vw - 156px); font-size:10px; } .credit { white-space:normal; line-height:1.25; } .touch-pad { right:8px; } }
   </style>
 </head>
 <body>
@@ -94,7 +97,7 @@
         <button type="button" id="btn-splats" class="on" title="Toggle Splats [G] (or [S] in Orbit / Alt+S)">[G] Splats</button>
         <button type="button" id="btn-lidar">[L] LiDAR</button>
         <button type="button" id="btn-mesh">[M] Mesh: Off</button>
-        <button type="button" id="btn-ortho">[O] 5cm Ortho</button>
+        <button type="button" id="btn-ortho">[O] Orthophoto</button>
       </div>
       <div class="g2" style="margin-top:5px">
         <button type="button" id="btn-cameras">[P] Cameras</button>
@@ -108,7 +111,7 @@
     </div>
   </aside>
 
-  <div id="status-bar" class="glass status">XYZ (0.0, 1.6, -19.0)m · WASD/Arrows · Drag look · [Tab] Orbit · [ ] A/B · [L][M][O][P]</div>
+  <div class="glass status"><div id="status-bar">XYZ (0.0, 1.6, -19.0)m · WASD/Arrows · Drag look · [Tab] Orbit · [ ] A/B · [L][M][O][P]</div><div class="credit">CC BY 4.0 · Lidar_DR_LT &amp; ORT10LT © NŽT · GRPK © AM/SSVA</div></div>
   <div class="glass touch-pad" aria-label="Touch walk controls">
     <button type="button" id="btn-touch-mode" title="Toggle Walk/Orbit">⟳</button>
     <button type="button" data-move="fwd" aria-label="Move forward">▲</button>
@@ -137,7 +140,10 @@
     const $ = (id) => document.getElementById(id);
     const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const num = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
-    const squareUrl = (p) => (!p ? '' : (p.startsWith('/') || p.startsWith('./') ? p : `/square/${p}`));
+    const IS_STATIC = Boolean(document.querySelector('meta[name="lab-static"][content="true"]'));
+    const SQUARE_API = IS_STATIC ? './data/square_manifest.json' : '/api/square';
+    const EXP_API = IS_STATIC ? './data/experiments.json' : '/api/experiments';
+    const squareUrl = (p) => (!p ? '' : (p.startsWith('/') || p.startsWith('./') ? p : (IS_STATIC ? `./square/${p}` : `/square/${p}`)));
 
     // Procedural Vilnius winter overcast equirectangular skybox (zero external assets; toggleable via [K])
     function buildOvercastSkyTexture() {
@@ -354,7 +360,7 @@
     }
 
     async function loadSquare() {
-      const resp = await fetch('/api/square'); if (!resp.ok) return;
+      const resp = await fetch(SQUARE_API); if (!resp.ok) return;
       const man = await resp.json(); state.squareManifest = man;
       const a = man.assets || {}, gltf = new GLTFLoader(), tasks = [];
       const loadGlb = (url, grp, tag, cb) => tasks.push(gltf.loadAsync(squareUrl(url)).then((g) => { grp.clear(); grp.add(g.scene); grp.updateMatrixWorld(true); applyMeshMode(state.layers.meshMode); cb?.(); }).catch((e) => state.errors.push(`${tag}: ${e.message}`)));
@@ -497,7 +503,8 @@
     }
 
     async function loadExperiments() {
-      try { const r = await fetch('/api/experiments'); const d = r.ok ? await r.json() : {}; state.experiments = Array.isArray(d.experiments) ? d.experiments : []; }
+      let defaultExpId = null, baselineExpId = null;
+      try { const r = await fetch(EXP_API); const d = r.ok ? await r.json() : {}; state.experiments = Array.isArray(d.experiments) ? d.experiments : []; defaultExpId = d.default_exp || null; baselineExpId = d.baseline_exp || null; }
       catch (_) { state.experiments = []; }
       const sel = $('exp-select'); sel.innerHTML = '';
       if (!state.experiments.length) {
@@ -509,9 +516,11 @@
       }
       $('zero-exp-notice').hidden = true;
       for (const exp of state.experiments) { const o = document.createElement('option'); o.value = exp.id; o.textContent = exp.title ? `${exp.id} — ${exp.title}` : exp.id; sel.appendChild(o); }
-      state.slotA = 0; state.slotB = state.experiments.length > 1 ? 1 : 0;
-      const wanted = new URLSearchParams(location.search).get('exp');
-      await selectExperiment(wanted ? Math.max(0, state.experiments.findIndex((e) => e.id === wanted)) : 0);
+      const findIdx = (id) => (id ? state.experiments.findIndex((e) => e.id === id) : -1);
+      const baseIdx = findIdx(baselineExpId), defIdx = findIdx(defaultExpId), wantedIdx = findIdx(new URLSearchParams(location.search).get('exp'));
+      state.slotA = baseIdx >= 0 ? baseIdx : 0;
+      state.slotB = defIdx >= 0 && defIdx !== state.slotA ? defIdx : (state.experiments.length > 1 ? (state.slotA === 0 ? 1 : 0) : state.slotA);
+      await selectExperiment(wantedIdx >= 0 ? wantedIdx : (defIdx >= 0 ? defIdx : 0));
     }
 
     // Wire HUD, touch D-pad, mouse/touch look & hotkeys
