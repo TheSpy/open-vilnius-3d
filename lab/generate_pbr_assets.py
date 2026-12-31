@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures
+import hashlib
 import io
 import json
 import os
@@ -78,6 +79,65 @@ def _extract_image_bytes(resp: dict[str, Any]) -> bytes:
     raise RuntimeError(f"No image bytes returned in Gemini response: {str(resp)[:400]}")
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(256 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def depth_cache_hash_path(depth_path: Path) -> Path:
+    return depth_path.with_suffix(depth_path.suffix + ".albedo_sha256")
+
+
+def is_depth_cache_valid(albedo_path: Path, depth_path: Path) -> bool:
+    """Return True only when depth_path exists, matches albedo dimensions, and matches albedo SHA-256."""
+    if not albedo_path.is_file() or not depth_path.is_file():
+        return False
+    hash_path = depth_cache_hash_path(depth_path)
+    if not hash_path.is_file():
+        return False
+    expected_sha = hash_path.read_text(encoding="utf-8").strip().lower()
+    if expected_sha != _sha256_file(albedo_path):
+        return False
+    with Image.open(albedo_path) as alb_im, Image.open(depth_path) as dep_im:
+        return alb_im.size == dep_im.size
+
+
+def validate_and_align_depth_image(
+    raw_depth_im: Image.Image,
+    albedo_size: tuple[int, int],
+    *,
+    min_long_edge_px: int = 1800,
+    max_aspect_rel_diff: float = 0.03,
+) -> Image.Image:
+    """Validate returned Gemini depth map resolution/aspect ratio and align exact pixel dimensions to albedo."""
+    dw, dh = int(raw_depth_im.size[0]), int(raw_depth_im.size[1])
+    aw, ah = int(albedo_size[0]), int(albedo_size[1])
+    if dw <= 0 or dh <= 0 or aw <= 0 or ah <= 0:
+        raise ValueError(f"Invalid image dimensions: depth={(dw, dh)}, albedo={(aw, ah)}")
+    if max(dw, dh) < int(min_long_edge_px):
+        raise ValueError(
+            f"Generated depth map too small ({dw}x{dh} < {min_long_edge_px}px long edge); refusing low-res depth"
+        )
+    aspect_a = aw / float(ah)
+    aspect_d = dw / float(dh)
+    rel_diff = abs(aspect_d - aspect_a) / max(aspect_a, 1e-6)
+    if rel_diff > float(max_aspect_rel_diff):
+        raise ValueError(
+            f"Depth map aspect ratio mismatch: depth={dw}x{dh} ({aspect_d:.4f}) vs "
+            f"albedo={aw}x{ah} ({aspect_a:.4f}, diff={rel_diff:.2%} > {max_aspect_rel_diff:.1%})"
+        )
+    gray = raw_depth_im.convert("L")
+    if gray.size != (aw, ah):
+        gray = gray.resize((aw, ah), Image.Resampling.LANCZOS)
+    return gray
+
+
 def derive_pbr_maps(
     albedo_path: Path,
     *,
@@ -85,18 +145,35 @@ def derive_pbr_maps(
     out_mr: Path,
     emissive_raw_path: Path | None = None,
     out_emissive_clean: Path | None = None,
+    depth_path: Path | None = None,
     kind: str = "facade",
 ) -> None:
-    """Derive tangent-space normal map, glTF metallic-roughness map (G=rough, B=metal), and clean night emissive."""
+    """Derive +Y-up tangent-space normal map, glTF ORM map (R=AO, G=rough, B=metal), and clean night emissive."""
     im = Image.open(albedo_path).convert("RGB")
     rgb = np.asarray(im, dtype=np.float32) / 255.0
     lum = 0.2126 * rgb[:, :, 0] + 0.7152 * rgb[:, :, 1] + 0.0722 * rgb[:, :, 2]
 
-    # Tangent-space normal map from multi-scale luminance relief
-    smooth = gaussian_filter(lum, sigma=1.2)
-    detail = lum - gaussian_filter(lum, sigma=4.0)
-    height = 0.65 * smooth + 0.35 * detail
-    strength = {"facade": 2.6, "cobblestone": 4.2, "sidewalk": 2.0, "roof": 3.8}.get(kind, 2.5)
+    depth_field: np.ndarray | None = None
+    if depth_path is not None and depth_path.is_file():
+        d_im = Image.open(depth_path).convert("L")
+        if d_im.size != im.size:
+            raise ValueError(
+                f"Depth map dimensions {d_im.size} do not match albedo dimensions {im.size}: {depth_path}"
+            )
+        depth_field = np.asarray(d_im, dtype=np.float32) / 255.0
+
+    # Tangent-space normal map: prefer architectural depth map when available (+ micro-grain from albedo)
+    if depth_field is not None:
+        d_smooth = gaussian_filter(depth_field, sigma=1.1)
+        micro = lum - gaussian_filter(lum, sigma=3.0)
+        height = 0.85 * d_smooth + 0.15 * np.clip(0.5 + micro * 1.4, 0.0, 1.0)
+        strength = 5.4
+    else:
+        smooth = gaussian_filter(lum, sigma=1.2)
+        detail = lum - gaussian_filter(lum, sigma=4.0)
+        height = 0.65 * smooth + 0.35 * detail
+        strength = {"facade": 2.6, "cobblestone": 4.2, "sidewalk": 2.0, "roof": 3.8}.get(kind, 2.5)
+
     gx = sobel(height, axis=1) * strength
     gy = sobel(height, axis=0) * strength
     # glTF / OpenGL / Blender tangent-space normal maps use +Y up; axis=0 grows downward so ny = +gy
@@ -115,7 +192,6 @@ def derive_pbr_maps(
             em_im = em_im.resize(im.size, Image.Resampling.LANCZOS)
         em_rgb = np.asarray(em_im, dtype=np.float32) / 255.0
         em_lum = 0.2126 * em_rgb[:, :, 0] + 0.7152 * em_rgb[:, :, 1] + 0.0722 * em_rgb[:, :, 2]
-        # Warm glowing windows/lanterns have higher luminance & warm chroma than dim grey walls
         warmth = np.clip(em_rgb[:, :, 0] - 0.55 * em_rgb[:, :, 2], 0.0, 1.0)
         gate = np.clip((em_lum - 0.16) / 0.20, 0.0, 1.0)
         warm_gate = np.clip((warmth - 0.08) / 0.15, 0.0, 1.0)
@@ -124,26 +200,44 @@ def derive_pbr_maps(
         em_glow = np.max(clean_em, axis=-1)
         Image.fromarray(np.clip(clean_em * 255.0, 0, 255).astype(np.uint8)).save(out_emissive_clean, optimize=True)
 
-    # glTF MetallicRoughness texture: R=unused(1), G=roughness, B=metallic
+    # glTF ORM texture: R=Ambient Occlusion, G=Roughness, B=Metallic
     if kind == "cobblestone":
-        # Wet Vilnius winter cobblestones: dark low-grout puddles are very glossy (~0.14), stone tops ~0.34
         puddle = gaussian_filter(lum, sigma=18.0)
         rough = np.clip(0.14 + 0.24 * np.clip((lum - 0.22) / 0.45, 0.0, 1.0) + 0.08 * puddle, 0.12, 0.48)
         metal = np.full_like(rough, 0.04)
+        grout_cav = np.maximum(0.0, gaussian_filter(lum, sigma=5.0) - lum)
+        ao = np.clip(1.0 - 1.3 * grout_cav, 0.42, 1.0)
     elif kind == "sidewalk":
         rough = np.clip(0.28 + 0.25 * lum, 0.24, 0.58)
         metal = np.full_like(rough, 0.03)
+        grout_cav = np.maximum(0.0, gaussian_filter(lum, sigma=4.0) - lum)
+        ao = np.clip(1.0 - 0.8 * grout_cav, 0.60, 1.0)
     elif kind == "roof":
         rough = np.clip(0.55 + 0.30 * lum, 0.48, 0.88)
         metal = np.full_like(rough, 0.06)
+        tile_cav = np.maximum(0.0, gaussian_filter(lum, sigma=5.0) - lum)
+        ao = np.clip(1.0 - 1.1 * tile_cav, 0.45, 1.0)
     else:
-        # Facade: matte plaster/masonry (0.76..0.90), glossy glass windows where dark glass or emissive (0.08..0.18)
         dark_glass = np.clip((0.28 - lum) / 0.18, 0.0, 1.0) * (1.0 - np.clip(np.abs(rgb[:, :, 0] - rgb[:, :, 2]) * 2.0, 0.0, 1.0))
-        glass_mask = np.maximum(np.clip(em_glow * 1.5, 0.0, 1.0), 0.65 * dark_glass)
-        rough = np.clip(0.84 - 0.72 * glass_mask, 0.08, 0.90)
-        metal = np.clip(0.02 + 0.08 * glass_mask, 0.02, 0.12)
+        if depth_field is not None:
+            d_s = gaussian_filter(depth_field, sigma=1.0)
+            # Multi-scale horizon cavity occlusion + deep recess darkening inside window reveals & archways
+            cav_fine = np.maximum(0.0, gaussian_filter(d_s, sigma=5.0) - d_s)
+            cav_wide = np.maximum(0.0, gaussian_filter(d_s, sigma=20.0) - d_s)
+            recess = np.clip((0.52 - d_s) / 0.52, 0.0, 1.0)
+            ao = np.clip(1.0 - 1.7 * cav_fine - 1.15 * cav_wide - 0.28 * recess, 0.24, 1.0)
+            deep_window = np.clip((0.28 - d_s) / 0.18, 0.0, 1.0)
+            glass_mask = np.maximum(np.maximum(np.clip(em_glow * 1.5, 0.0, 1.0), 0.75 * deep_window), 0.55 * dark_glass)
+            stone_trim = np.clip((d_s - 0.72) / 0.22, 0.0, 1.0)
+            rough = np.clip(0.86 - 0.14 * stone_trim - 0.74 * glass_mask, 0.08, 0.92)
+            metal = np.clip(0.02 + 0.09 * glass_mask, 0.02, 0.12)
+        else:
+            ao = np.ones_like(lum)
+            glass_mask = np.maximum(np.clip(em_glow * 1.5, 0.0, 1.0), 0.65 * dark_glass)
+            rough = np.clip(0.84 - 0.72 * glass_mask, 0.08, 0.90)
+            metal = np.clip(0.02 + 0.08 * glass_mask, 0.02, 0.12)
 
-    mr = np.stack([np.ones_like(rough), rough, metal], axis=-1)
+    mr = np.stack([ao, rough, metal], axis=-1)
     Image.fromarray(np.clip(mr * 255.0, 0, 255).astype(np.uint8)).save(out_mr, optimize=True)
 
 
@@ -157,6 +251,7 @@ def generate_facade_pair(
     ref_images: list[Path],
     albedo_prompt: str,
     emissive_prompt: str,
+    depth_prompt: str,
     out_dir: Path,
     image_model: str = DEFAULT_IMAGE_MODEL,
     reuse_albedo: Path | None = None,
@@ -165,6 +260,7 @@ def generate_facade_pair(
     albedo_path = out_dir / f"{bldg_key}_albedo.png"
     emissive_raw = out_dir / f"{bldg_key}_emissive_raw.png"
     emissive_clean = out_dir / f"{bldg_key}_emissive.png"
+    depth_path = out_dir / f"{bldg_key}_depth.png"
     normal_path = out_dir / f"{bldg_key}_normal.png"
     mr_path = out_dir / f"{bldg_key}_mr.png"
 
@@ -214,17 +310,53 @@ def generate_facade_pair(
         emissive_raw.write_bytes(_extract_image_bytes(resp2))
         print(f"Generated {emissive_raw.name} ({emissive_raw.stat().st_size // 1024} KB)", flush=True)
 
+    if not is_depth_cache_valid(albedo_path, depth_path):
+        resp3 = call_gemini_rest(
+            api_key,
+            image_model,
+            {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {"inlineData": {"mimeType": "image/png", "data": _b64_file(albedo_path)}},
+                            {"text": depth_prompt},
+                        ],
+                    }
+                ],
+                "generationConfig": {
+                    "responseModalities": ["IMAGE"],
+                    "imageConfig": {"aspectRatio": "16:9", "imageSize": "2K"},
+                },
+            },
+        )
+        with Image.open(albedo_path) as alb_im:
+            alb_size = alb_im.size
+        aligned_depth = validate_and_align_depth_image(
+            Image.open(io.BytesIO(_extract_image_bytes(resp3))),
+            alb_size,
+        )
+        aligned_depth.save(depth_path, optimize=True)
+        depth_cache_hash_path(depth_path).write_text(_sha256_file(albedo_path) + "\n", encoding="utf-8")
+        print(
+            f"Generated {depth_path.name} ({aligned_depth.size[0]}x{aligned_depth.size[1]}, "
+            f"{depth_path.stat().st_size // 1024} KB)",
+            flush=True,
+        )
+
     derive_pbr_maps(
         albedo_path,
         out_normal=normal_path,
         out_mr=mr_path,
         emissive_raw_path=emissive_raw,
         out_emissive_clean=emissive_clean,
+        depth_path=depth_path,
         kind="facade",
     )
     return {
         "albedo": albedo_path.name,
         "emissive": emissive_clean.name,
+        "depth": depth_path.name,
         "normal": normal_path.name,
         "mr": mr_path.name,
     }
@@ -586,6 +718,19 @@ def main() -> int:
         "Exact pixel alignment is mandatory — do not move or resize any window or edge."
     )
 
+    depth_base_prompt = (
+        "Create a strictly 1-to-1 pixel-aligned grayscale ARCHITECTURAL DEPTH / HEIGHT MAP for 3D mesh displacement "
+        "and normal-map generation matching this exact orthographic building facade. "
+        "Exact pixel registration is mandatory — do not move, resize, or shift any window, door, cornice, or pilaster. "
+        "Encode ONLY true geometric surface depth as clean grayscale (zero lighting, zero cast shadows, zero paint contrast): "
+        "BRIGHT WHITE (#E8E8E8-#FFFFFF) for outward-protruding rusticated stone pilasters, window sills, classical triangular "
+        "pediments, cornices, string courses, and stone block faces; "
+        "MID-LIGHT GREY (#9A9A9A-#B6B6B6) for the flat main plaster/stucco facade wall; "
+        "MID-DARK GREY (#4A4A4A-#707070) for recessed window frames, mullions, masonry mortar grooves, and wooden door panels; "
+        "NEAR-BLACK (#000000-#242424) for deeply recessed shopfront & apartment window glass panes, recessed doorways, and "
+        "deep courtyard archway tunnel openings. Fill the entire frame tightly wall-to-wall."
+    )
+
     facade_jobs = [
         {
             "bldg_key": "bldg_1_west_pinavija",
@@ -736,6 +881,7 @@ def main() -> int:
                 ref_images=j["ref_images"],
                 albedo_prompt=j["albedo_prompt"],
                 emissive_prompt=j["emissive_prompt"],
+                depth_prompt=depth_base_prompt,
                 out_dir=out_dir,
                 reuse_albedo=j.get("reuse_albedo"),
                 reuse_emissive=j.get("reuse_emissive"),

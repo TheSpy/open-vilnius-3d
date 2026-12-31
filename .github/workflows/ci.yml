@@ -26,17 +26,15 @@ jobs:
           cache-dependency-glob: |
             pyproject.toml
 
-      - name: Install project, dev, OpenCV and CPU PyTorch dependencies
+      - name: Install project and dev dependencies
         run: |
           uv venv --clear --python 3.12 .venv
-          uv pip install --python .venv/bin/python \
-            --extra-index-url https://download.pytorch.org/whl/cpu \
-            -e ".[dev]" opencv-python-headless torch
+          uv pip install --python .venv/bin/python -e ".[dev]"
 
       - name: Run full unit test suite (strict zero skips)
         env:
           CI_FAIL_ON_SKIP: "1"
         run: .venv/bin/pytest -v -rs
 
-      - name: Verify vendored viewer assets (offline SHA-256)
+      - name: Verify vendored Three.js assets (offline SHA-256)
         run: .venv/bin/python -m lab.vendor_check

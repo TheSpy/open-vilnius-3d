@@ -1,89 +1,69 @@
-# Open Vilnius 3D — 50m × 50m Walk-In Quality Micro-Lab
+# Open Vilnius 3D — Vilniaus g. 50m PBR Street Walk
 
-**Live Demo (GitHub Pages):** https://thespy.github.io/open-vilnius-3d/ *(interactive Three.js + SparkJS 2.5.0 walk-in viewer with A/B comparison, 2025 airborne LiDAR, LoD2.2 roofs, CC BY 4.0 NŽT orthophoto, and COLMAP cameras)*
+**Live Demo (GitHub Pages):** https://thespy.github.io/open-vilnius-3d/ *(unified Three.js `0.188.0` 3rd-Person / 1st-Person / Free-Orbit PBR street-walk viewer with real-time shadows, Day/Night lighting, and toggleable Vilnius street life; `pbr-50m-v3` adds physically displaced 3D wall relief)*
 
-A lean, single-focus scientific workbench for solving **street-level 3D Gaussian Splat walk-in quality** on one real **50.0 m × 50.0 m** square of historic Vilnius Old Town (`vilnius_vilniaus_g_50m`, Vilniaus g. 14–23: Pinavija → #23 Archway → Da Antonio), backed by overlapping **2025 airborne LiDAR**, **5 cm/px 2024 orthophoto**, **LoD2.2 pitched-roof buildings**, and **4K 10-bit HLG handheld video**.
+A lean, metric-accurate **50.0 m × 50.0 m** interactive 3D slice of historic Vilnius Old Town (`vilnius_vilniaus_g_50m`, Vilniaus g. 14–25: Pinavija Bakery → #23 Courtyard Archway → Da Antonio Trattoria), built on **2025 NŽT airborne LiDAR**, **LoD2.2 pitched-roof buildings**, **NŽT CC BY 4.0 orthophoto**, and **Blender 5.3 + Gemini (`gemini-nano-banana-3`)** physically displaced PBR facade assets.
 
 ## Coordinate Convention (`enu_yup_rhs`)
 
-Every 3D asset in `data/square_50m/` (`ground_50m.glb`, `buildings_lod2_50m.glb`, `lidar_50m.ply`, `cameras.json`, and COLMAP `sparse/0/`) and every experiment splat (`model.spz` / `model.ply`) shares one exact right-handed metric glTF / Three.js frame centered at `EPSG:3346 (E0=582500.0, N0=6061780.0)` and `LAS07 Z0=103.0 m`:
+Every 3D asset in `data/square_50m/` (`vilnius_50m_pbr.glb`, `ground_50m.glb`, `buildings_lod2_50m.glb`, `lidar_50m.ply`, `cameras.json`, and `pbr/pbr_lights.json`) shares one right-handed metric glTF / Three.js frame centered at `EPSG:3346 (E0=582500.0, N0=6061780.0)` and `LAS07 Z0=103.0 m`:
 
 - `+X = East (m)` (`E - E0`)
 - `+Y = Up (m)` (`Z_las07 - Z0`)
 - `-Z = North (m)` (`-(N - N0)`)
-- 50 m square spans `X ∈ [-25, +25]`, `Z ∈ [-25, +25]`, street cobblestone floor around `Y ≈ +0.14 m`.
+- 50 m square spans `X ∈ [-25, +25]`, `Z ∈ [-25, +25]`, wet cobblestone roadway around `Y ≈ +0.14 m`.
 
 ## Quickstart
 
 ```bash
-# 1. Create lightweight Python 3.12 virtual environment
+# 1. Create Python 3.12 virtual environment
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev,sfm]"
+uv pip install --python .venv/bin/python -e ".[dev]"
 
-# 2. Verify tests and offline Three.js + SparkJS vendor integrity
+# 2. Verify tests and offline Three.js vendor integrity
 .venv/bin/pytest -v
 .venv/bin/python -m lab.vendor_check
 
-# 3. Build the 50m multi-modal dataset (LiDAR + 5cm Ortho + LoD2.2 + 112 SDR frames + metric GLOMAP SfM + zip)
+# 3. Preview locally straight from the published SHA-256 catalog (works on a fresh clone!)
+.venv/bin/python -m lab.pages_site stage --viewer-dir viewer --catalog config/published_lab_50m.json --out _site
+.venv/bin/python -m http.server 8788 --directory _site
+
+# 4. (Optional) Rebuild from raw local data + Gemini 2K albedo/depth/emissive maps + Blender 3D displaced GLB
+# Requires SfM extra (`uv pip install -e ".[dev,sfm]"`), local NŽT LiDAR/LoD2 inputs in `data/`,
+# and `GEMINI_API_KEY` in `.env` (or environment).
 .venv/bin/python -m lab.build_square
+.venv/bin/python -m lab.generate_pbr_assets
+/Applications/Blender.app/Contents/MacOS/Blender --background --python lab/blender_build_pbr.py -- \
+  --square-dir data/square_50m --pbr-dir data/square_50m/pbr \
+  --out-glb data/square_50m/vilnius_50m_pbr.glb --out-blend data/square_50m/vilnius_50m_pbr.blend
 
-# 4. Run local Apple Silicon experiments (or upload data/square_50m/square_50m_colmap.zip to Colab L4/A100)
-.venv/bin/python -m experiments.run_local_brush --help
-
-# 5. Launch the local Three.js + SparkJS 2.5.0 Walk-In A/B Viewer
+# 5. Launch the local dev server against local data/square_50m/
 .venv/bin/python -m lab.serve_lab --host 127.0.0.1 --port 8788
 ```
+
+## Controls (`viewer/`)
+
+- **`WASD` / Arrows**: Walk along Vilniaus g. (or fly-pan in Free Orbit) · **`Shift`**: Jog / faster fly · **`Space`**: Hop
+- **Drag / Look / Scroll**: Camera orbit & zoom · **`Q` / `E`**: Move down / up in Free Orbit
+- **`[V]`**: Cycle `3rd Person` → `1st Person` → `Free Orbit`
+- **`[N]`**: Toggle `Night` (warm geolocated ENU streetlamps + snowfall) / `Day` (oblique winter sunlight + real-time PCF shadows)
+- **`[C]`**: Toggle Ambient pedestrians & yielding traffic `On` / `Off`
+- **`[L]`**: Toggle canonical NŽT LoD2.2 metric wireframe overlay
+- **`[U]`**: Toggle procedural cobblestone footstep audio
 
 ## Repository Layout
 
 | Path | Role |
 | :--- | :--- |
 | `config/square_50m.json` | Locked 50m × 50m site spec (`vilnius_vilniaus_g_50m`), EPSG:3346/WGS84 bounds, ENU origin, and source paths. |
-| `config/published_lab_50m.json` | SHA-256-pinned catalog of CC BY 4.0, GDPR-redacted 50m GitHub Release assets (`lab-50m-v1`) staged by `.github/workflows/pages.yml`. |
-| `lab/` | Core geospatial/ENU transforms (`geo.py`), zero-dep glTF writer (`glb_writer.py`), SPZ/PLY I/O (`spz_io.py`), metric Sim(3) LiDAR alignment & masked PSNR/SSIM evaluation (`align_eval.py`), 1-command square builder (`build_square.py`), local HTTP server (`serve_lab.py`), static Pages packer/stager (`pages_site.py`), and offline vendor verifier (`vendor_check.py`). |
-| `experiments/` | Isolated SOTA 3DGS quality ladder (`Exp 0 → Exp 6` + empirically proven `champion_50m`, `train_50m.py`), peer-reviewed v1.6 primitives (`v16_primitives.py`), local M2 Pro `brush` runner (`run_local_brush.py`), and thin Colab launcher (`colab_50m_lab.ipynb`). |
-| `docs/50m-lab-results.md` | Full 9-run Tesla T4 CUDA ablation scorecard, visual inspection takeaways, and verified `gsplat==1.5.3` `3DGUT` limits. |
-| `viewer/` | Lean Three.js `0.188.0` + SparkJS `2.5.0` first-person walk-in & A/B experiment viewer with aligned LiDAR, LoD2.2, 5 cm orthophoto, and camera frustum overlays (100% offline vendored JS). |
-| `tests/` | Fast unit tests covering core geometry/alignment/SPZ/server (`test_lab_core.py`), experiments (`test_experiments_50m.py`), and viewer/vendor integrity (`test_viewer_50m.py`). |
-| `data/` *(gitignored)* | Local build workspace (`data/square_50m/` and `data/experiments/<exp_id>/`). |
-
-## Data Acquisition (Fresh Clone)
-
-Raw media and large geospatial inputs are gitignored under `data/`. Before running `lab.build_square` on a fresh clone, populate the relative source paths configured in `config/square_50m.json` (or pass `--data-root /path/to/data-parent` / `OPEN_VILNIUS_DATA_ROOT`):
-
-- **2025 LiDAR (`data/raw/lidar/76_32-18.laz`)**: Download tile `76_32-18` from NŽT `Lidar_DR_LT` via `geoportal.lt` (CC BY 4.0).
-- **LoD2.2 Buildings (`data/build/open_city_v1/vilnius_buildings.city.json`) & GRPK footprints (`data/parquet/`)**: Generated by the archived 2.1 km² open-city pipeline preserved at git tag `archive/pilot-2.1km2-v1` (or fetched directly from `geoportal.lt` / `inspire-geoportal.lt`).
-- **5 cm/px Orthophoto (`ORTO_2024_LKS` / `ORT10LT_2024_2026`)**: Fetched and cached automatically by `lab.build_square`.
-- **Handheld Video (`data/raw/videos/PXL_20261230_093206471.mp4`)**: Local 4K street walk clip covering Vilniaus g. 14–23 (`[176.5, 202.5]` s), or substitute your own video and update `config/square_50m.json`.
-
-> **Archive & Pages note:** Git tag `archive/pilot-2.1km2-v1` preserves the complete pre-reset 2.1 km² MapLibre/deck.gl/tram viewer and open-city pipeline. `.github/workflows/pages.yml` deploys the static 50m Walk-In Quality Lab from `main` using SHA-256-verified CC BY 4.0 release assets (`config/published_lab_50m.json`, NŽT `ORT10LT_2024_2026` orthophoto, and GDPR-redacted `.spz` models).
-
-## Experiment Ladder (`Exp 0 → Exp 6` + `champion_50m`, Colab CUDA `gsplat 1.5.3`)
-
-See [`docs/50m-lab-results.md`](docs/50m-lab-results.md) for the complete 9-run Tesla T4 CUDA scorecard and empirical findings.
-
-| Exp | Cumulative Interventions Added | Primary Target |
-| :--- | :--- | :--- |
-| **`champion_50m`** | **Recommended synthesis (`Exp 2` `DefaultStrategy` + `SH3` Mip `antialiased` + `SfM ∪ Ortho-RGB LiDAR` init + `RGB+ED` occluded depth + `lambda_flat=0.01`, `10k` default / `20k` HQ)** | **Best empirical walk-in sharpness (`0.786` SSIM, `0.262` LPIPS at `10k` / `0.247` at `20k`, `97.4%` LiDAR ground fit — *disclosed LiDAR-init circularity; independent LoD2 fit `63.0%` vs `exp2` `67.0%`, scale `0.958×` vs `1.007×`*)** |
-| **Exp 0** | Control baseline (`L1+MSE`, `sh0`, `DefaultStrategy`, `SIMPLE_PINHOLE` passthrough, SfM-only init) | Ground-truth 50 m control |
-| **Exp 1** | `0.8*L1 + 0.2*(1-SSIM)` + SfM-vetoed sky alpha (`0.05`) + `OPENCV` undistortion + `absgrad` + tuned densification thresholds | Sharp masonry & zero sky floaters |
-| **Exp 2** | `sh_degree=3` progressive + Mip-Splatting (`antialiased`) + SPZ SH3 export | Specular glass/wet-cobble & anti-shimmer |
-| **Exp 3** | Per-frame `fused_bilagrid` exposure harmonization + TV loss (`10.0`) + identity anchor (`0.1`) + color-corrected held-out PSNR | Eliminate HLG auto-exposure curtains without global contrast washout |
-| **Exp 4** | `MCMCStrategy` (`cap_max=500k`, opacity/scale reg `0.01`) | Stable density & locked browser budget |
-| **Exp 5** | Metric `SfM ∪ Ortho-RGB LiDAR` init + `RGB+ED` LoD2-occluded LiDAR depth + thin-axis surfel flattening | Tighter ground & facade geometry *(disclosed LiDAR-init circularity)* |
-| **Exp 6** | Native `OPENCV` + `3DGUT` (`with_ut`, `with_eval3d`, `MCMCStrategy`, 3-ch `RGB`, `pose_opt=False` per `gsplat==1.5.3` kernel limits) + real post-decode `.spz` audit | Distortion/rolling-shutter & SPZ quantization audit |
-
-*Planned future follow-ons (not yet implemented in `train_50m.py`):* monocular MoGe-2 depth/normal priors and 2DGS surfel rasterization.
-
-### Local Apple Silicon (`run_local_brush.py`) A/B Caveats
-
-`local_exp0_sfm_sh0` vs `local_exp1_lidar_ssim_sh3` is a fast multi-factor local Metal smoke comparison, **not** a single-variable ablation:
-1. **Multiple simultaneous changes:** `local_exp1` changes init (`SfM ∪ LiDAR`), loss (`ssim_weight=0.2`), `sh_degree` (`0 → 3`), sky alpha masking, OPENCV undistortion, and splat cap (`350k → 450k`).
-2. **No Mip-Splatting in Brush v0.3.0:** `brush_app v0.3.0` has no `--splat-mode mip` flag; `local_exp1_lidar_ssim_sh3` sets `mip_splatting=False` and `spz_antialiased_flag=False`.
-3. **Different GT pixel domains:** `local_exp0` scores against raw distorted frames while `local_exp1` scores against resampled undistorted pinhole frames.
-4. **Disclosed LiDAR-init circularity & diagnostic provenance:** `local_exp1` initializes from the same 2025 LiDAR cloud used for geometry evaluation (`lidar_init_used: true`). Both local and Colab runners share one canonical evaluator (`lab.align_eval.evaluate_lidar_geometry`) reporting truncated RMSE (`<= 0.75 m`, `null` when zero inliers) alongside untruncated `p90`, inlier fitness, separate pure LiDAR building vs LoD2.2 facade metrics, and a radial extent diagnostic (`estimated_scale_ratio`). Note also that Brush `heldout_sky_alpha` is an approximate center-projection diagnostic over up to 6 views (`approx_center_projection_top6`), whereas Colab CUDA measures rendered sky alpha (`cuda_rendered_alpha`).
+| `config/published_lab_50m.json` | SHA-256-pinned catalog of CC BY 4.0 GitHub Release assets staged by `.github/workflows/pages.yml`. |
+| `lab/` | Geospatial/ENU transforms (`geo.py`), zero-dep glTF writer (`glb_writer.py`), PLY/SPZ I/O (`spz_io.py`), metric LiDAR/LoD2 geometry evaluator (`align_eval.py`), 50m dataset builder (`build_square.py`), Gemini/Nano Banana 3 2K PBR albedo/depth/emissive + depth-normal/ORM AO generator (`generate_pbr_assets.py`), Blender 5.3 displaced-facade GLB builder (`blender_build_pbr.py`), local HTTP server (`serve_lab.py`), static Pages packer/stager (`pages_site.py`), and offline vendor verifier (`vendor_check.py`). |
+| `viewer/` | Unified Three.js `0.188.0` PBR street-walk & architectural inspection app (`index.html`, `vilnius_walk.js`, `collision.js`, `actors.js`) + 100% offline SHA-256-verified Three.js `vendor/` pack. |
+| `tests/` | Offline zero-skip unit test suite covering core geospatial/server (`test_lab_core.py`), PBR depth/normal/AO/Blender checks (`test_pbr_pipeline.py`), viewer & collision/traffic invariants (`test_walk_game.py`, `test_viewer_50m.py`), and Pages pack/stage integrity (`test_pages_site.py`). |
+| `data/` *(gitignored)* | Local build workspace (`data/square_50m/`). |
 
 ## Licensing
 
-- **Code:** MIT (`LICENSE`). Third-party vendored JS in `viewer/vendor/` retains upstream licenses (`viewer/vendor/manifest.json`).
-- **Open Geospatial Data (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/):** 2025 `Lidar_DR_LT` © Nacionalinė žemės tarnyba prie Aplinkos ministerijos (NŽT) via geoportal.lt; GRPK footprints © AM / SSVA; NŽT `ORT10LT_2024_2026` orthophoto (cropped to the 50 m ENU square and used to colorize the published `lidar_50m.ply`). Local builds and LiDAR-initialized training runs (`exp5_default_50m`, `exp5_default_20k_50m`) also use Vilnius municipal `ORTO_2024_LKS` © SĮ „Vilniaus planas“ / Vilniaus m. savivaldybė as an initial top-down RGB reference. Published `.spz` models delete Gaussians inside the `#23` archway parked vehicle license-plate 3D box prior to release.
+- **Code:** MIT (`LICENSE`). Vendored Three.js `0.188.0` retains its upstream MIT license (`viewer/vendor/manifest.json`).
+- **Open Geospatial Data (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/):** 2025 `Lidar_DR_LT` © Nacionalinė žemės tarnyba prie Aplinkos ministerijos (NŽT) via geoportal.lt; GRPK footprints © AM / SSVA; NŽT `ORT10LT_2024_2026` orthophoto (cropped to the 50 m ENU square and used to colorize `lidar_50m.ply`).
+- **History archive:** Git tag `archive/pilot-2.1km2-v1` preserves the earlier 2.1 km² MapLibre/deck.gl viewer, and prior commits on `main` preserve the earlier 3DGS ablation benchmarks.

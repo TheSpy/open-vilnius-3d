@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""Build and stage the static GitHub Pages bundle for the 50m Walk-In Quality Lab.
+"""Build and stage the static GitHub Pages bundle for the 50m Vilniaus g. PBR 3D Viewer.
 
 Two subcommands:
   1. `pack`  (maintainer, local):
-     - Builds an open 50m dataset using NŽT CC BY 4.0 `ORT10LT_2024_2026` orthophoto
-       and re-colorizes `lidar_50m.ply` from that orthophoto.
-     - Irreversibly deletes Gaussians centered inside configured 3D ENU GDPR redaction
-       boxes from each published `.spz` copy, failing closed if any box matches zero splats.
-     - Scans generated manifests for leaked local filesystem paths and emits flat release
-       assets + SHA-256 catalog `config/published_lab_50m.json`.
+     - Packages the clean CC BY 4.0 50m dataset (`vilnius_50m_pbr.glb`, `pbr_lights.json`,
+       `ground_50m.glb`, `buildings_lod2_50m.glb`, NŽT `ORT10LT_2024_2026` orthophoto,
+       re-colorized `lidar_50m.ply`, `cameras.json`, `footprints_50m.geojson`, `square_manifest.json`).
+     - Enforces the GLB size budget (`--max-pbr-glb-mb`, default `6.0 MiB`), scans generated
+       manifests for leaked local filesystem paths, and emits flat release assets + SHA-256
+       catalog JSON (`config/published_lab_50m.json`).
   2. `stage` (CI / offline preview):
      - Verifies `viewer/vendor/` SHA-256 integrity via `lab.vendor_check`.
-     - Copies `viewer/index.html` (activating static mode via `<meta name="lab-static" content="true" />`),
-       `viewer/vendor/`, `.nojekyll`, and `.lab-pages-staged` into `--out`.
+     - Copies `viewer/index.html` (activating static mode via `<meta name="pbr-static" content="true" />`),
+       `viewer/{vilnius_walk.js,collision.js,actors.js}`, `viewer/vendor/`, `.nojekyll`, and
+       `.lab-pages-staged` into `--out`.
      - Downloads (or copies from `--local-assets-dir`) every SHA-256-verified asset listed
-       in `config/published_lab_50m.json` strictly inside `--out`.
-     - Cross-checks that every relative asset referenced by `square_manifest.json` and
-       `experiments.json` exists on disk.
+       in the catalog strictly inside `--out` and verifies every required PBR runtime asset exists.
 """
 from __future__ import annotations
 
@@ -38,37 +37,24 @@ from lab import geo, spz_io, vendor_check
 
 ROOT = Path(__file__).resolve().parent.parent
 ASPRS_NOISE = 7
-STATIC_META_FALSE = '<meta name="lab-static" content="false" />'
-STATIC_META_TRUE = '<meta name="lab-static" content="true" />'
-GAME_STATIC_META_FALSE = '<meta name="game-static" content="false" />'
-GAME_STATIC_META_TRUE = '<meta name="game-static" content="true" />'
-GAME_VENDOR_LOCAL = '"./vendor/three-0.188.0/'
-GAME_VENDOR_PARENT = '"../vendor/three-0.188.0/'
-GAME_REQUIRED_JS: tuple[str, ...] = ("vilnius_walk.js", "collision.js", "actors.js")
+STATIC_META_FALSE = '<meta name="pbr-static" content="false" />'
+STATIC_META_TRUE = '<meta name="pbr-static" content="true" />'
+VIEWER_REQUIRED_JS: tuple[str, ...] = ("vilnius_walk.js", "collision.js", "actors.js")
+REQUIRED_RUNTIME_SQUARE_ASSETS: tuple[str, ...] = (
+    "square/vilnius_50m_pbr.glb",
+    "square/ground_50m.glb",
+    "square/buildings_lod2_50m.glb",
+    "square/pbr/pbr_lights.json",
+)
 STAGED_MARKER = ".lab-pages-staged"
 CC_BY_4_URL = "https://creativecommons.org/licenses/by/4.0/"
-
-DEFAULT_REDACTION_BOXES: tuple[dict[str, Any], ...] = (
-    {
-        "label": "vilniaus_g_23_archway_vehicle_plate",
-        "min": [-8.38, 0.55, 16.05],
-        "max": [-7.35, 0.99, 16.80],
-    },
-)
-
-DEFAULT_CURATED_EXPERIMENTS: tuple[tuple[str, str], ...] = (
-    ("exp5_default_50m", "Champion 10k — SH3 Mip + LiDAR Init & Occluded Depth + Flat"),
-    ("exp5_default_20k_50m", "Champion 20k HQ — Sharpest LPIPS (0.247)"),
-    ("exp2_50m", "SfM-Only SH3 + Mip — Independent Non-LiDAR Reference"),
-    ("exp0_50m", "Control Baseline — SH0 L1+MSE (Before Ablations)"),
-)
 
 PUBLIC_ATTRIBUTION = (
     "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) · "
     "Lidar_DR_LT & ORT10LT_2024_2026 © Nacionalinė žemės tarnyba prie Aplinkos ministerijos (NŽT) "
     "· GRPK © AM / SSVA via geoportal.lt (cropped to 50m ENU square, recolored from ORT10LT) "
-    "· Handheld 3DGS scans © Open Vilnius 3D contributors (plate-redacted; LiDAR-init runs seeded with "
-    "Vilnius municipal ORTO_2024_LKS © SĮ „Vilniaus planas“ / Vilniaus m. savivaldybė)"
+    "· Displaced 3D PBR facade world assembled in Blender from 2025 NŽT LiDAR + LoD2.2 geometry "
+    "and Gemini/Nano Banana 3 architectural albedo/depth/emissive maps"
 )
 
 FORBIDDEN_LOCAL_PATH_PATTERNS: tuple[str, ...] = (
@@ -130,69 +116,6 @@ def validate_release_url(url: str, *, allowed_repo: str) -> None:
         raise ValueError(f"Download URL outside allowed release prefix {prefix!r}: {url!r}")
 
 
-def redact_spz_boxes(
-    cloud: spz_io.SpzCloud,
-    boxes: list[dict[str, Any]] | tuple[dict[str, Any], ...],
-    *,
-    require_non_empty: bool = True,
-) -> tuple[spz_io.SpzCloud, int]:
-    """Irreversibly delete Gaussians whose centers fall inside 3D ENU redaction boxes.
-
-    Deleting the splats removes position, scale, rotation, opacity, SH0, and SH_rest
-    completely so no plate geometry or texture can be recovered from the published `.spz`.
-    When `require_non_empty=True` (default), every configured box must match at least one
-    splat or a ValueError is raised so mis-aligned models fail closed.
-    """
-    if not boxes:
-        if require_non_empty:
-            raise ValueError("Redaction requires at least one configured 3D box.")
-        return cloud, 0
-
-    pos = np.asarray(cloud.positions, dtype=np.float32)
-    # Pad boundary by 2 SPZ fixed-point steps so post-quantization positions never round back inside the box
-    q_pad = np.float32(2.0 / float(1 << max(int(cloud.fractional_bits), 1)))
-    mask = np.zeros(len(pos), dtype=bool)
-    for box in boxes:
-        lo = np.asarray(box["min"], dtype=np.float32)
-        hi = np.asarray(box["max"], dtype=np.float32)
-        if lo.shape != (3,) or hi.shape != (3,) or not np.all(np.isfinite(lo)) or not np.all(np.isfinite(hi)):
-            raise ValueError(f"Invalid redaction box: {box!r}")
-        if np.any(lo > hi):
-            raise ValueError(f"Redaction box min > max: {box!r}")
-        box_mask = np.all((pos >= (lo - q_pad)) & (pos <= (hi + q_pad)), axis=1)
-        box_count = int(box_mask.sum())
-        if require_non_empty and box_count == 0:
-            label = box.get("label", "unnamed")
-            raise ValueError(
-                f"Redaction box {label!r} ({lo.tolist()}..{hi.tolist()}) matched 0 splats; "
-                "refusing to certify unredacted cloud."
-            )
-        mask |= box_mask
-
-    removed = int(mask.sum())
-    keep = ~mask
-    kept_count = int(keep.sum())
-    if kept_count == 0:
-        raise ValueError("Redaction boxes removed every Gaussian in the cloud.")
-
-    sh_rest = None if cloud.sh_rest is None else np.asarray(cloud.sh_rest, dtype=np.float32)[keep].copy()
-    redacted = spz_io.SpzCloud(
-        version=cloud.version,
-        num_points=kept_count,
-        sh_degree=cloud.sh_degree,
-        fractional_bits=cloud.fractional_bits,
-        antialiased=cloud.antialiased,
-        positions=np.asarray(cloud.positions, dtype=np.float32)[keep].copy(),
-        scales_log=np.asarray(cloud.scales_log, dtype=np.float32)[keep].copy(),
-        rotations_xyzw=np.asarray(cloud.rotations_xyzw, dtype=np.float32)[keep].copy(),
-        alphas=np.asarray(cloud.alphas, dtype=np.float32)[keep].copy(),
-        sh0=np.asarray(cloud.sh0, dtype=np.float32)[keep].copy(),
-        rgb=np.asarray(cloud.rgb, dtype=np.float32)[keep].copy(),
-        sh_rest=sh_rest,
-    )
-    return redacted, removed
-
-
 def fetch_ccby_ort10lt_png(
     bbox_lks94: list[float],
     ortho_url: str,
@@ -218,7 +141,7 @@ def fetch_ccby_ort10lt_png(
             "f": "image",
         }
     )
-    req = urllib.request.Request(f"{ortho_url}?{params}", headers={"User-Agent": "open-vilnius-3d-pages/1.0"})
+    req = urllib.request.Request(f"{ortho_url}?{params}", headers={"User-Agent": "open-vilnius-3d-pages/2.0"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         data = resp.read()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
@@ -263,61 +186,18 @@ def recolor_lidar_ply_from_ccby_ortho(
     return int(len(pts_enu)), (int(ow), int(oh))
 
 
-def _sanitize_published_metrics(
-    raw: dict[str, Any],
-    *,
-    exp_id: str,
-    title: str,
-    kept_gaussians: int,
-    spz_bytes: int,
-    redacted_splats: int,
-) -> dict[str, Any]:
-    """Build clean public experiment entry for `data/experiments.json` with relative URL and zero local paths."""
-    entry = json.loads(json.dumps(raw))
-    entry["id"] = exp_id
-    entry["title"] = title
-    entry["splat_url"] = f"./experiments/{exp_id}/model.spz"
-    entry["format"] = "spz"
-    entry["up_axis"] = str(raw.get("up_axis") or "enu_yup_rhs")
-    entry["preview_url"] = None
-    entry["gaussians"] = int(kept_gaussians)
-    entry["splat_bytes"] = int(spz_bytes)
-    entry["spz_bytes"] = int(spz_bytes)
-    entry["privacy_redacted"] = True
-    entry["redaction_method"] = "delete_inside_3d_enu_box"
-    entry["redacted_splat_count"] = int(redacted_splats)
-    entry["metrics_measured_before_redaction"] = True
-    entry["license"] = "CC BY 4.0"
-    entry["license_url"] = CC_BY_4_URL
-
-    if isinstance(entry.get("metrics"), dict):
-        entry["metrics"]["gaussians"] = int(kept_gaussians)
-        entry["metrics"]["splat_bytes"] = int(spz_bytes)
-        entry["metrics"]["spz_bytes"] = int(spz_bytes)
-    if isinstance(entry.get("config"), dict):
-        entry["config"].pop("split_source", None)
-    assert_no_local_paths(entry, context=f"experiment[{exp_id}]")
-    return entry
-
-
 def pack_release_bundle(
     *,
     square_config_path: Path,
     square_dir: Path,
-    experiments_dir: Path,
     out_release_dir: Path,
     out_catalog_path: Path,
-    release_tag: str = "lab-50m-v1",
+    release_tag: str = "pbr-50m-v3",
     repo: str = "TheSpy/open-vilnius-3d",
-    curated_experiments: tuple[tuple[str, str], ...] = DEFAULT_CURATED_EXPERIMENTS,
-    default_exp: str = "exp5_default_50m",
-    baseline_exp: str = "exp0_50m",
-    redaction_boxes: tuple[dict[str, Any], ...] = DEFAULT_REDACTION_BOXES,
     cached_ccby_ortho_png: Path | None = None,
-    include_pbr: bool = False,
-    max_pbr_glb_mb: float = 8.0,
+    max_pbr_glb_mb: float = 6.0,
 ) -> dict[str, Any]:
-    """Create GDPR-redacted open-data flat release assets and SHA-256 catalog JSON."""
+    """Create clean CC BY 4.0 PBR + LiDAR + LoD2.2 flat release assets and SHA-256 catalog JSON."""
     sq_cfg = json.loads(square_config_path.read_text(encoding="utf-8"))
     sq_man_src = json.loads((square_dir / "square_manifest.json").read_text(encoding="utf-8"))
 
@@ -356,47 +236,42 @@ def pack_release_bundle(
             assert_no_local_paths(json.loads(src.read_text(encoding="utf-8")), context=fname)
         shutil.copy2(src, out_release_dir / fname)
 
-    pbr_static_copies: list[tuple[str, str]] = []
-    if include_pbr:
-        if release_tag == "lab-50m-v1":
-            raise ValueError("Refusing to bundle --include-pbr under release_tag='lab-50m-v1'; use a new tag (e.g. lab-50m-v2).")
-        pbr_glb_src = square_dir / "vilnius_50m_pbr.glb"
-        pbr_lights_src = square_dir / "pbr" / "pbr_lights.json"
-        if not pbr_glb_src.is_file():
-            raise FileNotFoundError(f"Required PBR GLB asset missing: {pbr_glb_src}")
-        if not pbr_lights_src.is_file():
-            raise FileNotFoundError(f"Required PBR lights JSON missing: {pbr_lights_src}")
-        pbr_mb = pbr_glb_src.stat().st_size / 1_048_576
-        if pbr_mb > float(max_pbr_glb_mb):
-            raise ValueError(f"PBR GLB ({pbr_mb:.2f} MiB) exceeds max_pbr_glb_mb={max_pbr_glb_mb:.2f} MiB")
-        assert_no_local_paths(json.loads(pbr_lights_src.read_text(encoding="utf-8")), context="pbr_lights.json")
-        shutil.copy2(pbr_glb_src, out_release_dir / "vilnius_50m_pbr.glb")
-        shutil.copy2(pbr_lights_src, out_release_dir / "pbr_lights.json")
-        pbr_static_copies = [
-            ("vilnius_50m_pbr.glb", "square/vilnius_50m_pbr.glb"),
-            ("pbr_lights.json", "square/pbr/pbr_lights.json"),
-        ]
+    # 3. Validate and copy PBR GLB + geolocated ENU lights JSON
+    pbr_glb_src = square_dir / "vilnius_50m_pbr.glb"
+    pbr_lights_src = square_dir / "pbr" / "pbr_lights.json"
+    if not pbr_glb_src.is_file():
+        raise FileNotFoundError(f"Required PBR GLB asset missing: {pbr_glb_src}")
+    if not pbr_lights_src.is_file():
+        raise FileNotFoundError(f"Required PBR lights JSON missing: {pbr_lights_src}")
+    pbr_mb = pbr_glb_src.stat().st_size / 1_048_576
+    if pbr_mb > float(max_pbr_glb_mb):
+        raise ValueError(f"PBR GLB ({pbr_mb:.2f} MiB) exceeds max_pbr_glb_mb={max_pbr_glb_mb:.2f} MiB")
+    assert_no_local_paths(json.loads(pbr_lights_src.read_text(encoding="utf-8")), context="pbr_lights.json")
+    shutil.copy2(pbr_glb_src, out_release_dir / "vilnius_50m_pbr.glb")
+    shutil.copy2(pbr_lights_src, out_release_dir / "pbr_lights.json")
 
-    # 3. Clean public square_manifest.json (relative paths, CC BY 4.0 provenance)
+    pbr_provenance = (
+        "Blender-assembled 2025 NŽT LiDAR + LoD2.2 mesh with physically displaced 3D wall relief "
+        "and Gemini/Nano Banana 3 2K orthographic albedo/depth/emissive maps "
+        "(vehicles, license plates, and pedestrians excluded during orthographic facade synthesis)."
+    )
+
+    # 4. Clean public square_manifest.json (relative paths, CC BY 4.0 provenance)
     pub_sq = json.loads(json.dumps(sq_man_src))
     pub_sq["license"] = "CC BY 4.0"
     pub_sq["license_url"] = CC_BY_4_URL
     pub_sq["attribution"] = PUBLIC_ATTRIBUTION
+    pub_sq["pbr_provenance"] = pbr_provenance
     pub_sq["assets"] = {
-        "lidar_ply": "./square/lidar_50m.ply",
+        "pbr_glb": "./square/vilnius_50m_pbr.glb",
+        "pbr_lights_json": "./square/pbr/pbr_lights.json",
         "ground_glb": "./square/ground_50m.glb",
         "buildings_lod2_glb": "./square/buildings_lod2_50m.glb",
+        "lidar_ply": "./square/lidar_50m.ply",
         "footprints_geojson": "./square/footprints_50m.geojson",
         "ortho_png": "./square/ortho_ort10lt_ccby.png",
         "cameras_json": "./square/cameras.json",
     }
-    if include_pbr:
-        pub_sq["assets"]["pbr_glb"] = "./square/vilnius_50m_pbr.glb"
-        pub_sq["assets"]["pbr_lights_json"] = "./square/pbr/pbr_lights.json"
-        pub_sq["pbr_provenance"] = (
-            "Blender-assembled 2025 NŽT LiDAR + LoD2.2 mesh with Gemini/Nano Banana 3 orthographic PBR textures "
-            "(vehicles, license plates, and pedestrians excluded during orthographic facade synthesis)."
-        )
     if isinstance(pub_sq.get("stats"), dict):
         ew_m = max(bbox_lks94[2] - bbox_lks94[0], 1e-6)
         pub_sq["stats"]["lidar_points"] = int(lidar_pts)
@@ -411,88 +286,15 @@ def pack_release_bundle(
         json.dumps(pub_sq, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
-    # 4. Redact (delete inside 3D ENU boxes, fail closed on 0 matches) & pack curated experiments (.spz)
-    pub_experiments: list[dict[str, Any]] = []
+    # 5. Build SHA-256-pinned catalog JSON (9 clean PBR + open geospatial assets, zero .spz bloat)
     asset_specs: list[tuple[str, str]] = [
         ("square_manifest.json", "data/square_manifest.json"),
-        ("experiments.json", "data/experiments.json"),
+        ("vilnius_50m_pbr.glb", "square/vilnius_50m_pbr.glb"),
+        ("pbr_lights.json", "square/pbr/pbr_lights.json"),
         ("lidar_50m.ply", "square/lidar_50m.ply"),
         ("ortho_ort10lt_ccby.png", "square/ortho_ort10lt_ccby.png"),
         *square_static_copies,
-        *pbr_static_copies,
     ]
-
-    for exp_id, title in curated_experiments:
-        exp_dir = experiments_dir / exp_id
-        metrics_path = exp_dir / "metrics.json"
-        spz_src = exp_dir / "model.spz"
-        ply_src = exp_dir / "model.ply"
-        if not metrics_path.is_file() or not spz_src.is_file():
-            raise FileNotFoundError(f"Experiment artifacts missing in {exp_dir}")
-
-        raw_metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-        spz_meta_cloud = spz_io.load_spz(spz_src)
-        antialiased = bool(spz_meta_cloud.antialiased)
-
-        if ply_src.is_file():
-            ply_cloud = spz_io.read_3dgs_ply(ply_src)
-            if ply_cloud.num_points == spz_meta_cloud.num_points:
-                source_cloud = spz_io.SpzCloud(
-                    version=3,
-                    num_points=ply_cloud.num_points,
-                    sh_degree=ply_cloud.sh_degree,
-                    fractional_bits=spz_meta_cloud.fractional_bits,
-                    antialiased=antialiased,
-                    positions=ply_cloud.positions,
-                    scales_log=ply_cloud.scales_log,
-                    rotations_xyzw=ply_cloud.rotations_xyzw,
-                    alphas=ply_cloud.alphas,
-                    sh0=ply_cloud.sh0,
-                    rgb=ply_cloud.rgb,
-                    sh_rest=ply_cloud.sh_rest,
-                )
-            else:
-                source_cloud = spz_meta_cloud
-        else:
-            source_cloud = spz_meta_cloud
-
-        redacted_cloud, n_redacted = redact_spz_boxes(source_cloud, redaction_boxes, require_non_empty=True)
-        out_spz_name = f"{exp_id}.spz"
-        out_spz_path = out_release_dir / out_spz_name
-        sh1_bits = int((raw_metrics.get("config") or {}).get("spz_sh1_bits", 6))
-        sh_rest_bits = int((raw_metrics.get("config") or {}).get("spz_sh_rest_bits", 5))
-        blob = spz_io.save_spz_v3(out_spz_path, redacted_cloud, sh1_bits=sh1_bits, sh_rest_bits=sh_rest_bits)
-
-        pub_experiments.append(
-            _sanitize_published_metrics(
-                raw_metrics,
-                exp_id=exp_id,
-                title=title,
-                kept_gaussians=redacted_cloud.num_points,
-                spz_bytes=len(blob),
-                redacted_splats=n_redacted,
-            )
-        )
-        asset_specs.append((out_spz_name, f"experiments/{exp_id}/model.spz"))
-
-    exp_payload = {
-        "default_exp": default_exp,
-        "baseline_exp": baseline_exp,
-        "license": "CC BY 4.0",
-        "license_url": CC_BY_4_URL,
-        "attribution": PUBLIC_ATTRIBUTION,
-        "privacy_redacted": True,
-        "redaction_method": "delete_inside_3d_enu_box",
-        "metrics_note": "Held-out PSNR/SSIM/LPIPS and LiDAR metrics were evaluated before plate-box splat deletion and final SPZ v3 export.",
-        "redaction_boxes_enu": list(redaction_boxes),
-        "experiments": pub_experiments,
-    }
-    assert_no_local_paths(exp_payload, context="experiments")
-    (out_release_dir / "experiments.json").write_text(
-        json.dumps(exp_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-
-    # 5. Build SHA-256-pinned catalog JSON
     base_url = f"https://github.com/{repo}/releases/download/{release_tag}"
     catalog_assets: list[dict[str, Any]] = []
     for rel_name, target_relpath in asset_specs:
@@ -510,22 +312,17 @@ def pack_release_bundle(
         )
 
     catalog = {
-        "schema_version": 1,
+        "schema_version": 2,
         "repo": repo,
         "release_tag": release_tag,
-        "site_title": "Vilniaus g. 50m × 50m Walk-In Quality Lab",
-        "default_exp": default_exp,
-        "baseline_exp": baseline_exp,
+        "site_title": "Open Vilnius 3D — Vilniaus g. 50m PBR Street Walk",
         "license": "CC BY 4.0",
         "license_url": CC_BY_4_URL,
         "attribution": PUBLIC_ATTRIBUTION,
+        "pbr_provenance": pbr_provenance,
         "ortho_source": "ORT10LT_2024_2026",
         "ortho_source_mode": ortho_source_mode,
         "ortho_sha256": ortho_sha256,
-        "privacy_redacted": True,
-        "redaction_method": "delete_inside_3d_enu_box",
-        "redacted_splats_by_exp": {e["id"]: int(e["redacted_splat_count"]) for e in pub_experiments},
-        "redaction_boxes_enu": list(redaction_boxes),
         "assets": catalog_assets,
     }
     assert_no_local_paths(catalog, context="published_lab_50m")
@@ -570,7 +367,7 @@ def _download_verified_asset(
         h = hashlib.sha256()
         total = 0
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "open-vilnius-3d-pages-sync/1.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "open-vilnius-3d-pages-sync/2.0"})
             with active_opener.open(req, timeout=120) as resp, tmp.open("wb") as out:
                 while True:
                     chunk = resp.read(256 * 1024)
@@ -628,6 +425,10 @@ def _validate_safe_out_dir(out_dir: Path, *, protected_paths: tuple[Path, ...]) 
             )
 
 
+def _is_legacy_experiment_relpath(rel_path: str) -> bool:
+    return rel_path == "data/experiments.json" or rel_path.startswith("experiments/")
+
+
 def stage_static_site(
     *,
     viewer_dir: Path,
@@ -636,9 +437,8 @@ def stage_static_site(
     local_assets_dir: Path | None = None,
     allowed_repo: str = "TheSpy/open-vilnius-3d",
     opener: Any = None,
-    game_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Assemble and verify a standalone static GitHub Pages site in `out_dir`."""
+    """Assemble and verify the standalone static GitHub Pages PBR site directly at `out_dir`."""
     problems = vendor_check.check_vendor_integrity(viewer_dir / "vendor")
     if problems:
         raise RuntimeError("Vendor integrity check failed:\n  - " + "\n  - ".join(problems))
@@ -653,14 +453,13 @@ def stage_static_site(
         raise ValueError(f"Expected exactly one {STATIC_META_FALSE!r} tag in {index_src}")
     static_html = html.replace(STATIC_META_FALSE, STATIC_META_TRUE, 1)
 
-    auto_game_dir = viewer_dir.resolve().parent / "game"
+    for js_name in VIEWER_REQUIRED_JS:
+        if not (viewer_dir / js_name).is_file():
+            raise FileNotFoundError(f"Required viewer module missing: {viewer_dir / js_name}")
+
     protected = [viewer_dir, catalog_path]
     if local_assets_dir is not None:
         protected.append(local_assets_dir)
-    if game_dir is not None:
-        protected.append(game_dir)
-    elif auto_game_dir.is_dir():
-        protected.append(auto_game_dir)
     _validate_safe_out_dir(out_dir, protected_paths=tuple(protected))
 
     if out_dir.exists():
@@ -668,17 +467,27 @@ def stage_static_site(
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / STAGED_MARKER).write_text("open-vilnius-3d-pages-stage\n", encoding="utf-8")
     (out_dir / "index.html").write_text(static_html, encoding="utf-8")
-    pbr_js_src = viewer_dir / "pbr_scene.js"
-    if not pbr_js_src.is_file():
-        raise FileNotFoundError(f"Required viewer module missing: {pbr_js_src}")
-    shutil.copy2(pbr_js_src, out_dir / "pbr_scene.js")
+    for js_name in VIEWER_REQUIRED_JS:
+        shutil.copy2(viewer_dir / js_name, out_dir / js_name)
     shutil.copytree(viewer_dir / "vendor", out_dir / "vendor")
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
+    # Preserve legacy /walk/ bookmarks via lightweight static redirect to /
+    walk_redirect_dir = out_dir / "walk"
+    walk_redirect_dir.mkdir(parents=True, exist_ok=True)
+    (walk_redirect_dir / "index.html").write_text(
+        '<!doctype html><meta charset="utf-8" />'
+        '<meta http-equiv="refresh" content="0; url=../" />'
+        '<title>Redirecting to Open Vilnius 3D…</title>'
+        '<a href="../">Open Vilnius 3D</a>\n',
+        encoding="utf-8",
+    )
 
     assets = catalog.get("assets")
     if not isinstance(assets, list) or not assets:
         raise ValueError(f"Catalog {catalog_path} has no assets")
 
+    schema_version = int(catalog.get("schema_version", 1))
+    staged_count = 0
     total_bytes = 0
     for entry in assets:
         name = str(entry["name"])
@@ -688,6 +497,11 @@ def stage_static_site(
         url = str(entry["download_url"])
         validate_release_url(url, allowed_repo=allowed_repo)
         dest = resolve_confined_relpath(out_dir, target_relpath)
+
+        if _is_legacy_experiment_relpath(target_relpath):
+            if schema_version >= 2:
+                raise ValueError(f"Unexpected legacy 3DGS asset in schema_version={schema_version} catalog: {target_relpath!r}")
+            continue
 
         if local_assets_dir is not None:
             src = resolve_confined_relpath(local_assets_dir, name)
@@ -709,10 +523,14 @@ def stage_static_site(
                 expected_sha256=expected_sha,
                 opener=opener,
             )
+        staged_count += 1
         total_bytes += expected_bytes
 
-    # Cross-check that every relative asset referenced in staged manifests exists on disk
-    sq_man = json.loads((out_dir / "data" / "square_manifest.json").read_text(encoding="utf-8"))
+    # Cross-check that every relative asset referenced in square_manifest.json and all PBR runtime files exist
+    sq_man_path = out_dir / "data" / "square_manifest.json"
+    if not sq_man_path.is_file():
+        raise FileNotFoundError("Missing staged data/square_manifest.json")
+    sq_man = json.loads(sq_man_path.read_text(encoding="utf-8"))
     for key, rel in (sq_man.get("assets") or {}).items():
         if not isinstance(rel, str) or not rel.startswith("./"):
             raise ValueError(f"square_manifest asset {key!r} must be a relative './' path, got {rel!r}")
@@ -720,115 +538,57 @@ def stage_static_site(
         if not p.is_file() or p.stat().st_size == 0:
             raise FileNotFoundError(f"Missing or empty staged square asset for {key!r}: {rel}")
 
-    exp_man = json.loads((out_dir / "data" / "experiments.json").read_text(encoding="utf-8"))
-    exps = exp_man.get("experiments") or []
-    if not exps:
-        raise ValueError("Staged data/experiments.json contains zero experiments")
-    exp_ids = set()
-    for exp in exps:
-        exp_ids.add(exp["id"])
-        rel = exp.get("splat_url")
-        if not isinstance(rel, str) or not rel.startswith("./"):
-            raise ValueError(f"Experiment {exp['id']!r} splat_url must be relative './', got {rel!r}")
-        p = resolve_confined_relpath(out_dir, rel[2:])
-        if not p.is_file() or p.stat().st_size == 0:
-            raise FileNotFoundError(f"Missing or empty staged splat for {exp['id']!r}: {rel}")
-    for key in ("default_exp", "baseline_exp"):
-        val = exp_man.get(key)
-        if val and val not in exp_ids:
-            raise ValueError(f"experiments.json {key}={val!r} not in experiments {sorted(exp_ids)}")
-
-    # Optionally stage standalone /walk/ PBR mini-game reusing ../vendor/ and ../square/
-    sq_assets = sq_man.get("assets") or {}
-    walk_staged = False
-    explicit_game = game_dir is not None
-    active_game_dir = game_dir if explicit_game else (auto_game_dir if auto_game_dir.is_dir() and "pbr_glb" in sq_assets else None)
-    if active_game_dir is not None:
-        required_sq = (
-            "square/vilnius_50m_pbr.glb",
-            "square/ground_50m.glb",
-            "square/buildings_lod2_50m.glb",
-            "square/pbr/pbr_lights.json",
-        )
-        for req_rel in required_sq:
-            rp = resolve_confined_relpath(out_dir, req_rel)
-            if not rp.is_file() or rp.stat().st_size == 0:
-                raise FileNotFoundError(f"Cannot stage /walk/: missing required square asset {req_rel!r}")
-        game_index = active_game_dir / "index.html"
-        if not game_index.is_file():
-            raise FileNotFoundError(f"Required game entry missing: {game_index}")
-        g_html = game_index.read_text(encoding="utf-8")
-        if g_html.count(GAME_STATIC_META_FALSE) != 1:
-            raise ValueError(f"Expected exactly one {GAME_STATIC_META_FALSE!r} tag in {game_index}")
-        if g_html.count(GAME_VENDOR_LOCAL) != 2:
-            raise ValueError(f"Expected 2 vendored Three.js importmap entries ({GAME_VENDOR_LOCAL}) in {game_index}")
-        g_static = g_html.replace(GAME_STATIC_META_FALSE, GAME_STATIC_META_TRUE, 1).replace(
-            GAME_VENDOR_LOCAL, GAME_VENDOR_PARENT
-        )
-        walk_dir = out_dir / "walk"
-        walk_dir.mkdir(parents=True, exist_ok=True)
-        (walk_dir / "index.html").write_text(g_static, encoding="utf-8")
-        for js_name in GAME_REQUIRED_JS:
-            js_src = active_game_dir / js_name
-            if not js_src.is_file():
-                raise FileNotFoundError(f"Required game module missing: {js_src}")
-            shutil.copy2(js_src, walk_dir / js_name)
-        walk_staged = True
+    for req_rel in REQUIRED_RUNTIME_SQUARE_ASSETS:
+        rp = resolve_confined_relpath(out_dir, req_rel)
+        if not rp.is_file() or rp.stat().st_size == 0:
+            raise FileNotFoundError(f"Missing required PBR runtime asset: {req_rel!r}")
 
     return {
         "out_dir": str(out_dir),
-        "asset_count": len(assets),
+        "asset_count": staged_count,
         "asset_bytes": total_bytes,
-        "experiments": [e["id"] for e in exps],
-        "default_exp": exp_man.get("default_exp"),
-        "baseline_exp": exp_man.get("baseline_exp"),
-        "walk_staged": walk_staged,
+        "release_tag": catalog.get("release_tag"),
+        "schema_version": schema_version,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Pack and stage the 50m Walk-In Quality Lab for GitHub Pages.")
+    ap = argparse.ArgumentParser(description="Pack and stage the Open Vilnius 3D PBR static site for GitHub Pages.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_pack = sub.add_parser("pack", help="Build GDPR-redacted open release assets and SHA-256 catalog.")
+    p_pack = sub.add_parser("pack", help="Build clean CC BY 4.0 PBR + LiDAR + LoD2.2 release assets and SHA-256 catalog.")
     p_pack.add_argument("--square-config", type=Path, default=ROOT / "config" / "square_50m.json")
     p_pack.add_argument("--square-dir", type=Path, default=ROOT / "data" / "square_50m")
-    p_pack.add_argument("--experiments-dir", type=Path, default=ROOT / "data" / "experiments")
     p_pack.add_argument("--out-release-dir", type=Path, required=True)
     p_pack.add_argument("--out-catalog", type=Path, default=ROOT / "config" / "published_lab_50m.json")
-    p_pack.add_argument("--release-tag", default="lab-50m-v1")
+    p_pack.add_argument("--release-tag", default="pbr-50m-v3")
     p_pack.add_argument("--repo", default="TheSpy/open-vilnius-3d")
     p_pack.add_argument("--cached-ccby-ortho", type=Path, default=None)
-    p_pack.add_argument("--include-pbr", action="store_true", help="Bundle compact <8 MiB PBR GLB & ENU lights.")
-    p_pack.add_argument("--max-pbr-glb-mb", type=float, default=8.0)
+    p_pack.add_argument("--max-pbr-glb-mb", type=float, default=6.0)
 
-    p_stage = sub.add_parser("stage", help="Stage SHA-256-verified static site for GitHub Pages.")
+    p_stage = sub.add_parser("stage", help="Stage SHA-256-verified static PBR site for GitHub Pages.")
     p_stage.add_argument("--viewer-dir", type=Path, default=ROOT / "viewer")
     p_stage.add_argument("--catalog", type=Path, default=ROOT / "config" / "published_lab_50m.json")
     p_stage.add_argument("--out", type=Path, required=True)
     p_stage.add_argument("--local-assets-dir", type=Path, default=None)
     p_stage.add_argument("--allowed-repo", default="TheSpy/open-vilnius-3d")
-    p_stage.add_argument("--game-dir", type=Path, default=None)
 
     args = ap.parse_args(argv)
     if args.cmd == "pack":
         cat = pack_release_bundle(
             square_config_path=args.square_config,
             square_dir=args.square_dir,
-            experiments_dir=args.experiments_dir,
             out_release_dir=args.out_release_dir,
             out_catalog_path=args.out_catalog,
             release_tag=args.release_tag,
             repo=args.repo,
             cached_ccby_ortho_png=args.cached_ccby_ortho,
-            include_pbr=bool(args.include_pbr),
             max_pbr_glb_mb=float(args.max_pbr_glb_mb),
         )
         total_mb = sum(a["bytes"] for a in cat["assets"]) / 1_048_576
         print(
-            f"Packed {len(cat['assets'])} release assets ({total_mb:.2f} MiB) "
-            f"-> {args.out_release_dir} and catalog {args.out_catalog}; "
-            f"redacted_splats={cat['redacted_splats_by_exp']}, include_pbr={bool(args.include_pbr)}"
+            f"Packed {len(cat['assets'])} PBR release assets ({total_mb:.2f} MiB) "
+            f"-> {args.out_release_dir} and catalog {args.out_catalog} (tag={cat['release_tag']})"
         )
         return 0
 
@@ -838,12 +598,11 @@ def main(argv: list[str] | None = None) -> int:
         out_dir=args.out,
         local_assets_dir=args.local_assets_dir,
         allowed_repo=args.allowed_repo,
-        game_dir=args.game_dir,
     )
     print(
-        f"Staged static Pages site in {summary['out_dir']} "
+        f"Staged static Pages PBR site in {summary['out_dir']} "
         f"({summary['asset_count']} assets, {summary['asset_bytes'] / 1_048_576:.2f} MiB, "
-        f"default={summary['default_exp']}, experiments={summary['experiments']}, walk_staged={summary['walk_staged']})"
+        f"tag={summary['release_tag']})"
     )
     return 0
 

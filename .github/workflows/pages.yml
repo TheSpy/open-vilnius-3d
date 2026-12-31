@@ -1,4 +1,4 @@
-name: Deploy 50m Walk-In Lab to GitHub Pages
+name: Deploy Open Vilnius 3D PBR Viewer to GitHub Pages
 
 on:
   push:
@@ -34,16 +34,16 @@ jobs:
           uv venv --clear --python 3.12 .venv
           uv pip install --python .venv/bin/python -e .
 
-      - name: Verify vendored viewer assets (offline SHA-256)
+      - name: Verify vendored Three.js assets (offline SHA-256)
         run: .venv/bin/python -m lab.vendor_check
 
-      - name: Stage SHA-256-verified 50m Lab static site
+      - name: Stage SHA-256-verified static PBR site
         run: |
           .venv/bin/python -m lab.pages_site stage \
             --viewer-dir viewer \
             --catalog config/published_lab_50m.json \
             --out _site
-          ls -lh _site/ _site/data/ _site/square/ _site/experiments/*/
+          ls -lh _site/ _site/data/ _site/square/
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5

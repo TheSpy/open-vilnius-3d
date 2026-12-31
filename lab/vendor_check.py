@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline SHA-256 integrity verifier for the trimmed 50m Lab viewer/vendor/ pack."""
+"""Offline SHA-256 integrity verifier for the vendored Three.js pack in viewer/vendor/."""
 from __future__ import annotations
 
 import argparse
@@ -23,8 +23,6 @@ EXPECTED_ASSETS: tuple[tuple[str, str, str, str, str], ...] = (
     ("three-0.188.0/addons/utils/SkeletonUtils.js", "three", "0.188.0", "MIT", "library"),
     ("three-0.188.0/addons/postprocessing/Pass.js", "three", "0.188.0", "MIT", "library"),
     ("three-0.188.0/LICENSE", "three", "0.188.0", "MIT", "license"),
-    ("spark-2.5.0/spark.module.js", "@sparkjsdev/spark", "2.5.0", "MIT", "library"),
-    ("spark-2.5.0/LICENSE", "@sparkjsdev/spark", "2.5.0", "MIT", "license"),
 )
 
 
@@ -38,7 +36,7 @@ def load_manifest(vendor_dir: Path = VENDOR_DIR) -> dict[str, Any]:
 
 
 def check_vendor_integrity(vendor_dir: Path = VENDOR_DIR) -> list[str]:
-    """Verify vendored Three.js + SparkJS assets offline; empty list means valid."""
+    """Verify vendored Three.js assets offline; empty list means valid."""
     vendor_root = vendor_dir.resolve()
     manifest_path = vendor_root / MANIFEST_NAME
     if not manifest_path.is_file():
@@ -105,7 +103,7 @@ def check_vendor_integrity(vendor_dir: Path = VENDOR_DIR) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Offline SHA-256 check for viewer/vendor/ (Three.js + SparkJS).")
+    parser = argparse.ArgumentParser(description="Offline SHA-256 check for viewer/vendor/ (Three.js 0.188.0).")
     parser.add_argument("--check", action="store_true", help="Run offline check (default behavior).")
     parser.add_argument("--vendor-dir", type=Path, default=VENDOR_DIR, help="Path to viewer/vendor directory.")
     args = parser.parse_args(argv)
