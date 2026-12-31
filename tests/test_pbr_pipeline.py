@@ -215,6 +215,56 @@ def test_pbr_python_modules_compile_cleanly_with_3d_wall_displacement_and_gltf_a
     assert 'colorspace_settings.name = "Non-Color"' in blender_src
 
 
+def test_prepare_facade_displacement_grid_flattens_subgrid_mullions_and_keeps_masonry() -> None:
+    """Regression: connected window mullions, transoms & kick-panels flatten to one plane while isolated stone relief stays crisp."""
+    # Synthetic 128x256 facade depth grid (~4.4 cm/px at 512px equivalent scale):
+    # - Main plaster wall: 0.70
+    # - Wide projecting rusticated stone pier (20 px wide): 0.90 with isolated horizontal mortar groove (0.42)
+    # - Thin 2 px balcony iron spike on wall: 0.98
+    # - Wide recessed cafe window bay: glass 0.14, 3 px vertical mullion (0.44), 5 px horizontal transom (0.44),
+    #   and 18 px tall lower wooden door kick-panel (0.44)
+    raw = np.full((128, 256), 0.70, dtype=np.float32)
+    raw[:, 12:32] = 0.90                    # wide rusticated stone pier (20 px)
+    raw[58:61, 12:32] = 0.42                # isolated stone mortar groove (not touching glass!)
+    raw[20:22, 60:180] = 0.98               # needle-thin 2 px painted railing bar spike
+    raw[36:112, 80:132] = 0.14              # recessed cafe shopfront glass bay
+    raw[36:112, 104:106] = 0.44             # narrow 2 px vertical wooden mullion (tests recess_open snap)
+    raw[54:59, 80:132] = 0.44               # thicker 5 px horizontal wooden transom bar
+    raw[94:112, 80:132] = 0.44              # 18 px tall lower wooden kick-panel below glass
+    # Solid painted doorway with glass transom above and 1 px + 2 px hinge cracks well inside 24 px flood reach
+    raw[36:56, 170:210] = 0.14              # upper door transom glass (ends at row 55)
+    raw[56:112, 170:210] = 0.58             # solid painted wooden door slab
+    raw[56:104, 172:173] = 0.44             # 1 px hairline hinge seam touching transom glass (rows 56..79 in flood reach)
+    raw[56:76, 178:180] = 0.44              # 2 px vertical door seam also within 24 px flood reach
+
+    out = blender_build_pbr.prepare_facade_displacement_grid(raw, target_width=256)
+    assert out.shape == raw.shape
+    # 1. Narrow 2 px mullion, thicker 5 px transom bar, AND 18 px lower wooden kick-panel collapse onto flat recessed plane
+    assert float(out[46, 104]) == pytest.approx(0.16, abs=1e-4)
+    assert float(out[56, 92]) == pytest.approx(0.16, abs=1e-4)
+    assert float(out[104, 100]) == pytest.approx(0.16, abs=1e-4)
+    # 2. Entire shopfront opening (glass + mullions + transom + kick-panel) is strictly flat (0 variance)
+    assert float(out[38:110, 82:130].max() - out[38:110, 82:130].min()) < 1e-5
+    # 3. Wide masonry pier, main plaster wall, AND isolated stone mortar groove stay completely untouched
+    assert float(out[64, 22]) == pytest.approx(0.90, abs=1e-4)
+    assert float(out[59, 22]) == pytest.approx(0.42, abs=1e-4)
+    assert float(out[64, 60]) == pytest.approx(0.70, abs=1e-4)
+    assert float(out[64, 140]) == pytest.approx(0.70, abs=1e-4)
+    # 4. Needle-thin 2 px railing bar spike is suppressed to wall plane
+    assert float(out[21, 100]) == pytest.approx(0.70, abs=1e-4)
+    # 5. Door transom flattens cleanly, while 1 px and 2 px hinge cracks WITHIN flood reach (rows 58..74) stay intact
+    assert float(out[45, 190]) == pytest.approx(0.16, abs=1e-4)
+    assert float(out[58:78, 172].min()) > 0.40, "1 px hinge crack within flood reach leaked onto painted door"
+    assert float(out[58:74, 178:180].min()) > 0.40, "2 px hinge seam within flood reach leaked onto painted door"
+    assert float(out[80, 190]) == pytest.approx(0.58, abs=1e-4)
+
+    # 6. Invalid empty or non-2D depth arrays fail closed
+    with pytest.raises(ValueError, match="2D depth array"):
+        blender_build_pbr.prepare_facade_displacement_grid(np.empty((0, 0), dtype=np.float32))
+    with pytest.raises(ValueError, match="2D depth array"):
+        blender_build_pbr.prepare_facade_displacement_grid(np.zeros((16,), dtype=np.float32))
+
+
 def test_terrain_following_curb_profile_and_ground_sampler_track_street_slope() -> None:
     """Regression: curbs, planters & lamp bases must follow the 0.89m N-S LiDAR slope rather than a flat median Y."""
     xs = np.array([-6.0, -5.5, -5.0, 3.0, 3.5, 4.0], dtype=np.float64)
