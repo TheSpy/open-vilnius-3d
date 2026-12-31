@@ -377,8 +377,86 @@ def _compute_building_z_ranges(
     return {k: (v[0], v[1], v[2], v[3]) for k, v in ranges.items()}
 
 
-def _load_smoothed_depth_grid(depth_path: Path) -> np.ndarray | None:
-    """Load linear Non-Color grayscale depth PNG via Blender's Image API (bottom-to-top rows match UV v=0..1)."""
+def _erode_2d(arr: np.ndarray, radius: int) -> np.ndarray:
+    """Separable 2D grayscale morphological erosion (square kernel of half-width `radius`)."""
+    r = int(radius)
+    if r <= 0 or arr.size == 0:
+        return arr.copy()
+    k = 2 * r + 1
+    p_x = np.pad(arr, ((0, 0), (r, r)), mode="edge")
+    h_min = np.minimum.reduce([p_x[:, i : i + arr.shape[1]] for i in range(k)])
+    p_y = np.pad(h_min, ((r, r), (0, 0)), mode="edge")
+    return np.minimum.reduce([p_y[i : i + arr.shape[0], :] for i in range(k)])
+
+
+def _dilate_2d(arr: np.ndarray, radius: int) -> np.ndarray:
+    """Separable 2D grayscale morphological dilation (square kernel of half-width `radius`)."""
+    r = int(radius)
+    if r <= 0 or arr.size == 0:
+        return arr.copy()
+    k = 2 * r + 1
+    p_x = np.pad(arr, ((0, 0), (r, r)), mode="edge")
+    h_max = np.maximum.reduce([p_x[:, i : i + arr.shape[1]] for i in range(k)])
+    p_y = np.pad(h_max, ((r, r), (0, 0)), mode="edge")
+    return np.maximum.reduce([p_y[i : i + arr.shape[0], :] for i in range(k)])
+
+
+def prepare_facade_displacement_grid(
+    raw_depth: np.ndarray,
+    *,
+    target_width: int = 512,
+    spike_radius_px: int = 1,
+    glass_seed_max: float = 0.30,
+    joinery_max: float = 0.50,
+    bay_flat_depth: float = 0.16,
+    flood_steps: int = 12,
+    flood_radius_px: int = 2,
+) -> np.ndarray:
+    """Prepare a facade depth grid for crisp 3D architectural relief without wavy mullions or door-crack leaks.
+
+    1. Removes needle-thin spikes (e.g. 1-2px painted balcony railing bars) via `spike_radius_px` opening.
+    2. Opens the joinery mask (`d < joinery_max`) by 1 px to reject 1-2 px door hinge cracks and panel
+       grooves, then runs bounded geodesic dilation from genuine deep glass/doorway seeds (`d < glass_seed_max`)
+       through solid window/shopfront joinery (mullions, transoms, wooden door kick-panels) stopping strictly
+       at masonry walls (`d >= joinery_max`).
+    3. Flattens every detected window/door bay (plus narrow mullions directly sandwiched between glass panes)
+       onto one dead-flat recessed plane (`bay_flat_depth`), leaving masonry piers, rusticated blocks, isolated
+       mortar grooves, solid painted doors, sills, cornices, and pediments untouched.
+    """
+    arr = np.asarray(raw_depth, dtype=np.float32)
+    if arr.ndim != 2 or arr.size == 0:
+        raise ValueError(f"Expected non-empty 2D depth array, got shape={arr.shape}")
+    w = arr.shape[1]
+    stride = max(1, w // max(int(target_width), 1))
+    grid = arr[::stride, ::stride].copy()
+
+    # 1. Remove 1-2px needle spikes (e.g. painted balcony iron bars) without touching wider stone trim
+    if spike_radius_px > 0:
+        spike_clean = _dilate_2d(_erode_2d(grid, spike_radius_px), spike_radius_px)
+    else:
+        spike_clean = grid
+
+    # 2. Reject 1-2px hairline cracks (e.g. door hinge seams) before geodesic flood from glass seeds
+    j_raw = (spike_clean < float(joinery_max)).astype(np.float32)
+    j_solid = _dilate_2d(_erode_2d(j_raw, 1), 1) > 0.5
+    in_bay = (spike_clean < float(glass_seed_max)).astype(np.float32)
+    if np.any(in_bay > 0.5) and int(flood_steps) > 0 and int(flood_radius_px) > 0:
+        for _ in range(int(flood_steps)):
+            grown = (_dilate_2d(in_bay, int(flood_radius_px)) > 0.5) & j_solid
+            if np.array_equal(grown, in_bay > 0.5):
+                break
+            in_bay = grown.astype(np.float32)
+
+    # 3. Snap connected window/shopfront bays (and narrow mullions sandwiched between glass) to one flat plane
+    flat_d = np.float32(bay_flat_depth)
+    recess_open = _dilate_2d(_erode_2d(spike_clean, 2), 2)
+    out = np.where(in_bay > 0.5, flat_d, spike_clean)
+    out = np.where((out < float(joinery_max)) & (recess_open < 0.25), flat_d, out)
+    return out.astype(np.float32, copy=False)
+
+
+def _load_prepared_depth_grid(depth_path: Path) -> np.ndarray | None:
+    """Load linear Non-Color grayscale depth PNG and flatten sub-grid window bays for crisp 3D relief."""
     if not depth_path.is_file():
         return None
     img = bpy.data.images.load(str(depth_path), check_existing=False)
@@ -391,17 +469,7 @@ def _load_smoothed_depth_grid(depth_path: Path) -> np.ndarray | None:
     finally:
         bpy.data.images.remove(img)
 
-    # Downsample to ~512px wide & apply light 3x3 box smoothing so displaced 3D mesh edges stay crisp without aliasing
-    stride = max(1, w // 512)
-    grid = px[::stride, ::stride]
-    for _ in range(2):
-        padded = np.pad(grid, 1, mode="edge")
-        grid = (
-            padded[:-2, :-2] + padded[:-2, 1:-1] + padded[:-2, 2:]
-            + padded[1:-1, :-2] + 2.0 * padded[1:-1, 1:-1] + padded[1:-1, 2:]
-            + padded[2:, :-2] + padded[2:, 1:-1] + padded[2:, 2:]
-        ) / 10.0
-    return grid
+    return prepare_facade_displacement_grid(px)
 
 
 def _is_street_facing_wall(face: bmesh.types.BMFace) -> bool:
@@ -458,9 +526,10 @@ def _subdivide_and_displace_street_facades(
     pbr_manifest: dict[str, Any],
     *,
     grid_step_m: float = 0.20,
-    protrude_max_m: float = 0.12,
-    recess_max_m: float = 0.28,
+    protrude_max_m: float = 0.08,
+    recess_max_m: float = 0.16,
     wall_baseline: float = 0.62,
+    sharp_crease_deg: float = 16.0,
 ) -> tuple[int, float]:
     """Weld LoD2.2 wall triangles, cut regular grid, carve #23 arch opening, and displace street facades."""
     # Derive expected street-facing facade IDs independently of loaded depth maps (fail closed on missing maps!)
@@ -470,7 +539,7 @@ def _subdivide_and_displace_street_facades(
         finfo = (pbr_manifest.get("facades") or {}).get(str(bidx)) or {}
         d_name = finfo.get("depth")
         if d_name:
-            grid = _load_smoothed_depth_grid(pbr_dir / d_name)
+            grid = _load_prepared_depth_grid(pbr_dir / d_name)
             if grid is not None:
                 depth_grids[bidx] = grid
     validate_expected_depth_grids(expected_facades, depth_grids)
@@ -662,13 +731,51 @@ def _subdivide_and_displace_street_facades(
         displaced_count += 1
         displaced_per_facade[bidx] = displaced_per_facade.get(bidx, 0) + 1
 
-    # Triangulate quads cleanly for predictable glTF export & crisp shading
-    bmesh.ops.triangulate(bm, faces=list(street_face_set))
+    # Merge coplanar displaced quads (flat walls & flat recessed window bays) before triangulation:
+    # linear planar UVs remain exact while cutting ~40k redundant coplanar triangles & ~0.6 MiB of GLB bytes.
     bm.normal_update()
+    coplanar_edges = [
+        e
+        for e in bm.edges
+        if len(e.link_faces) == 2
+        and e.link_faces[0] in street_face_set
+        and e.link_faces[1] in street_face_set
+        and e.link_faces[0].material_index == e.link_faces[1].material_index
+        and e.calc_face_angle(0.0) <= math.radians(1.0)
+    ]
+    if coplanar_edges:
+        coplanar_verts = [v for v in {v for e in coplanar_edges for v in e.verts} if v not in pinned_verts]
+        bmesh.ops.dissolve_limit(
+            bm,
+            angle_limit=math.radians(1.0),
+            use_dissolve_boundaries=False,
+            verts=coplanar_verts,
+            edges=coplanar_edges,
+            delimit={"MATERIAL", "UV"},
+        )
+        bm.normal_update()
+
+    # Triangulate street faces cleanly, then split sharp reveal creases (> sharp_crease_deg) so flat glossy
+    # window glass panes and flat plaster walls keep parallel flat normals with zero bowed reflections.
+    tri_targets = [f for f in bm.faces if f.smooth]
+    bmesh.ops.triangulate(bm, faces=tri_targets)
+    bm.normal_update()
+    crease_rad = math.radians(float(sharp_crease_deg))
+    sharp_edges = [
+        e
+        for e in bm.edges
+        if len(e.link_faces) == 2
+        and e.link_faces[0].smooth
+        and e.link_faces[1].smooth
+        and e.calc_face_angle(0.0) > crease_rad
+    ]
+    if sharp_edges:
+        bmesh.ops.split_edges(bm, edges=sharp_edges)
+        bm.normal_update()
     validate_facade_displacement_results(expected_facades, displaced_per_facade)
     print(
         f"Displaced {displaced_count} welded street-facing wall vertices across "
-        f"{len(expected_facades)} facades (per_facade={displaced_per_facade})",
+        f"{len(expected_facades)} facades (split {len(sharp_edges)} sharp reveal edges; per_facade={displaced_per_facade})",
         flush=True,
     )
     return displaced_count, arch23_front_x
