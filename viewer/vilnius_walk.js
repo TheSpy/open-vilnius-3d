@@ -1,9 +1,10 @@
 /**
- * Playable 3rd-Person / 1st-Person Vilniaus g. 50m Street-Walk Mini-Game.
- * Built directly on top of `vilnius_50m_pbr.glb`, `ground_50m.glb`, `buildings_lod2_50m.glb`,
- * and `pbr_lights.json` without modifying the 50m Quality Lab viewer.
+ * Unified 50m Vilniaus g. PBR Street-Walk & Architectural Inspection App.
+ * Built directly on top of physically displaced `vilnius_50m_pbr.glb`,
+ * `ground_50m.glb`, `buildings_lod2_50m.glb`, and `pbr_lights.json`.
  */
 import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createWorldCollider } from './collision.js';
 import {
@@ -16,6 +17,8 @@ import {
 const PLAYER_RADIUS_M = 0.42;
 const FIRST_PERSON_EYE_M = 1.62;
 const GRAVITY = -16.5;
+const VIEW_ORDER = ['third', 'first', 'orbit'];
+const VIEW_LABELS = { third: '3rd Person', first: '1st Person', orbit: 'Free Orbit' };
 
 const LANDMARKS = [
   { id: 'pinavija', name: 'Vilniaus g. 21 · Pinavija Bakery', minX: -8.5, maxX: -4.2, minZ: -20.5, maxZ: -11.5 },
@@ -105,6 +108,45 @@ function buildSnowfall(scene) {
   };
 }
 
+/** Enable real-time cast/receive shadows on opaque actor meshes while leaving soft blob planes untouched. */
+function enableActorShadows(root) {
+  root.traverse((o) => {
+    if (!o.isMesh || !o.material) return;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const isBlobPlane = mats.some((m) => m.transparent || m.isMeshBasicMaterial);
+    o.castShadow = !isBlobPlane;
+    o.receiveShadow = !isBlobPlane;
+  });
+}
+
+/** Build a lightweight metric wireframe overlay from the canonical LoD2.2 building mesh. */
+function buildLod2Wireframe(bldgScene) {
+  const group = new THREE.Group();
+  const wireMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.35,
+    depthTest: false,
+    depthWrite: false,
+  });
+  bldgScene.updateMatrixWorld(true);
+  bldgScene.traverse((o) => {
+    if (!o.isMesh || !o.geometry) return;
+    const m = new THREE.Mesh(o.geometry, wireMat);
+    m.applyMatrix4(o.matrixWorld);
+    group.add(m);
+  });
+  group.visible = false;
+  return group;
+}
+
+/** Scale a glTF material's normalMap intensity while preserving loader-established handedness signs. */
+export function scaleFacadeNormalMap(material, factor = 1.2) {
+  if (!material || !material.normalMap || !material.normalScale) return;
+  material.normalScale.multiplyScalar(factor);
+}
+
 /** Optional WebAudio procedural cobblestone footsteps (unlocked only on user click). */
 function createStepAudio() {
   let ctx = null;
@@ -143,8 +185,8 @@ function createStepAudio() {
 }
 
 export async function bootVilniusWalkGame() {
-  const isStatic = Boolean(document.querySelector('meta[name="game-static"][content="true"]'));
-  const squarePrefix = isStatic ? '../square' : '/square';
+  const isStatic = Boolean(document.querySelector('meta[name="pbr-static"][content="true"]'));
+  const squarePrefix = isStatic ? './square' : '/square';
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(58, Math.max(1, innerWidth) / Math.max(1, innerHeight), 0.08, 350);
@@ -153,7 +195,17 @@ export async function bootVilniusWalkGame() {
   renderer.setSize(innerWidth, innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   $('viewport').appendChild(renderer.domElement);
+
+  const orbitControls = new OrbitControls(camera, renderer.domElement);
+  orbitControls.enableDamping = true;
+  orbitControls.dampingFactor = 0.08;
+  orbitControls.minDistance = 0.8;
+  orbitControls.maxDistance = 85.0;
+  orbitControls.maxPolarAngle = Math.PI * 0.495;
+  orbitControls.enabled = false;
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
@@ -172,7 +224,18 @@ export async function bootVilniusWalkGame() {
 
   const hemi = new THREE.HemisphereLight(0x3a5284, 0x12151f, 0.44);
   const sun = new THREE.DirectionalLight(0x6b8cff, 0.30);
-  sun.position.set(22, 42, -18);
+  sun.position.set(22, 26, -16);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -28;
+  sun.shadow.camera.right = 28;
+  sun.shadow.camera.top = 28;
+  sun.shadow.camera.bottom = -28;
+  sun.shadow.camera.near = 2;
+  sun.shadow.camera.far = 115;
+  sun.shadow.bias = -0.00045;
+  sun.shadow.normalBias = 0.032;
+
   const pbrGroup = new THREE.Group();
   const lightsGroup = new THREE.Group();
   scene.add(hemi, sun, pbrGroup, lightsGroup);
@@ -188,12 +251,17 @@ export async function bootVilniusWalkGame() {
     hatColor: 0x151c27,
     hasCoffee: true,
   });
+  enableActorShadows(player.root);
   scene.add(player.root);
 
   const state = {
     ready: false,
-    viewMode: 'third', // 'third' | 'first'
+    viewMode: 'third', // 'third' | 'first' | 'orbit'
     timeOfDay: 'night', // 'night' | 'day'
+    ambientOn: true,
+    lod2Wireframe: false,
+    aoMaterialsCount: 0,
+    pbrTriangles: 0,
     pos: new THREE.Vector3(-6.25, 0.14, -18.5),
     velY: 0,
     onGround: true,
@@ -212,6 +280,7 @@ export async function bootVilniusWalkGame() {
 
   let peds = null;
   let traffic = null;
+  let lod2WireGroup = null;
 
   function applyTimeOfDay(nextMode) {
     const m = nextMode === 'day' ? 'day' : 'night';
@@ -222,30 +291,34 @@ export async function bootVilniusWalkGame() {
     scene.environment = isNight ? envNight : envDay;
     scene.background = isNight ? skyNightTex : skyDayTex;
     scene.fog = isNight ? fogNight : fogDay;
-    renderer.toneMappingExposure = isNight ? 1.12 : 1.05;
+    renderer.toneMappingExposure = isNight ? 1.12 : 1.06;
 
     if (isNight) {
       hemi.color.setHex(0x3a5284);
       hemi.groundColor.setHex(0x12151f);
       hemi.intensity = 0.44;
       sun.color.setHex(0x6b8cff);
-      sun.intensity = 0.30;
+      sun.intensity = 0.28;
+      sun.position.set(16, 30, -14);
     } else {
-      hemi.color.setHex(0xdde8f5);
-      hemi.groundColor.setHex(0x3d4652);
-      hemi.intensity = 1.25;
-      sun.color.setHex(0xfff6ea);
-      sun.intensity = 1.45;
+      // Crisp oblique East-North-East winter sun raking across the displaced 3D West facades
+      hemi.color.setHex(0xd4e2f2);
+      hemi.groundColor.setHex(0x3a4350);
+      hemi.intensity = 1.05;
+      sun.color.setHex(0xfff5e4);
+      sun.intensity = 1.85;
+      sun.position.set(22, 26, -16);
     }
+    sun.shadow.camera.updateProjectionMatrix();
 
     pbrGroup.traverse((o) => {
       if (!o.isMesh || !o.material) return;
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const mat of mats) {
         const nm = String(mat.name || '');
-        if (nm.startsWith('pbr_facade_')) mat.emissiveIntensity = isNight ? 1.85 : 0.22;
-        else if (nm === 'pbr_lamp_bulb_warm') mat.emissiveIntensity = isNight ? 6.5 : 0.6;
-        else if (nm.startsWith('pbr_prop_')) mat.emissiveIntensity = isNight ? 0.48 : 0.06;
+        if (nm.startsWith('pbr_facade_')) mat.emissiveIntensity = isNight ? 1.85 : 0.16;
+        else if (nm === 'pbr_lamp_bulb_warm') mat.emissiveIntensity = isNight ? 6.5 : 0.55;
+        else if (nm.startsWith('pbr_prop_')) mat.emissiveIntensity = isNight ? 0.48 : 0.05;
         mat.needsUpdate = true;
       }
     });
@@ -257,18 +330,71 @@ export async function bootVilniusWalkGame() {
   }
 
   function applyViewMode(nextMode) {
-    const m = nextMode === 'first' ? 'first' : 'third';
+    const prev = state.viewMode;
+    const m = VIEW_ORDER.includes(nextMode) ? nextMode : 'third';
     state.viewMode = m;
+    const isOrbit = m === 'orbit';
+    orbitControls.enabled = isOrbit;
     player.root.visible = m === 'third';
+
     if (m === 'first') {
-      // Face the direction the player was walking
-      state.camYaw = state.playerYaw + Math.PI;
-      state.camPitch = Math.max(-0.6, Math.min(0.6, state.camPitch));
+      if (prev === 'third') {
+        state.camYaw = state.playerYaw + Math.PI;
+        state.camPitch = Math.max(-0.6, Math.min(0.6, state.camPitch));
+      }
+    } else if (isOrbit) {
+      if (document.pointerLockElement === renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+      if (prev !== 'orbit') {
+        orbitControls.target.set(state.pos.x - 1.2, state.pos.y + 3.2, state.pos.z + 2.5);
+        camera.position.set(state.pos.x + 8.5, state.pos.y + 6.5, state.pos.z - 8.5);
+        orbitControls.update();
+      }
     }
-    $('btn-view').textContent = m === 'third' ? '[V] 3rd Person' : '[V] 1st Person';
-    $('pill-view').textContent = m === 'third' ? '3rd Person' : '1st Person';
+
+    const label = VIEW_LABELS[m];
+    $('btn-view').textContent = `[V] ${label}`;
+    $('pill-view').textContent = label;
+    $('btn-lock').style.display = isOrbit ? 'none' : '';
+    $('touch-pad').classList.toggle('hidden', isOrbit);
     syncDebug();
     return m;
+  }
+
+  function applyAmbient(on) {
+    const enabled = Boolean(on);
+    state.ambientOn = enabled;
+    if (peds) peds.group.visible = enabled;
+    if (traffic) traffic.group.visible = enabled;
+    $('btn-ambient').textContent = enabled ? '[C] Ambient: On' : '[C] Ambient: Off';
+    $('btn-ambient').classList.toggle('active', !enabled);
+    syncDebug();
+    return enabled;
+  }
+
+  function applyLod2Wireframe(on) {
+    const enabled = Boolean(on);
+    state.lod2Wireframe = enabled;
+    if (lod2WireGroup) lod2WireGroup.visible = enabled;
+    syncDebug();
+    return enabled;
+  }
+
+  function setOrbitCamera(posArr, targetArr) {
+    if (state.viewMode !== 'orbit') applyViewMode('orbit');
+    if (Array.isArray(posArr) && posArr.length >= 3) {
+      camera.position.set(Number(posArr[0]), Number(posArr[1]), Number(posArr[2]));
+    }
+    if (Array.isArray(targetArr) && targetArr.length >= 3) {
+      orbitControls.target.set(Number(targetArr[0]), Number(targetArr[1]), Number(targetArr[2]));
+    }
+    orbitControls.update();
+    syncDebug();
+    return {
+      cameraPos: camera.position.toArray(),
+      target: orbitControls.target.toArray(),
+    };
   }
 
   function showToast(text) {
@@ -300,7 +426,8 @@ export async function bootVilniusWalkGame() {
   }
 
   function teleport(x, z, yaw = null) {
-    const res = collider.resolvePlayer(x, z, PLAYER_RADIUS_M, traffic ? traffic.getObstacles() : []);
+    const dynObs = (state.ambientOn && traffic) ? traffic.getObstacles() : [];
+    const res = collider.resolvePlayer(x, z, PLAYER_RADIUS_M, dynObs);
     state.pos.set(res.x, collider.sampleGroundY(res.x, res.z), res.z);
     state.velY = 0;
     state.onGround = true;
@@ -321,9 +448,11 @@ export async function bootVilniusWalkGame() {
   let dragLook = null;
 
   renderer.domElement.addEventListener('pointerdown', (e) => {
+    if (state.viewMode === 'orbit') return;
     if (e.pointerType !== 'mouse' || e.button === 0) dragLook = { id: e.pointerId, x: e.clientX, y: e.clientY };
   });
   window.addEventListener('pointermove', (e) => {
+    if (state.viewMode === 'orbit') return;
     if (document.pointerLockElement === renderer.domElement) {
       state.camYaw -= e.movementX * 0.0026;
       state.camPitch = Math.max(-1.05, Math.min(0.65, state.camPitch - e.movementY * 0.0024));
@@ -341,8 +470,14 @@ export async function bootVilniusWalkGame() {
     state.camDist = Math.max(2.0, Math.min(6.5, state.camDist + e.deltaY * 0.003));
   }, { passive: true });
 
+  function cycleViewMode() {
+    const idx = VIEW_ORDER.indexOf(state.viewMode);
+    return applyViewMode(VIEW_ORDER[(idx + 1) % VIEW_ORDER.length]);
+  }
+
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'Space') {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === 'Space' && state.viewMode !== 'orbit') {
       e.preventDefault();
       if (state.onGround && !e.repeat) {
         state.velY = 5.2;
@@ -351,8 +486,10 @@ export async function bootVilniusWalkGame() {
       return;
     }
     if (!e.repeat) {
-      if (e.code === 'KeyV') { applyViewMode(state.viewMode === 'third' ? 'first' : 'third'); return; }
+      if (e.code === 'KeyV') { cycleViewMode(); return; }
       if (e.code === 'KeyN') { applyTimeOfDay(state.timeOfDay === 'night' ? 'day' : 'night'); return; }
+      if (e.code === 'KeyC') { applyAmbient(!state.ambientOn); return; }
+      if (e.code === 'KeyL') { applyLod2Wireframe(!state.lod2Wireframe); return; }
       if (e.code === 'KeyH') { $('help-card').classList.toggle('hidden'); return; }
       if (e.code === 'KeyU') {
         const on = audio.toggle();
@@ -370,9 +507,10 @@ export async function bootVilniusWalkGame() {
     renderer.setSize(innerWidth, innerHeight);
   });
 
-  $('btn-view').onclick = () => applyViewMode(state.viewMode === 'third' ? 'first' : 'third');
+  $('btn-view').onclick = () => cycleViewMode();
   $('btn-time').onclick = () => applyTimeOfDay(state.timeOfDay === 'night' ? 'day' : 'night');
-  $('btn-lock').onclick = () => renderer.domElement.requestPointerLock?.();
+  $('btn-ambient').onclick = () => applyAmbient(!state.ambientOn);
+  $('btn-lock').onclick = () => { if (state.viewMode !== 'orbit') renderer.domElement.requestPointerLock?.(); };
   $('btn-help').onclick = () => $('help-card').classList.toggle('hidden');
   $('btn-sound').onclick = () => {
     const on = audio.toggle();
@@ -390,6 +528,11 @@ export async function bootVilniusWalkGame() {
       ready: state.ready,
       viewMode: state.viewMode,
       timeOfDay: state.timeOfDay,
+      ambientOn: state.ambientOn,
+      lod2Wireframe: state.lod2Wireframe,
+      shadowsEnabled: renderer.shadowMap.enabled,
+      aoMaterialsCount: state.aoMaterialsCount,
+      pbrTriangles: state.pbrTriangles,
       playerPos: [Number(state.pos.x.toFixed(3)), Number(state.pos.y.toFixed(3)), Number(state.pos.z.toFixed(3))],
       cameraPos: [Number(camera.position.x.toFixed(3)), Number(camera.position.y.toFixed(3)), Number(camera.position.z.toFixed(3))],
       colliders: collider.getStats(),
@@ -402,13 +545,23 @@ export async function bootVilniusWalkGame() {
       errors: [...state.errors],
       setViewMode: applyViewMode,
       setTimeOfDay: applyTimeOfDay,
+      setAmbient: applyAmbient,
+      setLod2Wireframe: applyLod2Wireframe,
+      setOrbitCamera,
       teleport,
       resolveTestMove: (x, z, fromX = null, fromZ = null) =>
-        collider.resolvePlayer(x, z, PLAYER_RADIUS_M, traffic ? traffic.getObstacles() : [], fromX, fromZ),
+        collider.resolvePlayer(
+          x,
+          z,
+          PLAYER_RADIUS_M,
+          (state.ambientOn && traffic) ? traffic.getObstacles() : [],
+          fromX,
+          fromZ,
+        ),
     };
   }
 
-  // Load 2.22 MiB Blender PBR world + canonical LiDAR ground & LoD2.2 building colliders + ENU lights
+  // Load physically displaced Blender PBR world + canonical LiDAR ground & LoD2.2 building colliders + ENU lights
   const gltf = new GLTFLoader();
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const [pbrG, groundG, bldgG, lightsJson] = await Promise.all([
@@ -428,20 +581,45 @@ export async function bootVilniusWalkGame() {
   ]);
 
   pbrGroup.add(pbrG.scene);
+  const aoMatsSeen = new Set();
+  let triTotal = 0;
   pbrG.scene.traverse((o) => {
     if (!o.isMesh || !o.material) return;
+    if (o.geometry) {
+      const idx = o.geometry.index;
+      const posAttr = o.geometry.attributes?.position;
+      if (idx) triTotal += Math.floor(idx.count / 3);
+      else if (posAttr) triTotal += Math.floor(posAttr.count / 3);
+    }
     const mats = Array.isArray(o.material) ? o.material : [o.material];
+    const isGround = mats.every((m) => String(m.name || '').startsWith('pbr_ground_'));
+    const hasAlphaBlend = mats.some((m) => m.transparent && !(m.alphaTest > 0));
+    o.castShadow = !isGround && !hasAlphaBlend;
+    o.receiveShadow = true;
+
     for (const m of mats) {
       const nm = String(m.name || '');
       m.envMapIntensity = nm.includes('cobblestone') ? 1.55 : (nm.includes('sidewalk') ? 1.15 : 0.85);
       if (m.map) m.map.anisotropy = maxAniso;
-      if (m.normalMap) m.normalMap.anisotropy = maxAniso;
+      if (m.normalMap) {
+        m.normalMap.anisotropy = maxAniso;
+        if (nm.startsWith('pbr_facade_')) scaleFacadeNormalMap(m, 1.2);
+      }
+      if (m.aoMap) {
+        m.aoMap.anisotropy = maxAniso;
+        m.aoMapIntensity = nm.startsWith('pbr_facade_') ? 0.90 : 0.72;
+        aoMatsSeen.add(nm || m.uuid);
+      }
     }
   });
+  state.aoMaterialsCount = aoMatsSeen.size;
+  state.pbrTriangles = triTotal;
 
-  // Register exact LiDAR ground & LoD2.2 building hulls with collider (not added to visual scene)
+  // Register exact LiDAR ground & LoD2.2 building hulls with collider + optional [L] LoD2 wireframe overlay
   collider.setGroundMesh(groundG.scene);
   collider.setBuildingsMesh(bldgG.scene);
+  lod2WireGroup = buildLod2Wireframe(bldgG.scene);
+  scene.add(lod2WireGroup);
 
   // Place geolocated ENU streetlamps + shopfront bounce lights + register streetlamp pole colliders
   const poleObstacles = [];
@@ -466,13 +644,17 @@ export async function bootVilniusWalkGame() {
   }
   collider.setStaticObstacles(poleObstacles);
 
-  // Spawn ambient Vilnius pedestrians & cars
+  // Spawn ambient Vilnius pedestrians & cars (with real shadows on opaque actor parts)
   peds = createPedestrianSystem(scene, (x, z) => collider.sampleGroundY(x, z));
   traffic = createTrafficSystem(scene, (x, z) => collider.sampleGroundY(x, z));
+  enableActorShadows(peds.group);
+  enableActorShadows(traffic.group);
 
   const qs = new URLSearchParams(location.search);
   applyTimeOfDay(qs.get('time') === 'day' ? 'day' : 'night');
-  applyViewMode(qs.get('view') === 'first' ? 'first' : 'third');
+  applyAmbient(qs.get('ambient') !== 'off');
+  const qView = qs.get('view');
+  applyViewMode(VIEW_ORDER.includes(qView) ? qView : 'third');
   // Start just North of Pinavija so discovering landmark 1/4 is earned by strolling forward
   teleport(-6.25, -21.8, 0);
 
@@ -485,6 +667,9 @@ export async function bootVilniusWalkGame() {
   const tmpAnchor = new THREE.Vector3();
   const tmpPivot = new THREE.Vector3();
   const tmpDesiredCam = new THREE.Vector3();
+  const tmpOrbFwd = new THREE.Vector3();
+  const tmpOrbRight = new THREE.Vector3();
+  const tmpOrbDelta = new THREE.Vector3();
   let lastMs = performance.now();
   let lastHudMs = 0;
 
@@ -496,94 +681,122 @@ export async function bootVilniusWalkGame() {
     if (dtMs > 0.5 && dtMs < 500) { frameTimes.push(dtMs); if (frameTimes.length > 120) frameTimes.shift(); }
     const dt = Math.min(dtMs / 1000, 0.06);
 
-    // 1. Player movement relative to camera yaw
-    const fIn = (keys.has('KeyW') || keys.has('ArrowUp') || touchMove.fwd ? 1 : 0)
-      - (keys.has('KeyS') || keys.has('ArrowDown') || touchMove.back ? 1 : 0);
-    const rIn = (keys.has('KeyD') || keys.has('ArrowRight') || touchMove.right ? 1 : 0)
-      - (keys.has('KeyA') || keys.has('ArrowLeft') || touchMove.left ? 1 : 0);
-
-    const maxSpeed = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 4.8 : 2.55;
-    let moveX = 0;
-    let moveZ = 0;
-    if (fIn || rIn) {
-      const fwdX = -Math.sin(state.camYaw);
-      const fwdZ = -Math.cos(state.camYaw);
-      const rightX = Math.cos(state.camYaw);
-      const rightZ = -Math.sin(state.camYaw);
-      const rawX = fwdX * fIn + rightX * rIn;
-      const rawZ = fwdZ * fIn + rightZ * rIn;
-      const len = Math.hypot(rawX, rawZ) || 1;
-      moveX = (rawX / len) * maxSpeed;
-      moveZ = (rawZ / len) * maxSpeed;
-
-      // Smoothly turn character toward travel vector in 3rd-person
-      const desiredYaw = Math.atan2(moveX, moveZ);
-      const dYaw = Math.atan2(Math.sin(desiredYaw - state.playerYaw), Math.cos(desiredYaw - state.playerYaw));
-      state.playerYaw += dYaw * Math.min(1, dt * 11);
-    }
-
-    const dynObs = traffic.getObstacles().concat(peds.getObstacles());
-    const nextX = state.pos.x + moveX * dt;
-    const nextZ = state.pos.z + moveZ * dt;
-    const res = collider.resolvePlayer(nextX, nextZ, PLAYER_RADIUS_M, dynObs, state.pos.x, state.pos.z);
-    state.lastCollision = { hitWall: res.hitWall, hitObstacle: res.hitObstacle };
-    const actualDist = Math.hypot(res.x - state.pos.x, res.z - state.pos.z);
-    state.speedMps = dt > 1e-4 ? actualDist / dt : 0;
-    state.pos.x = res.x;
-    state.pos.z = res.z;
-
-    // Vertical gravity & exact LiDAR ground snap
-    const groundY = collider.sampleGroundY(state.pos.x, state.pos.z);
-    if (!state.onGround || state.velY > 0) {
-      state.velY += GRAVITY * dt;
-      state.pos.y += state.velY * dt;
-      if (state.pos.y <= groundY) {
-        state.pos.y = groundY;
-        state.velY = 0;
-        state.onGround = true;
+    if (state.viewMode === 'orbit') {
+      // Free Orbit fly pan via WASD / Arrows / Q / E
+      const fIn = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+      const rIn = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+      const uIn = (keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
+      if (fIn || rIn || uIn) {
+        const flySpeed = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 14.0 : 6.5;
+        camera.getWorldDirection(tmpOrbFwd);
+        tmpOrbFwd.y = 0;
+        if (tmpOrbFwd.lengthSq() > 1e-6) tmpOrbFwd.normalize();
+        else tmpOrbFwd.set(0, 0, 1);
+        tmpOrbRight.crossVectors(tmpOrbFwd, camera.up).normalize();
+        tmpOrbDelta.set(0, 0, 0)
+          .addScaledVector(tmpOrbFwd, fIn)
+          .addScaledVector(tmpOrbRight, rIn);
+        tmpOrbDelta.y += uIn;
+        if (tmpOrbDelta.lengthSq() > 1e-6) {
+          tmpOrbDelta.normalize().multiplyScalar(flySpeed * dt);
+          camera.position.add(tmpOrbDelta);
+          orbitControls.target.add(tmpOrbDelta);
+        }
       }
+      orbitControls.update();
     } else {
-      state.pos.y += (groundY - state.pos.y) * Math.min(1, dt * 18);
+      // 1. Player movement relative to camera yaw
+      const fIn = (keys.has('KeyW') || keys.has('ArrowUp') || touchMove.fwd ? 1 : 0)
+        - (keys.has('KeyS') || keys.has('ArrowDown') || touchMove.back ? 1 : 0);
+      const rIn = (keys.has('KeyD') || keys.has('ArrowRight') || touchMove.right ? 1 : 0)
+        - (keys.has('KeyA') || keys.has('ArrowLeft') || touchMove.left ? 1 : 0);
+
+      const maxSpeed = (keys.has('ShiftLeft') || keys.has('ShiftRight')) ? 4.8 : 2.55;
+      let moveX = 0;
+      let moveZ = 0;
+      if (fIn || rIn) {
+        const fwdX = -Math.sin(state.camYaw);
+        const fwdZ = -Math.cos(state.camYaw);
+        const rightX = Math.cos(state.camYaw);
+        const rightZ = -Math.sin(state.camYaw);
+        const rawX = fwdX * fIn + rightX * rIn;
+        const rawZ = fwdZ * fIn + rightZ * rIn;
+        const len = Math.hypot(rawX, rawZ) || 1;
+        moveX = (rawX / len) * maxSpeed;
+        moveZ = (rawZ / len) * maxSpeed;
+
+        // Smoothly turn character toward travel vector in 3rd-person
+        const desiredYaw = Math.atan2(moveX, moveZ);
+        const dYaw = Math.atan2(Math.sin(desiredYaw - state.playerYaw), Math.cos(desiredYaw - state.playerYaw));
+        state.playerYaw += dYaw * Math.min(1, dt * 11);
+      }
+
+      const dynObs = state.ambientOn ? traffic.getObstacles().concat(peds.getObstacles()) : [];
+      const nextX = state.pos.x + moveX * dt;
+      const nextZ = state.pos.z + moveZ * dt;
+      const res = collider.resolvePlayer(nextX, nextZ, PLAYER_RADIUS_M, dynObs, state.pos.x, state.pos.z);
+      state.lastCollision = { hitWall: res.hitWall, hitObstacle: res.hitObstacle };
+      const actualDist = Math.hypot(res.x - state.pos.x, res.z - state.pos.z);
+      state.speedMps = dt > 1e-4 ? actualDist / dt : 0;
+      state.pos.x = res.x;
+      state.pos.z = res.z;
+
+      // Vertical gravity & exact LiDAR ground snap
+      const groundY = collider.sampleGroundY(state.pos.x, state.pos.z);
+      if (!state.onGround || state.velY > 0) {
+        state.velY += GRAVITY * dt;
+        state.pos.y += state.velY * dt;
+        if (state.pos.y <= groundY) {
+          state.pos.y = groundY;
+          state.velY = 0;
+          state.onGround = true;
+        }
+      } else {
+        state.pos.y += (groundY - state.pos.y) * Math.min(1, dt * 18);
+      }
+
+      player.root.position.copy(state.pos);
+      player.root.rotation.y = state.playerYaw;
+      animateWinterPerson(player, dt, state.onGround ? state.speedMps : 0.4);
+      audio.tick(dt, state.speedMps, state.onGround);
+      updateZoneAndLandmarks();
+
+      // 3. Camera positioning (3rd-Person wall-clipped over-the-shoulder OR 1st-Person eye-level)
+      if (state.viewMode === 'first') {
+        if (state.speedMps > 0.15 && state.onGround) state.walkBobPhase += dt * (5.5 + state.speedMps * 1.4);
+        const bob = state.speedMps > 0.15 && state.onGround ? Math.sin(state.walkBobPhase) * 0.032 : 0;
+        camera.position.set(state.pos.x, state.pos.y + FIRST_PERSON_EYE_M + bob, state.pos.z);
+        camera.rotation.order = 'YXZ';
+        camera.rotation.set(state.camPitch, state.camYaw, 0);
+        state.playerYaw = state.camYaw + Math.PI;
+      } else {
+        const rightX = Math.cos(state.camYaw);
+        const rightZ = -Math.sin(state.camYaw);
+        tmpAnchor.set(state.pos.x, state.pos.y + 1.54, state.pos.z);
+        tmpPivot.set(state.pos.x + rightX * 0.36, state.pos.y + 1.54, state.pos.z + rightZ * 0.36);
+        const horiz = Math.cos(state.camPitch) * state.camDist;
+        const vert = -Math.sin(state.camPitch) * state.camDist;
+        tmpDesiredCam.set(
+          tmpPivot.x + Math.sin(state.camYaw) * horiz,
+          tmpPivot.y + vert + 0.35,
+          tmpPivot.z + Math.cos(state.camYaw) * horiz,
+        );
+        // Smooth camera first, THEN enforce wall collision & near-plane clearance on the final rendered position
+        camera.position.lerp(tmpDesiredCam, Math.min(1, dt * 16));
+        const safeCam = collider.clampCamera(tmpPivot, camera.position, 0.28, tmpAnchor);
+        camera.position.copy(safeCam);
+        player.root.visible = camera.position.distanceTo(tmpAnchor) > 0.72;
+        camera.lookAt(tmpPivot.x - Math.sin(state.camYaw) * 2.5, tmpPivot.y + Math.sin(state.camPitch) * 1.8, tmpPivot.z - Math.cos(state.camYaw) * 2.5);
+      }
     }
 
-    player.root.position.copy(state.pos);
-    player.root.rotation.y = state.playerYaw;
-    animateWinterPerson(player, dt, state.onGround ? state.speedMps : 0.4);
-    audio.tick(dt, state.speedMps, state.onGround);
-
-    // 2. Ambient Vilnius traffic, pedestrians, snowfall & landmarks
-    peds.update(dt, state.pos);
-    traffic.update(dt, state.pos);
+    // 2. Ambient Vilnius traffic, pedestrians & snowfall
+    if (state.ambientOn) {
+      const playerAvoidPos = state.viewMode === 'orbit' ? null : state.pos;
+      peds.update(dt, playerAvoidPos);
+      traffic.update(dt, playerAvoidPos);
+    }
     snow.update(dt);
-    updateZoneAndLandmarks();
-
-    // 3. Camera positioning (3rd-Person wall-clipped over-the-shoulder OR 1st-Person eye-level)
-    if (state.viewMode === 'first') {
-      if (state.speedMps > 0.15 && state.onGround) state.walkBobPhase += dt * (5.5 + state.speedMps * 1.4);
-      const bob = state.speedMps > 0.15 && state.onGround ? Math.sin(state.walkBobPhase) * 0.032 : 0;
-      camera.position.set(state.pos.x, state.pos.y + FIRST_PERSON_EYE_M + bob, state.pos.z);
-      camera.rotation.order = 'YXZ';
-      camera.rotation.set(state.camPitch, state.camYaw, 0);
-      state.playerYaw = state.camYaw + Math.PI;
-    } else {
-      const rightX = Math.cos(state.camYaw);
-      const rightZ = -Math.sin(state.camYaw);
-      tmpAnchor.set(state.pos.x, state.pos.y + 1.54, state.pos.z);
-      tmpPivot.set(state.pos.x + rightX * 0.36, state.pos.y + 1.54, state.pos.z + rightZ * 0.36);
-      const horiz = Math.cos(state.camPitch) * state.camDist;
-      const vert = -Math.sin(state.camPitch) * state.camDist;
-      tmpDesiredCam.set(
-        tmpPivot.x + Math.sin(state.camYaw) * horiz,
-        tmpPivot.y + vert + 0.35,
-        tmpPivot.z + Math.cos(state.camYaw) * horiz,
-      );
-      // Smooth camera first, THEN enforce wall collision & near-plane clearance on the final rendered position
-      camera.position.lerp(tmpDesiredCam, Math.min(1, dt * 16));
-      const safeCam = collider.clampCamera(tmpPivot, camera.position, 0.28, tmpAnchor);
-      camera.position.copy(safeCam);
-      player.root.visible = camera.position.distanceTo(tmpAnchor) > 0.72;
-      camera.lookAt(tmpPivot.x - Math.sin(state.camYaw) * 2.5, tmpPivot.y + Math.sin(state.camPitch) * 1.8, tmpPivot.z - Math.cos(state.camYaw) * 2.5);
-    }
 
     renderer.render(scene, camera);
 
@@ -597,7 +810,8 @@ export async function bootVilniusWalkGame() {
         state.fps.p1 = p99 > 0 ? 1000 / p99 : 0;
         $('pill-fps').textContent = `${state.fps.p50.toFixed(0)} fps`;
       }
-      $('coords').textContent = `XYZ (${state.pos.x.toFixed(1)}, ${state.pos.y.toFixed(1)}, ${state.pos.z.toFixed(1)})m`;
+      const refPos = state.viewMode === 'orbit' ? camera.position : state.pos;
+      $('coords').textContent = `XYZ (${refPos.x.toFixed(1)}, ${refPos.y.toFixed(1)}, ${refPos.z.toFixed(1)})m`;
       syncDebug();
     }
   }

@@ -1,7 +1,7 @@
 [project]
 name = "open-vilnius-3d"
-version = "0.2.0"
-description = "50m x 50m Vilnius Walk-In 3D Quality Micro-Lab: multi-modal LiDAR/LoD2/Orthophoto/SfM dataset builder, SOTA 3DGS experiment runner, and Three.js + SparkJS A/B viewer."
+version = "0.3.0"
+description = "Open Vilnius 3D — 50m x 50m Vilniaus g. PBR street-walk viewer & displaced architectural 3D pipeline built on 2025 NŽT LiDAR, LoD2.2 buildings, and Gemini PBR assets."
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "laspy[lazrs]>=2.5.0",
@@ -22,7 +22,7 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["lab", "experiments"]
+packages = ["lab"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

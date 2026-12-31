@@ -45,7 +45,7 @@ from lab.geo import (
     wgs84_to_lks94,
 )
 from lab.glb_writer import GlbMaterial, GlbNodeMesh, encode_glb_bytes, read_glb_summary
-from lab.serve_lab import discover_experiments, make_lab_handler, resolve_confined_file
+from lab.serve_lab import make_lab_handler, resolve_confined_file
 from lab.spz_io import (
     SpzCloud,
     encode_png_rgb,
@@ -484,21 +484,14 @@ def test_build_square_helpers_triangulation_terrain_holes_and_frame_bins():
 def test_serve_lab_api_and_path_confinement(tmp_path: Path):
     viewer_dir = tmp_path / "viewer"
     (viewer_dir / "vendor" / "three").mkdir(parents=True)
-    (viewer_dir / "index.html").write_text("<h1>50m Lab</h1>", encoding="utf-8")
+    (viewer_dir / "index.html").write_text("<h1>Open Vilnius 3D</h1>", encoding="utf-8")
+    (viewer_dir / "vilnius_walk.js").write_text("export const W = 1;", encoding="utf-8")
     (viewer_dir / "vendor" / "three" / "three.js").write_text("export const V = 1;", encoding="utf-8")
 
     square_dir = tmp_path / "square_50m"
     square_dir.mkdir()
     (square_dir / "square_manifest.json").write_text(json.dumps({"square_id": "vilnius_vilniaus_g_50m", "coord_frame": COORD_FRAME}), encoding="utf-8")
     (square_dir / "ortho_2024.png").write_bytes(encode_png_rgb(np.zeros((4, 4, 3), dtype=np.uint8)))
-
-    exp_dir = tmp_path / "experiments"
-    (exp_dir / "exp0_test").mkdir(parents=True)
-    (exp_dir / "exp0_test" / "model.ply").write_bytes(b"ply\nend_header\n")
-    (exp_dir / "exp0_test" / "metrics.json").write_text(
-        json.dumps({"id": "exp0_test", "title": "Test Exp", "heldout_psnr_db": 25.1}),
-        encoding="utf-8",
-    )
 
     secret_file = tmp_path / "secret.txt"
     secret_file.write_text("TOP_SECRET", encoding="utf-8")
@@ -508,12 +501,7 @@ def test_serve_lab_api_and_path_confinement(tmp_path: Path):
     assert resolve_confined_file(square_dir, "escape_link.txt") is None
     assert resolve_confined_file(square_dir, "ortho_2024.png") == (square_dir / "ortho_2024.png").resolve()
 
-    exps = discover_experiments(exp_dir)
-    assert len(exps) == 1
-    assert exps[0]["splat_url"] == "/experiments/exp0_test/model.ply"
-    assert exps[0]["metrics"]["heldout_psnr_db"] == 25.1
-
-    handler = make_lab_handler(viewer_dir=viewer_dir, square_dir=square_dir, experiments_dir=exp_dir)
+    handler = make_lab_handler(viewer_dir=viewer_dir, square_dir=square_dir)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -521,21 +509,18 @@ def test_serve_lab_api_and_path_confinement(tmp_path: Path):
     try:
         base = f"http://127.0.0.1:{port}"
         with urllib.request.urlopen(f"{base}/") as r:
-            assert r.status == 200 and b"50m Lab" in r.read()
+            assert r.status == 200 and b"Open Vilnius 3D" in r.read()
+        with urllib.request.urlopen(f"{base}/vilnius_walk.js") as r:
+            assert r.status == 200 and "javascript" in r.headers["Content-Type"]
         with urllib.request.urlopen(f"{base}/vendor/three/three.js") as r:
             assert r.status == 200 and "javascript" in r.headers["Content-Type"]
         with urllib.request.urlopen(f"{base}/api/square") as r:
             assert json.loads(r.read())["coord_frame"] == COORD_FRAME
         with urllib.request.urlopen(f"{base}/square/ortho_2024.png") as r:
             assert r.status == 200 and r.headers["Content-Type"] == "image/png"
-        with urllib.request.urlopen(f"{base}/api/experiments") as r:
-            data = json.loads(r.read())
-            assert len(data["experiments"]) == 1
-        with urllib.request.urlopen(f"{base}/experiments/exp0_test/model.ply") as r:
-            assert r.status == 200 and r.read().startswith(b"ply\n")
 
-        # Symlink & traversal escapes MUST return 404/400
-        for bad in ("/square/escape_link.txt", "/square/%2e%2e/secret.txt", "/vendor/%2e%2e/secret.txt"):
+        # Symlink, traversal escapes, and removed experiment routes MUST return 404/400
+        for bad in ("/square/escape_link.txt", "/square/%2e%2e/secret.txt", "/vendor/%2e%2e/secret.txt", "/api/experiments"):
             with pytest.raises(urllib.error.HTTPError) as exc:
                 urllib.request.urlopen(f"{base}{bad}")
             assert exc.value.code in (400, 404)
