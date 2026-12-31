@@ -125,10 +125,11 @@ if (Math.abs(yMid - 1.1) > 1e-3) throw new Error('bilinear height mismatch: ' + 
 const yHole = hf.sample(1.0, 1.0);
 if (yHole < 1.18) throw new Error('missing cell fell back to global mean instead of nearest neighbor: ' + yHole);
 
-// 4. Real Three.js 360-degree camera anti-clip test with player hugging West facade at X=-7.68 (wall at X=-8.10)
-const wallGeo = new THREE.BoxGeometry(0.1, 12.0, 40.0);
+// 4. Real Three.js 360-degree near-plane clearance + moving-corner interpolation anti-clip test
+// Building occupies x in [-14, -8.10], z in [-20, 20] (matches Astra A1 counterexample geometry)
+const wallGeo = new THREE.BoxGeometry(5.9, 12.0, 40.0);
 const wallMesh = new THREE.Mesh(wallGeo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
-wallMesh.position.set(-8.15, 6.0, 0.0); // street-facing wall plane sits at X = -8.10
+wallMesh.position.set(-11.05, 6.0, 0.0); // street-facing wall plane sits at X = -8.10, north corner at Z = -20.0
 const bldgGroup = new THREE.Group();
 bldgGroup.add(wallMesh);
 
@@ -136,6 +137,8 @@ const col = createWorldCollider();
 col.setGroundMesh(gMesh);
 col.setBuildingsMesh(bldgGroup);
 
+// Configured camera near-plane half-width at 58 deg FOV, 16:9 aspect, near=0.08m is ~0.079m
+const nearHalfW = Math.tan(THREE.MathUtils.degToRad(58 / 2)) * 0.08 * (16 / 9);
 const playerAnchor = new THREE.Vector3(-7.68, 1.54, 0.0); // 0.42m from wall plane X=-8.10
 for (let i = 0; i < 16; i++) {
   const yaw = (i / 16) * Math.PI * 2;
@@ -150,8 +153,31 @@ for (let i = 0; i < 16; i++) {
     pivot.z + Math.cos(yaw) * horiz,
   );
   const safe = col.clampCamera(pivot, desired, 0.28, playerAnchor);
-  if (safe.x <= -8.08) {
-    throw new Error(`camera clipped behind wall at yaw=${yaw.toFixed(2)}: safe.x=${safe.x.toFixed(3)}`);
+  if (safe.x < -8.10 + nearHalfW + 0.05) {
+    throw new Error(`grazing/near-plane violation at yaw=${yaw.toFixed(2)}: safe.x=${safe.x.toFixed(3)}, min=${(-8.10 + nearHalfW + 0.05).toFixed(3)}`);
+  }
+}
+
+// Moving-corner regression (Astra A1): player jogs past z=-20 corner at dt=0.05s with lerped camera clamped AFTER lerp
+const yawCorner = -Math.PI / 2;
+const pitchCorner = -0.14;
+const rightX_c = Math.cos(yawCorner);
+const rightZ_c = -Math.sin(yawCorner);
+const makeCamTargets = (z) => {
+  const anc = new THREE.Vector3(-7.68, 1.54, z);
+  const piv = new THREE.Vector3(anc.x + rightX_c * 0.36, anc.y, anc.z + rightZ_c * 0.36);
+  const h = Math.cos(pitchCorner) * 3.6;
+  const des = new THREE.Vector3(piv.x + Math.sin(yawCorner) * h, piv.y - Math.sin(pitchCorner) * 3.6 + 0.35, piv.z + Math.cos(yawCorner) * h);
+  return { anc, piv, des };
+};
+const t0 = makeCamTargets(-20.48);
+const camPos = col.clampCamera(t0.piv, t0.des, 0.28, t0.anc).clone();
+for (const nextZ of [-20.24, -20.0, -19.76, -19.52]) {
+  const tk = makeCamTargets(nextZ);
+  camPos.lerp(tk.des, Math.min(1, 0.05 * 16));
+  camPos.copy(col.clampCamera(tk.piv, camPos, 0.28, tk.anc));
+  if (camPos.x < -8.10 && camPos.z > -20.0 && camPos.z < 20.0) {
+    throw new Error(`rendered camera interpolated inside building at z=${nextZ}: ${JSON.stringify(camPos)}`);
   }
 }
 console.log('COLLISION_REAL_THREE_OK');
@@ -199,21 +225,48 @@ for (let step = 0; step < 320; step++) {
   }
 }
 
-// Verify at least one southbound car came to a full yielding stop before the player
-const stoppedBefore = traffic.getCarsState().filter((c) => c.dir === 1 && c.braking && c.speed < 0.05);
-if (stoppedBefore.length === 0) {
+// Verify at least one southbound car came to a full yielding stop before the player, then track THAT car resuming
+const stoppedIndices = traffic.getCarsState()
+  .map((c, idx) => ({ c, idx }))
+  .filter(({ c }) => c.dir === 1 && c.braking && c.speed < 0.05)
+  .map(({ idx }) => idx);
+if (stoppedIndices.length === 0) {
   throw new Error('expected at least one car to stop and yield: ' + JSON.stringify(traffic.getCarsState()));
 }
 
-// Move player safely back onto sidewalk -> stopped cars must resume cruising
 const playerOnSidewalk = { x: -6.5, y: 0.18, z: -18.5 };
 for (let step = 0; step < 80; step++) {
   traffic.update(dt, playerOnSidewalk);
 }
-const resumed = traffic.getCarsState().filter((c) => c.dir === 1 && c.speed > 2.0);
-if (resumed.length === 0) {
-  throw new Error('cars failed to resume after player cleared lane: ' + JSON.stringify(traffic.getCarsState()));
+const afterState = traffic.getCarsState();
+if (!stoppedIndices.some((idx) => afterState[idx].speed > 2.0)) {
+  throw new Error('yielding car failed to resume: ' + JSON.stringify(afterState));
 }
+
+// Scenario B1 (Astra boundary regression): stationary player at legal Northbound boundary (1.1, 23.58) at 60 Hz
+const trafficB1 = createTrafficSystem(new THREE.Scene(), () => 0.14);
+const playerBoundary = { x: 1.1, y: 0.14, z: 23.58 };
+const dt60 = 1 / 60;
+const minRequiredCircleDist = 0.95 + 0.42; // car circle radius + player radius
+let nbYielded = false;
+for (let step = 0; step < 1200; step++) {
+  trafficB1.update(dt60, playerBoundary);
+  for (const obs of trafficB1.getObstacles()) {
+    const d = Math.hypot(obs.x - playerBoundary.x, obs.z - playerBoundary.z);
+    if (d < minRequiredCircleDist) {
+      throw new Error(`wrapping car penetrated player at boundary step ${step}: dist=${d.toFixed(3)}m < ${minRequiredCircleDist}`);
+    }
+  }
+  const nb = trafficB1.getCarsState().find((c) => c.dir === -1);
+  if (nb && nb.braking && nb.speed < 0.05) nbYielded = true;
+}
+if (!nbYielded) throw new Error('expected northbound car to brake & yield before boundary player');
+// Clear lane -> northbound car must resume cleanly
+for (let step = 0; step < 180; step++) {
+  trafficB1.update(dt60, { x: 4.5, y: 0.18, z: 23.58 });
+}
+const nbAfter = trafficB1.getCarsState().find((c) => c.dir === -1);
+if (!nbAfter || nbAfter.speed < 2.0) throw new Error('northbound car failed to resume after boundary clear: ' + JSON.stringify(nbAfter));
 console.log('TRAFFIC_REAL_THREE_OK');
 """
     )
@@ -390,4 +443,43 @@ def test_pages_stage_includes_walk_subpath_for_pbr_release_and_skips_v1(tmp_path
             out_dir=tmp_path / "site_v1_fail",
             local_assets_dir=rel_v1,
             game_dir=GAME_DIR,
+        )
+
+    # 3. Negative staging checks: invalid static marker, wrong importmap count, and missing JS module fail closed
+    bad_game = tmp_path / "bad_game"
+    bad_game.mkdir()
+    (bad_game / "index.html").write_text("<html><body>no static meta</body></html>", encoding="utf-8")
+    with pytest.raises(ValueError, match="game-static"):
+        pages_site.stage_static_site(
+            viewer_dir=ROOT / "viewer",
+            catalog_path=cat_v2,
+            out_dir=tmp_path / "site_bad_meta",
+            local_assets_dir=rel_v2,
+            game_dir=bad_game,
+        )
+
+    (bad_game / "index.html").write_text(
+        f'<html><head>{pages_site.GAME_STATIC_META_FALSE}</head><body>missing importmap</body></html>',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="importmap"):
+        pages_site.stage_static_site(
+            viewer_dir=ROOT / "viewer",
+            catalog_path=cat_v2,
+            out_dir=tmp_path / "site_bad_import",
+            local_assets_dir=rel_v2,
+            game_dir=bad_game,
+        )
+
+    (bad_game / "index.html").write_text((GAME_DIR / "index.html").read_text(encoding="utf-8"), encoding="utf-8")
+    (bad_game / "vilnius_walk.js").write_text("export {};\n", encoding="utf-8")
+    (bad_game / "collision.js").write_text("export {};\n", encoding="utf-8")
+    # actors.js intentionally missing
+    with pytest.raises(FileNotFoundError, match="actors.js"):
+        pages_site.stage_static_site(
+            viewer_dir=ROOT / "viewer",
+            catalog_path=cat_v2,
+            out_dir=tmp_path / "site_missing_js",
+            local_assets_dir=rel_v2,
+            game_dir=bad_game,
         )

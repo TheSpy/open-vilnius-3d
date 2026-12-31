@@ -389,9 +389,9 @@ export function createTrafficSystem(scene, sampleGroundY) {
       const c = cars[i];
       let blocked = false;
 
-      // Yield politely if player is in the car's lane ahead (modulo 54m loop so seam stays safe)
+      // Yield politely if player is in the car's lane ahead (circular 54m loop so seam stays safe)
       if (playerPos && Math.abs(playerPos.x - c.x) < 1.55) {
-        const aheadPlayer = (playerPos.z - c.z) * c.dir;
+        const aheadPlayer = (((playerPos.z - c.z) * c.dir) % LOOP_LEN + LOOP_LEN) % LOOP_LEN;
         if (aheadPlayer > 0.5 && aheadPlayer < 7.8) blocked = true;
       }
 
@@ -410,13 +410,18 @@ export function createTrafficSystem(scene, sampleGroundY) {
       const nextZ = c.z + c.dir * c.speed * dt;
       if (nextZ > LOOP_HALF || nextZ < -LOOP_HALF) {
         const entryZ = nextZ > LOOP_HALF ? -LOOP_HALF : LOOP_HALF;
-        const entryClear = cars.every(
+        const carEntryClear = cars.every(
           (other, j) => j === i || other.dir !== c.dir || Math.abs(other.z - entryZ) >= SAFE_CAR_GAP_M,
         );
-        if (entryClear) {
+        const playerEntryBlocked = Boolean(
+          playerPos
+            && Math.abs(playerPos.x - c.x) < 1.55
+            && (playerPos.z - entryZ) * c.dir > 0
+            && (playerPos.z - entryZ) * c.dir < 7.8,
+        );
+        if (carEntryClear && !playerEntryBlocked) {
           c.z = entryZ;
         } else {
-          // Hold at boundary until the entry zone is clear
           c.z = nextZ > LOOP_HALF ? LOOP_HALF : -LOOP_HALF;
           c.speed = 0;
           c.braking = true;

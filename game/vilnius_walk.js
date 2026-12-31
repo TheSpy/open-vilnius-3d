@@ -577,8 +577,10 @@ export async function bootVilniusWalkGame() {
         tmpPivot.y + vert + 0.35,
         tmpPivot.z + Math.cos(state.camYaw) * horiz,
       );
-      const safeCam = collider.clampCamera(tmpPivot, tmpDesiredCam, 0.28, tmpAnchor);
-      camera.position.lerp(safeCam, Math.min(1, dt * 16));
+      // Smooth camera first, THEN enforce wall collision & near-plane clearance on the final rendered position
+      camera.position.lerp(tmpDesiredCam, Math.min(1, dt * 16));
+      const safeCam = collider.clampCamera(tmpPivot, camera.position, 0.28, tmpAnchor);
+      camera.position.copy(safeCam);
       player.root.visible = camera.position.distanceTo(tmpAnchor) > 0.72;
       camera.lookAt(tmpPivot.x - Math.sin(state.camYaw) * 2.5, tmpPivot.y + Math.sin(state.camPitch) * 1.8, tmpPivot.z - Math.cos(state.camYaw) * 2.5);
     }

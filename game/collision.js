@@ -336,6 +336,7 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
 
   const camRay = new THREE.Raycaster();
   const tmpDir = new THREE.Vector3();
+  const tmpPivotSafe = new THREE.Vector3();
   const tmpOut = new THREE.Vector3();
 
   function setGroundMesh(root) {
@@ -366,28 +367,35 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
     return resolveCircleMovement(x, z, radius, wallSegments, allCircles, bounds);
   }
 
-  function clampCamera(pivotPos, desiredCamPos, margin = 0.28, anchorPos = null) {
-    // 1. If an anchor (player head center) is given, ensure the shoulder pivot itself never sits inside/behind a wall
-    const safePivot = anchorPos ? tmpOut.copy(pivotPos) : null;
+  function clampCamera(pivotPos, desiredCamPos, margin = 0.28, anchorPos = null, camRadius = 0.22) {
+    // 1. Ensure the shoulder pivot itself never sits inside/behind a wall (no per-frame clone)
     let origin = pivotPos;
-    if (buildingsRoot && anchorPos) {
-      tmpDir.subVectors(pivotPos, anchorPos);
-      const pDist = tmpDir.length();
-      if (pDist >= 0.02) {
-        tmpDir.divideScalar(pDist);
-        camRay.set(anchorPos, tmpDir);
-        camRay.near = 0.01;
-        camRay.far = pDist + 0.12;
-        const pHits = camRay.intersectObject(buildingsRoot, true);
-        if (pHits.length) {
-          const clampedPivotDist = Math.max(0.0, pHits[0].distance - 0.15);
-          safePivot.copy(anchorPos).addScaledVector(tmpDir, Math.min(pDist, clampedPivotDist));
+    if (anchorPos) {
+      tmpPivotSafe.copy(pivotPos);
+      if (buildingsRoot) {
+        tmpDir.subVectors(pivotPos, anchorPos);
+        const pDist = tmpDir.length();
+        if (pDist >= 0.02) {
+          tmpDir.divideScalar(pDist);
+          camRay.set(anchorPos, tmpDir);
+          camRay.near = 0.01;
+          camRay.far = pDist + camRadius;
+          const pHits = camRay.intersectObject(buildingsRoot, true);
+          if (pHits.length) {
+            const clampedPivotDist = Math.max(0.0, pHits[0].distance - camRadius);
+            tmpPivotSafe.copy(anchorPos).addScaledVector(tmpDir, Math.min(pDist, clampedPivotDist));
+          }
         }
       }
-      origin = safePivot.clone();
+      if (wallSegments.length) {
+        const pSlide = resolveCircleMovement(tmpPivotSafe.x, tmpPivotSafe.z, camRadius, wallSegments, [], null, 2);
+        tmpPivotSafe.x = pSlide.x;
+        tmpPivotSafe.z = pSlide.z;
+      }
+      origin = tmpPivotSafe;
     }
 
-    // 2. Raycast from safe pivot toward desired camera position and NEVER allow camera at/past hit distance
+    // 2. Raycast from safe pivot toward desired camera position (strictly before any wall hit)
     tmpOut.copy(desiredCamPos);
     if (buildingsRoot) {
       tmpDir.subVectors(desiredCamPos, origin);
@@ -399,12 +407,37 @@ export function createWorldCollider({ bounds = DEFAULT_PLAY_BOUNDS } = {}) {
         camRay.far = dist;
         const hits = camRay.intersectObject(buildingsRoot, true);
         if (hits.length) {
-          const clearance = Math.min(margin, Math.max(0.12, hits[0].distance * 0.5));
+          const clearance = Math.min(margin, Math.max(camRadius, hits[0].distance * 0.5));
           const safeDist = Math.max(0.0, hits[0].distance - clearance);
           tmpOut.copy(origin).addScaledVector(tmpDir, safeDist);
         }
       }
     }
+
+    // 3. Enforce perpendicular near-plane wall clearance (prevents grazing-angle frustum corner clip)
+    if (wallSegments.length && camRadius > 0) {
+      const cSlide = resolveCircleMovement(tmpOut.x, tmpOut.z, camRadius, wallSegments, [], null, 3);
+      tmpOut.x = cSlide.x;
+      tmpOut.z = cSlide.z;
+      // Re-verify line-of-sight from anchor/origin after lateral push-out so corners stay outside buildings
+      if (buildingsRoot) {
+        const losStart = anchorPos || origin;
+        tmpDir.subVectors(tmpOut, losStart);
+        const losDist = tmpDir.length();
+        if (losDist >= 0.02) {
+          tmpDir.divideScalar(losDist);
+          camRay.set(losStart, tmpDir);
+          camRay.near = 0.01;
+          camRay.far = losDist;
+          const losHits = camRay.intersectObject(buildingsRoot, true);
+          if (losHits.length) {
+            const safeDist = Math.max(0.0, losHits[0].distance - camRadius);
+            tmpOut.copy(losStart).addScaledVector(tmpDir, safeDist);
+          }
+        }
+      }
+    }
+
     const floorY = sampleGroundY(tmpOut.x, tmpOut.z, 0.14) + 0.35;
     if (tmpOut.y < floorY) tmpOut.y = floorY;
     return tmpOut;
