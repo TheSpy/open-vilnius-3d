@@ -200,6 +200,14 @@ class LabHandler(BaseHTTPRequestHandler):
             self._send_file(idx, head_only=head_only)
             return
 
+        if clean_path == "/pbr_scene.js":
+            mod = resolve_confined_file(self.viewer_dir, "pbr_scene.js")
+            if mod is None:
+                self._send_json({"error": "viewer/pbr_scene.js not found"}, status=404, head_only=head_only)
+                return
+            self._send_file(mod, head_only=head_only)
+            return
+
         if clean_path.startswith("/vendor/"):
             rel = clean_path[len("/vendor/") :]
             target = resolve_confined_file(self.viewer_dir / "vendor", rel)

@@ -309,6 +309,8 @@ def pack_release_bundle(
     baseline_exp: str = "exp0_50m",
     redaction_boxes: tuple[dict[str, Any], ...] = DEFAULT_REDACTION_BOXES,
     cached_ccby_ortho_png: Path | None = None,
+    include_pbr: bool = False,
+    max_pbr_glb_mb: float = 8.0,
 ) -> dict[str, Any]:
     """Create GDPR-redacted open-data flat release assets and SHA-256 catalog JSON."""
     sq_cfg = json.loads(square_config_path.read_text(encoding="utf-8"))
@@ -349,6 +351,27 @@ def pack_release_bundle(
             assert_no_local_paths(json.loads(src.read_text(encoding="utf-8")), context=fname)
         shutil.copy2(src, out_release_dir / fname)
 
+    pbr_static_copies: list[tuple[str, str]] = []
+    if include_pbr:
+        if release_tag == "lab-50m-v1":
+            raise ValueError("Refusing to bundle --include-pbr under release_tag='lab-50m-v1'; use a new tag (e.g. lab-50m-v2).")
+        pbr_glb_src = square_dir / "vilnius_50m_pbr.glb"
+        pbr_lights_src = square_dir / "pbr" / "pbr_lights.json"
+        if not pbr_glb_src.is_file():
+            raise FileNotFoundError(f"Required PBR GLB asset missing: {pbr_glb_src}")
+        if not pbr_lights_src.is_file():
+            raise FileNotFoundError(f"Required PBR lights JSON missing: {pbr_lights_src}")
+        pbr_mb = pbr_glb_src.stat().st_size / 1_048_576
+        if pbr_mb > float(max_pbr_glb_mb):
+            raise ValueError(f"PBR GLB ({pbr_mb:.2f} MiB) exceeds max_pbr_glb_mb={max_pbr_glb_mb:.2f} MiB")
+        assert_no_local_paths(json.loads(pbr_lights_src.read_text(encoding="utf-8")), context="pbr_lights.json")
+        shutil.copy2(pbr_glb_src, out_release_dir / "vilnius_50m_pbr.glb")
+        shutil.copy2(pbr_lights_src, out_release_dir / "pbr_lights.json")
+        pbr_static_copies = [
+            ("vilnius_50m_pbr.glb", "square/vilnius_50m_pbr.glb"),
+            ("pbr_lights.json", "square/pbr/pbr_lights.json"),
+        ]
+
     # 3. Clean public square_manifest.json (relative paths, CC BY 4.0 provenance)
     pub_sq = json.loads(json.dumps(sq_man_src))
     pub_sq["license"] = "CC BY 4.0"
@@ -362,6 +385,13 @@ def pack_release_bundle(
         "ortho_png": "./square/ortho_ort10lt_ccby.png",
         "cameras_json": "./square/cameras.json",
     }
+    if include_pbr:
+        pub_sq["assets"]["pbr_glb"] = "./square/vilnius_50m_pbr.glb"
+        pub_sq["assets"]["pbr_lights_json"] = "./square/pbr/pbr_lights.json"
+        pub_sq["pbr_provenance"] = (
+            "Blender-assembled 2025 NŽT LiDAR + LoD2.2 mesh with Gemini/Nano Banana 3 orthographic PBR textures "
+            "(vehicles, license plates, and pedestrians excluded during orthographic facade synthesis)."
+        )
     if isinstance(pub_sq.get("stats"), dict):
         ew_m = max(bbox_lks94[2] - bbox_lks94[0], 1e-6)
         pub_sq["stats"]["lidar_points"] = int(lidar_pts)
@@ -384,6 +414,7 @@ def pack_release_bundle(
         ("lidar_50m.ply", "square/lidar_50m.ply"),
         ("ortho_ort10lt_ccby.png", "square/ortho_ort10lt_ccby.png"),
         *square_static_copies,
+        *pbr_static_copies,
     ]
 
     for exp_id, title in curated_experiments:
@@ -626,6 +657,10 @@ def stage_static_site(
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / STAGED_MARKER).write_text("open-vilnius-3d-pages-stage\n", encoding="utf-8")
     (out_dir / "index.html").write_text(static_html, encoding="utf-8")
+    pbr_js_src = viewer_dir / "pbr_scene.js"
+    if not pbr_js_src.is_file():
+        raise FileNotFoundError(f"Required viewer module missing: {pbr_js_src}")
+    shutil.copy2(pbr_js_src, out_dir / "pbr_scene.js")
     shutil.copytree(viewer_dir / "vendor", out_dir / "vendor")
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 
@@ -715,6 +750,8 @@ def main(argv: list[str] | None = None) -> int:
     p_pack.add_argument("--release-tag", default="lab-50m-v1")
     p_pack.add_argument("--repo", default="TheSpy/open-vilnius-3d")
     p_pack.add_argument("--cached-ccby-ortho", type=Path, default=None)
+    p_pack.add_argument("--include-pbr", action="store_true", help="Bundle compact <8 MiB PBR GLB & ENU lights.")
+    p_pack.add_argument("--max-pbr-glb-mb", type=float, default=8.0)
 
     p_stage = sub.add_parser("stage", help="Stage SHA-256-verified static site for GitHub Pages.")
     p_stage.add_argument("--viewer-dir", type=Path, default=ROOT / "viewer")
@@ -734,12 +771,14 @@ def main(argv: list[str] | None = None) -> int:
             release_tag=args.release_tag,
             repo=args.repo,
             cached_ccby_ortho_png=args.cached_ccby_ortho,
+            include_pbr=bool(args.include_pbr),
+            max_pbr_glb_mb=float(args.max_pbr_glb_mb),
         )
         total_mb = sum(a["bytes"] for a in cat["assets"]) / 1_048_576
         print(
-            f"Packed {len(cat['assets'])} GDPR-redacted release assets ({total_mb:.2f} MiB) "
+            f"Packed {len(cat['assets'])} release assets ({total_mb:.2f} MiB) "
             f"-> {args.out_release_dir} and catalog {args.out_catalog}; "
-            f"redacted={cat['redacted_splats_by_exp']}"
+            f"redacted_splats={cat['redacted_splats_by_exp']}, include_pbr={bool(args.include_pbr)}"
         )
         return 0
 
