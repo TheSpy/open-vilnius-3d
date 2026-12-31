@@ -1,77 +1,7 @@
 {
   "schema_version": "1.0.0",
-  "generated_by": "pipeline/vendor_viewer_assets.py",
+  "generated_by": "lab/vendor_check.py",
   "assets": [
-    {
-      "file": "maplibre-gl-4.7.1/maplibre-gl.css",
-      "package": "maplibre-gl",
-      "version": "4.7.1",
-      "license": "BSD-3-Clause",
-      "kind": "library",
-      "source_url": "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css",
-      "size_bytes": 65534,
-      "sha256": "576b085fdd9487a65a19215328c1e086c07ce5bf6da09b666b3806d3d008dae9"
-    },
-    {
-      "file": "maplibre-gl-4.7.1/maplibre-gl.js",
-      "package": "maplibre-gl",
-      "version": "4.7.1",
-      "license": "BSD-3-Clause",
-      "kind": "library",
-      "source_url": "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js",
-      "size_bytes": 803086,
-      "sha256": "be9633c4d870e26fb37f1cfe5c5a77181667114003ea16207ac7850d8da8add1"
-    },
-    {
-      "file": "maplibre-gl-4.7.1/LICENSE.txt",
-      "package": "maplibre-gl",
-      "version": "4.7.1",
-      "license": "BSD-3-Clause",
-      "kind": "license",
-      "source_url": "https://cdn.jsdelivr.net/npm/maplibre-gl@4.7.1/LICENSE.txt",
-      "size_bytes": 5984,
-      "sha256": "ee5fc05a0677eaf69601d2c7db0d9ecd6cc27c3abc1d0733bc9ed34707cf8ef2"
-    },
-    {
-      "file": "deck-gl-9.1.14/dist.min.js",
-      "package": "deck.gl",
-      "version": "9.1.14",
-      "license": "MIT",
-      "kind": "library",
-      "source_url": "https://cdn.jsdelivr.net/npm/deck.gl@9.1.14/dist.min.js",
-      "size_bytes": 1603900,
-      "sha256": "059b3d74217dddde552548288c8fc7dbef8b6eb704e945c83e7676982e0f0803"
-    },
-    {
-      "file": "deck-gl-9.1.14/LICENSE",
-      "package": "deck.gl",
-      "version": "9.1.14",
-      "license": "MIT",
-      "kind": "license",
-      "source_url": "https://cdn.jsdelivr.net/npm/deck.gl@9.1.14/LICENSE",
-      "size_bytes": 1055,
-      "sha256": "e499a2c2ba3b9faabe91fdfddf43e329439263264b7148e5548d0ec605cce9f2"
-    },
-    {
-      "file": "loaders-gl-i3s-4.3.4/dist.min.js",
-      "package": "@loaders.gl/i3s",
-      "version": "4.3.4",
-      "license": "MIT",
-      "kind": "library",
-      "source_url": "https://cdn.jsdelivr.net/npm/@loaders.gl/i3s@4.3.4/dist/dist.min.js",
-      "size_bytes": 194690,
-      "sha256": "571df2bbee7173cc7c70fe277d295a5f534f69135a882ab68a015b08ab643a65"
-    },
-    {
-      "file": "loaders-gl-i3s-4.3.4/LICENSE",
-      "package": "@loaders.gl/i3s",
-      "version": "4.3.4",
-      "license": "MIT",
-      "kind": "license",
-      "source_url": "https://cdn.jsdelivr.net/npm/@loaders.gl/i3s@4.3.4/LICENSE",
-      "size_bytes": 1889,
-      "sha256": "092a0a3ad1bc93e3667f666257cadb82b9a2acac483d6c798df3aed156c876e3"
-    },
     {
       "file": "three-0.188.0/three.module.js",
       "package": "three",

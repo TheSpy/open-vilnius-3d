@@ -1,70 +1,82 @@
-# Open Vilnius 3D
+# Open Vilnius 3D — 50m × 50m Walk-In Quality Micro-Lab
 
-**Live demo: <https://thespy.github.io/open-vilnius-3d/>** — a 3D map of a 2.1 km² tile of central Vilnius (Cathedral Square, the Neris riverfront, wooden Šnipiškės, Konstitucijos pr.) built automatically from open data, plus a browser viewer for street-level 3D Gaussian Splat scans.
+A lean, single-focus scientific workbench for solving **street-level 3D Gaussian Splat walk-in quality** on one real **50.0 m × 50.0 m** square of historic Vilnius Old Town (`vilnius_vilniaus_g_50m`, Vilniaus g. 14–23: Pinavija → #23 Archway → Da Antonio), backed by overlapping **2025 airborne LiDAR**, **5 cm/px 2024 orthophoto**, **LoD2.2 pitched-roof buildings**, and **4K 10-bit HLG handheld video**.
 
-![Open Vilnius 3D pilot viewer: buildings with real LiDAR heights, reconstructed pitched roofs, and a published 3D Gaussian Splat street corridor](docs/img/viewer-pilot.png)
+## Coordinate Convention (`enu_yup_rhs`)
 
-## What it is
+Every 3D asset in `data/square_50m/` (`ground_50m.glb`, `buildings_lod2_50m.glb`, `lidar_50m.ply`, `cameras.json`, and COLMAP `sparse/0/`) and every experiment splat (`model.spz` / `model.ply`) shares one exact right-handed metric glTF / Three.js frame centered at `EPSG:3346 (E0=582500.0, N0=6061780.0)` and `LAS07 Z0=103.0 m`:
 
-The project keeps two kinds of 3D data separate:
-
-- **Open city base (CC BY 4.0).** Building footprints from the national registry, raised to their real heights from the 2025 national airborne LiDAR survey, with optional reconstructed pitched roofs and an optional side-by-side view of the city's own 3D model. Lithuanian geoportals are the source; the data is fetched, validated, and published as GeoParquet and viewer layers.
-- **Street-level 3D Gaussian Splat scans (CC BY 4.0).** Contributors record a phone walk, reconstruct it on their own computer or a free Google Colab GPU with the project notebook, and submit a small `.spz` file. A maintainer pipeline checks each scan against the LiDAR base before it is published. Raw video is excluded from scan submissions. Contributors using Google Colab upload their footage to a hosted runtime and should verify its removal after processing, particularly following an interrupted upload.
-
-## Status (30 December 2026)
-
-| Part | State |
-| :--- | :--- |
-| Open-data fetcher, schema validator, map viewer | **Working.** The viewer is rebuilt and deployed on every push to `main` from freshly fetched footprints plus the committed LiDAR building heights and pitched-roof mesh (see below). |
-| LiDAR building heights and pitched-roof reconstruction | **Done once; results committed** in `data/derived/`. They are not rebuilt on every push. |
-| Contributor notebook (`colab/phone_to_spz_contributor.ipynb`) | **v1.3.** Earlier versions ran end to end on Colab T4 and L4 GPUs. v1.3 is unit-tested; a fresh end-to-end Colab run is still pending. |
-| Scan review gate (`pipeline/review_scan.py`) | **Runs on real scans. The one published scan does not pass it yet** (see below). |
-| External contributor intake | **Closed** until the first scan passes the review gate. |
-
-The published scan (`vilnius_vilniaus_g_pixel_v13`, Vilniaus g.) is a preview. Its review report is on hold: the alignment error against the LiDAR base is `0.41 m` where the limit is `0.35 m`, and the reconstruction looks about half the real size. It should not be treated as a correctly scaled model.
-
-Measured numbers, thresholds, and the full verification record are in [`docs/pipeline-metrics.md`](docs/pipeline-metrics.md).
+- `+X = East (m)` (`E - E0`)
+- `+Y = Up (m)` (`Z_las07 - Z0`)
+- `-Z = North (m)` (`-(N - N0)`)
+- 50 m square spans `X ∈ [-25, +25]`, `Z ∈ [-25, +25]`, street cobblestone floor around `Y ≈ +0.14 m`.
 
 ## Quickstart
 
 ```bash
+# 1. Create lightweight Python 3.12 virtual environment
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+uv pip install --python .venv/bin/python -e ".[dev,sfm]"
 
-# Unit tests, including the offline check of the vendored viewer libraries (works on a clean clone)
+# 2. Verify tests and offline Three.js + SparkJS vendor integrity
 .venv/bin/pytest -v
-.venv/bin/python -m pipeline.vendor_viewer_assets --check
+.venv/bin/python -m lab.vendor_check
 
-# Fetch the live Vilnius open-data layers into GeoParquet
-.venv/bin/python -m pipeline.fetch_open_data --config config/pilot_tile.json --out data/parquet
-.venv/bin/python -m pipeline.validate_schemas --all-examples --manifest data/parquet/manifest.json
+# 3. Build the 50m multi-modal dataset (LiDAR + 5cm Ortho + LoD2.2 + 112 SDR frames + metric GLOMAP SfM + zip)
+.venv/bin/python -m lab.build_square
 
-# Serve the same 3D map and scan viewer locally
-.venv/bin/python -m pipeline.export_viewer_data \
-  --parquet-dir data/parquet --out viewer/data --config config/pilot_tile.json \
-  --heights-csv data/derived/lidar_heights_2025.csv --lod2-mesh data/derived/vilnius_lod2_2025.ovl2 \
-  --manifest-in data/parquet/manifest.json
-.venv/bin/python -m pipeline.sync_published_scans --catalog config/published_scans.json --out viewer/data/scans
-.venv/bin/python -m pipeline.serve_viewer --port 8787
+# 4. Run local Apple Silicon experiments (or upload data/square_50m/square_50m_colmap.zip to Colab L4/A100)
+.venv/bin/python -m experiments.run_local_brush --help
+
+# 5. Launch the local Three.js + SparkJS 2.5.0 Walk-In A/B Viewer
+.venv/bin/python -m lab.serve_lab --host 127.0.0.1 --port 8788
 ```
 
-LiDAR building heights and the roof mesh are committed derived files in `data/derived/`; the Pages deploy reuses them and only re-fetches building footprints and building uses. Rebuilding them needs the optional `.[lidar]` extra and six free `.laz` sheets ordered from [geoportal.lt](https://www.geoportal.lt/); the commands are in [`docs/pipeline-metrics.md`](docs/pipeline-metrics.md#rebuilding-the-lidar-products), and capture rules for new scans are in `CONTRIBUTING.md`.
+## Repository Layout
+
+| Path | Role |
+| :--- | :--- |
+| `config/square_50m.json` | Locked 50m × 50m site spec (`vilnius_vilniaus_g_50m`), EPSG:3346/WGS84 bounds, ENU origin, and source paths. |
+| `lab/` | Core geospatial/ENU transforms (`geo.py`), zero-dep glTF writer (`glb_writer.py`), SPZ/PLY I/O (`spz_io.py`), metric Sim(3) LiDAR alignment & masked PSNR/SSIM evaluation (`align_eval.py`), 1-command square builder (`build_square.py`), local HTTP server (`serve_lab.py`), and offline vendor verifier (`vendor_check.py`). |
+| `experiments/` | Isolated SOTA 3DGS quality ladder (`Exp 0 → Exp 6`, `train_50m.py`), peer-reviewed v1.6 primitives (`v16_primitives.py`), local M2 Pro `brush` runner (`run_local_brush.py`), and thin Colab launcher (`colab_50m_lab.ipynb`). |
+| `viewer/` | Lean Three.js `0.188.0` + SparkJS `2.5.0` first-person walk-in & A/B experiment viewer with aligned LiDAR, LoD2.2, 5 cm orthophoto, and camera frustum overlays (100% offline vendored JS). |
+| `tests/` | Fast unit tests covering core geometry/alignment/SPZ/server (`test_lab_core.py`), experiments (`test_experiments_50m.py`), and viewer/vendor integrity (`test_viewer_50m.py`). |
+| `data/` *(gitignored)* | Local build workspace (`data/square_50m/` and `data/experiments/<exp_id>/`). |
+
+## Data Acquisition (Fresh Clone)
+
+Raw media and large geospatial inputs are gitignored under `data/`. Before running `lab.build_square` on a fresh clone, populate the relative source paths configured in `config/square_50m.json` (or pass `--data-root /path/to/data-parent` / `OPEN_VILNIUS_DATA_ROOT`):
+
+- **2025 LiDAR (`data/raw/lidar/76_32-18.laz`)**: Download tile `76_32-18` from NŽT `Lidar_DR_LT` via `geoportal.lt` (CC BY 4.0).
+- **LoD2.2 Buildings (`data/build/open_city_v1/vilnius_buildings.city.json`) & GRPK footprints (`data/parquet/`)**: Generated by the archived 2.1 km² open-city pipeline preserved at git tag `archive/pilot-2.1km2-v1` (or fetched directly from `geoportal.lt` / `inspire-geoportal.lt`).
+- **5 cm/px Orthophoto (`ORTO_2024_LKS` / `ORT10LT_2024_2026`)**: Fetched and cached automatically by `lab.build_square`.
+- **Handheld Video (`data/raw/videos/PXL_20261230_093206471.mp4`)**: Local 4K street walk clip covering Vilniaus g. 14–23 (`[176.5, 202.5]` s), or substitute your own video and update `config/square_50m.json`.
+
+> **Archive & Pages note:** Git tag `archive/pilot-2.1km2-v1` preserves the complete pre-reset 2.1 km² MapLibre/deck.gl/tram viewer and open-city pipeline. Removing `.github/workflows/pages.yml` stops new automatic Pages deployments from `main` without altering existing GitHub Releases.
+
+## Experiment Ladder (`Exp 0 → Exp 6`, Colab CUDA `gsplat 1.5.3`)
+
+| Exp | Cumulative Interventions Added | Primary Target |
+| :--- | :--- | :--- |
+| **Exp 0** | Control baseline (`L1+MSE`, `sh0`, `DefaultStrategy`, `SIMPLE_PINHOLE` passthrough, SfM-only init) | Ground-truth 50 m control |
+| **Exp 1** | `0.8*L1 + 0.2*(1-SSIM)` + SfM-vetoed sky alpha (`0.05`) + `OPENCV` undistortion + `absgrad` + tuned densification thresholds | Sharp masonry & zero sky floaters |
+| **Exp 2** | `sh_degree=3` progressive + Mip-Splatting (`antialiased`) + SPZ SH3 export | Specular glass/wet-cobble & anti-shimmer |
+| **Exp 3** | Per-frame `fused_bilagrid` exposure harmonization + TV loss (`10.0`) + color-corrected held-out PSNR | Eliminate HLG auto-exposure curtains |
+| **Exp 4** | `MCMCStrategy` (`cap_max=500k`, opacity/scale reg `0.01`) | Stable density & locked browser budget |
+| **Exp 5** | Metric `SfM ∪ Ortho-RGB LiDAR` init + `RGB+ED` LoD2-occluded LiDAR depth + thin-axis surfel flattening | Tighter ground & facade geometry *(disclosed LiDAR-init circularity)* |
+| **Exp 6** | Native `OPENCV` + `3DGUT` (`with_ut`, `with_eval3d`, consistent distorted eval + effective-pose depth) + `pose_opt` + real post-decode `.spz` audit | Distortion/rolling-shutter & SPZ quantization audit |
+
+*Planned future follow-ons (not yet implemented in `train_50m.py`):* monocular MoGe-2 depth/normal priors and 2DGS surfel rasterization.
+
+### Local Apple Silicon (`run_local_brush.py`) A/B Caveats
+
+`local_exp0_sfm_sh0` vs `local_exp1_lidar_ssim_sh3` is a fast multi-factor local Metal smoke comparison, **not** a single-variable ablation:
+1. **Multiple simultaneous changes:** `local_exp1` changes init (`SfM ∪ LiDAR`), loss (`ssim_weight=0.2`), `sh_degree` (`0 → 3`), sky alpha masking, OPENCV undistortion, and splat cap (`350k → 450k`).
+2. **No Mip-Splatting in Brush v0.3.0:** `brush_app v0.3.0` has no `--splat-mode mip` flag; `local_exp1_lidar_ssim_sh3` sets `mip_splatting=False` and `spz_antialiased_flag=False`.
+3. **Different GT pixel domains:** `local_exp0` scores against raw distorted frames while `local_exp1` scores against resampled undistorted pinhole frames.
+4. **Disclosed LiDAR-init circularity & diagnostic provenance:** `local_exp1` initializes from the same 2025 LiDAR cloud used for geometry evaluation (`lidar_init_used: true`). Both local and Colab runners share one canonical evaluator (`lab.align_eval.evaluate_lidar_geometry`) reporting truncated RMSE (`<= 0.75 m`, `null` when zero inliers) alongside untruncated `p90`, inlier fitness, separate pure LiDAR building vs LoD2.2 facade metrics, and a radial extent diagnostic (`estimated_scale_ratio`). Note also that Brush `heldout_sky_alpha` is an approximate center-projection diagnostic over up to 6 views (`approx_center_projection_top6`), whereas Colab CUDA measures rendered sky alpha (`cuda_rendered_alpha`).
 
 ## Licensing
 
-- **Code: MIT** (`LICENSE`) for the original project material: the Python pipeline, schemas, notebook, and viewer code. The third-party libraries in `viewer/vendor/` keep their own upstream licenses (MIT or BSD-3-Clause); see `viewer/vendor/manifest.json` and the license file inside each library directory.
-- **Data is not covered by the MIT license.** Geospatial datasets and contributed 3D scans carry their own licenses and are credited in every manifest and scan record. The open-data layers are all [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
-  - Airborne LiDAR `Lidar_DR_LT` (2025), the derived building heights, and the reconstructed roofs: © Nacionalinė žemės tarnyba prie Aplinkos ministerijos, 2025, via [geoportal.lt](https://www.geoportal.lt/), under Minister of Environment Order Nr. D1-395. This repository uses the order's text-only attribution form; full graphic or print displays must also show the official NŽT logo, which is not bundled here.
-  - GRPK building footprints: © Lietuvos Respublikos aplinkos ministerija / SSVA, via [geoportal.lt](https://www.geoportal.lt/).
-  - Registry Centre building points: VĮ Registrų centras, via [inspire-geoportal.lt](https://www.inspire-geoportal.lt/).
-  - Published contributor scans: each scan record in `config/published_scans.json` states its own license (`CC BY 4.0` or `CC0-1.0`); the currently published scan is CC BY 4.0.
-- Full attributions and how each derived product was made: [`data/derived/ATTRIBUTION.md`](data/derived/ATTRIBUTION.md).
-- Release manifests accept only CC BY 4.0 sources for the core 3D datasets. Share-alike, revocable, or non-3D sources are rejected.
-
-## Privacy
-
-Street scans can contain people, faces, and licence plates. The notebook masks people and vehicles before training, but that does not guarantee GDPR compliance. A scan is published only after a maintainer checks rendered previews of the exact file that gets published. Any published scan is removed on request — open a GitHub issue.
-
-## Contributing
-
-Capture rules, the Colab workflow, the bundle format, and which sources are allowed are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **Code:** MIT (`LICENSE`). Third-party vendored JS in `viewer/vendor/` retains upstream licenses (`viewer/vendor/manifest.json`).
+- **Open Geospatial Data (CC BY 4.0):** 2025 `Lidar_DR_LT` © Nacionalinė žemės tarnyba prie Aplinkos ministerijos (NŽT) via geoportal.lt; GRPK footprints © AM / SSVA; NŽT `ORT10LT_2024_2026` orthophoto fallback. Vilnius municipal `ORTO_2024_LKS` is used locally as a cached top-down RGB reference.

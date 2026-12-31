@@ -8,7 +8,6 @@ on:
 permissions:
   contents: read
 
-# A newer pull request commit supersedes the older run; every push to main keeps its own CI result.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -16,40 +15,28 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    env:
-      PROJ_NETWORK: "ON"
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install uv with a cached Python environment
+      - name: Install uv with cached Python 3.12
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: |
             pyproject.toml
-            requirements*.txt
 
-      - name: Install dev + lightweight laspy[lazrs] dependencies
+      - name: Install project, dev, OpenCV and CPU PyTorch dependencies
         run: |
           uv venv --clear --python 3.12 .venv
-          uv pip install --python .venv/bin/python -e ".[dev]" "laspy[lazrs]>=2.5.0"
+          uv pip install --python .venv/bin/python \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            -e ".[dev]" opencv-python-headless torch
 
-      - name: Run unit, schema, geoid, Sim(3), SPZ, and vendored-asset tests
-        run: .venv/bin/pytest -v
+      - name: Run full unit test suite (strict zero skips)
+        env:
+          CI_FAIL_ON_SKIP: "1"
+        run: .venv/bin/pytest -v -rs
 
-      - name: Validate example JSON Schemas
-        run: |
-          .venv/bin/python -m pipeline.validate_schemas \
-            --all-examples \
-            --published-open-city config/published_open_city.json
-
-      - name: Verify vendored viewer libraries (offline SHA-256 check)
-        run: .venv/bin/python -m pipeline.vendor_viewer_assets --check
-
-      - name: Verify published Open City release sync (no-op when active_release is null; live SHA-256 check when active)
-        run: |
-          .venv/bin/python -m pipeline.sync_open_city_release \
-            --catalog config/published_open_city.json \
-            --out /tmp/ci-open-city-sync
-          rm -rf /tmp/ci-open-city-sync
+      - name: Verify vendored viewer assets (offline SHA-256)
+        run: .venv/bin/python -m lab.vendor_check

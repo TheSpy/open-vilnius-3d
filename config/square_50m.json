@@ -1,0 +1,44 @@
+{
+  "square_id": "vilnius_vilniaus_g_50m",
+  "name": "Vilniaus g. 14–23 (Pinavija -> #23 Archway -> Da Antonio)",
+  "coord_frame": "enu_yup_rhs",
+  "axis_convention": "+X=East (m), +Y=Up (m), -Z=North (m), right-handed glTF/Three.js ENU",
+  "crs_projected": "EPSG:3346",
+  "crs_vertical": "EPSG:9666",
+  "vertical_datum": "LAS07",
+  "crs_geographic": "EPSG:4326",
+  "size_m": 50.0,
+  "bbox_lks94": [582475.0, 6061755.0, 582525.0, 6061805.0],
+  "bbox_wgs84": [25.279097, 54.685466, 25.279886, 54.685907],
+  "origin_enu": {
+    "e": 582500.0,
+    "n": 6061780.0,
+    "z_las07": 103.0,
+    "lon": 25.279492,
+    "lat": 54.685686
+  },
+  "walk_path_lks94": [
+    [582496.5, 6061812.0],
+    [582497.5, 6061795.0],
+    [582498.0, 6061780.0],
+    [582498.5, 6061765.0]
+  ],
+  "sources": {
+    "video_path": "data/raw/videos/PXL_20261230_093206471.mp4",
+    "video_window_sec": [176.5, 202.5],
+    "lidar_laz": "data/raw/lidar/76_32-18.laz",
+    "open_city_dir": "data/build/open_city_v1",
+    "parquet_dir": "data/parquet",
+    "ortho_primary_url": "https://gis.vplanas.lt/arcgis/rest/services/Baziniai_zemelapiai/ORTO_2024_LKS/MapServer/export",
+    "ortho_fallback_url": "https://www.geoportal.lt/arcgis/rest/services/NZT/ORT10LT_2024_2026/MapServer/export",
+    "ortho_size_px": 1000
+  },
+  "extraction": {
+    "sample_fps": 6.0,
+    "target_frames": 112,
+    "long_edge_px": 1600,
+    "eval_every": 8,
+    "eval_offset": 0,
+    "ground_grid_m": 0.5
+  }
+}
