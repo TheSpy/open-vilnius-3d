@@ -40,6 +40,11 @@ ROOT = Path(__file__).resolve().parent.parent
 ASPRS_NOISE = 7
 STATIC_META_FALSE = '<meta name="lab-static" content="false" />'
 STATIC_META_TRUE = '<meta name="lab-static" content="true" />'
+GAME_STATIC_META_FALSE = '<meta name="game-static" content="false" />'
+GAME_STATIC_META_TRUE = '<meta name="game-static" content="true" />'
+GAME_VENDOR_LOCAL = '"./vendor/three-0.188.0/'
+GAME_VENDOR_PARENT = '"../vendor/three-0.188.0/'
+GAME_REQUIRED_JS: tuple[str, ...] = ("vilnius_walk.js", "collision.js", "actors.js")
 STAGED_MARKER = ".lab-pages-staged"
 CC_BY_4_URL = "https://creativecommons.org/licenses/by/4.0/"
 
@@ -631,6 +636,7 @@ def stage_static_site(
     local_assets_dir: Path | None = None,
     allowed_repo: str = "TheSpy/open-vilnius-3d",
     opener: Any = None,
+    game_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Assemble and verify a standalone static GitHub Pages site in `out_dir`."""
     problems = vendor_check.check_vendor_integrity(viewer_dir / "vendor")
@@ -647,9 +653,14 @@ def stage_static_site(
         raise ValueError(f"Expected exactly one {STATIC_META_FALSE!r} tag in {index_src}")
     static_html = html.replace(STATIC_META_FALSE, STATIC_META_TRUE, 1)
 
+    auto_game_dir = viewer_dir.resolve().parent / "game"
     protected = [viewer_dir, catalog_path]
     if local_assets_dir is not None:
         protected.append(local_assets_dir)
+    if game_dir is not None:
+        protected.append(game_dir)
+    elif auto_game_dir.is_dir():
+        protected.append(auto_game_dir)
     _validate_safe_out_dir(out_dir, protected_paths=tuple(protected))
 
     if out_dir.exists():
@@ -727,6 +738,43 @@ def stage_static_site(
         if val and val not in exp_ids:
             raise ValueError(f"experiments.json {key}={val!r} not in experiments {sorted(exp_ids)}")
 
+    # Optionally stage standalone /walk/ PBR mini-game reusing ../vendor/ and ../square/
+    sq_assets = sq_man.get("assets") or {}
+    walk_staged = False
+    explicit_game = game_dir is not None
+    active_game_dir = game_dir if explicit_game else (auto_game_dir if auto_game_dir.is_dir() and "pbr_glb" in sq_assets else None)
+    if active_game_dir is not None:
+        required_sq = (
+            "square/vilnius_50m_pbr.glb",
+            "square/ground_50m.glb",
+            "square/buildings_lod2_50m.glb",
+            "square/pbr/pbr_lights.json",
+        )
+        for req_rel in required_sq:
+            rp = resolve_confined_relpath(out_dir, req_rel)
+            if not rp.is_file() or rp.stat().st_size == 0:
+                raise FileNotFoundError(f"Cannot stage /walk/: missing required square asset {req_rel!r}")
+        game_index = active_game_dir / "index.html"
+        if not game_index.is_file():
+            raise FileNotFoundError(f"Required game entry missing: {game_index}")
+        g_html = game_index.read_text(encoding="utf-8")
+        if g_html.count(GAME_STATIC_META_FALSE) != 1:
+            raise ValueError(f"Expected exactly one {GAME_STATIC_META_FALSE!r} tag in {game_index}")
+        if g_html.count(GAME_VENDOR_LOCAL) != 2:
+            raise ValueError(f"Expected 2 vendored Three.js importmap entries ({GAME_VENDOR_LOCAL}) in {game_index}")
+        g_static = g_html.replace(GAME_STATIC_META_FALSE, GAME_STATIC_META_TRUE, 1).replace(
+            GAME_VENDOR_LOCAL, GAME_VENDOR_PARENT
+        )
+        walk_dir = out_dir / "walk"
+        walk_dir.mkdir(parents=True, exist_ok=True)
+        (walk_dir / "index.html").write_text(g_static, encoding="utf-8")
+        for js_name in GAME_REQUIRED_JS:
+            js_src = active_game_dir / js_name
+            if not js_src.is_file():
+                raise FileNotFoundError(f"Required game module missing: {js_src}")
+            shutil.copy2(js_src, walk_dir / js_name)
+        walk_staged = True
+
     return {
         "out_dir": str(out_dir),
         "asset_count": len(assets),
@@ -734,6 +782,7 @@ def stage_static_site(
         "experiments": [e["id"] for e in exps],
         "default_exp": exp_man.get("default_exp"),
         "baseline_exp": exp_man.get("baseline_exp"),
+        "walk_staged": walk_staged,
     }
 
 
@@ -759,6 +808,7 @@ def main(argv: list[str] | None = None) -> int:
     p_stage.add_argument("--out", type=Path, required=True)
     p_stage.add_argument("--local-assets-dir", type=Path, default=None)
     p_stage.add_argument("--allowed-repo", default="TheSpy/open-vilnius-3d")
+    p_stage.add_argument("--game-dir", type=Path, default=None)
 
     args = ap.parse_args(argv)
     if args.cmd == "pack":
@@ -788,11 +838,12 @@ def main(argv: list[str] | None = None) -> int:
         out_dir=args.out,
         local_assets_dir=args.local_assets_dir,
         allowed_repo=args.allowed_repo,
+        game_dir=args.game_dir,
     )
     print(
         f"Staged static Pages site in {summary['out_dir']} "
         f"({summary['asset_count']} assets, {summary['asset_bytes'] / 1_048_576:.2f} MiB, "
-        f"default={summary['default_exp']}, experiments={summary['experiments']})"
+        f"default={summary['default_exp']}, experiments={summary['experiments']}, walk_staged={summary['walk_staged']})"
     )
     return 0
 

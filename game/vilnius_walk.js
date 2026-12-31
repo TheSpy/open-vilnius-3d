@@ -143,7 +143,8 @@ function createStepAudio() {
 }
 
 export async function bootVilniusWalkGame() {
-  const squarePrefix = '/square';
+  const isStatic = Boolean(document.querySelector('meta[name="game-static"][content="true"]'));
+  const squarePrefix = isStatic ? '../square' : '/square';
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(58, Math.max(1, innerWidth) / Math.max(1, innerHeight), 0.08, 350);

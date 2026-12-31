@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from lab import serve_game
+from lab import pages_site, serve_game, spz_io
 
 GAME_DIR = ROOT / "game"
 VENDOR_DIR = ROOT / "viewer" / "vendor"
@@ -273,3 +273,121 @@ def test_serve_game_routes_mime_types_and_confinement(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_pages_stage_includes_walk_subpath_for_pbr_release_and_skips_v1(tmp_path: Path) -> None:
+    import laspy
+    import numpy as np
+    from PIL import Image
+
+    sq_dir = tmp_path / "square_50m"
+    exp_dir = tmp_path / "experiments"
+    (sq_dir / "pbr").mkdir(parents=True)
+    (exp_dir / "exp5_default_50m").mkdir(parents=True)
+
+    hdr = laspy.LasHeader(point_format=3, version="1.2")
+    las = laspy.LasData(hdr)
+    las.x = np.array([582495.0, 582500.0])
+    las.y = np.array([6061775.0, 6061780.0])
+    las.z = np.array([103.2, 103.5])
+    las.classification = np.array([2, 2], dtype=np.uint8)
+    las.write(sq_dir / "lidar_50m.laz")
+
+    ortho_png = tmp_path / "ort10lt.png"
+    Image.new("RGB", (16, 16), color=(60, 100, 140)).save(ortho_png)
+
+    (sq_dir / "ground_50m.glb").write_bytes(b"glTF\x02\x00\x00\x00")
+    (sq_dir / "buildings_lod2_50m.glb").write_bytes(b"glTF\x02\x00\x00\x00")
+    (sq_dir / "cameras.json").write_text(json.dumps({"frames": []}), encoding="utf-8")
+    (sq_dir / "footprints_50m.geojson").write_text(json.dumps({"type": "FeatureCollection", "features": []}), encoding="utf-8")
+    (sq_dir / "square_manifest.json").write_text(json.dumps({"square_id": "vilnius_vilniaus_g_50m", "coord_frame": "enu_yup_rhs"}), encoding="utf-8")
+    (sq_dir / "vilnius_50m_pbr.glb").write_bytes(b"glTF\x02\x00\x00\x00" + b"PBR!" * 32)
+    (sq_dir / "pbr" / "pbr_lights.json").write_text(json.dumps({"lights": []}), encoding="utf-8")
+
+    cloud = spz_io.SpzCloud(
+        version=3,
+        num_points=2,
+        sh_degree=0,
+        fractional_bits=12,
+        antialiased=True,
+        positions=np.array([[-7.9, 0.78, 16.4], [0.0, 1.5, -10.0]], dtype=np.float32),
+        scales_log=np.full((2, 3), -4.0, dtype=np.float32),
+        rotations_xyzw=np.array([[0, 0, 0, 1]] * 2, dtype=np.float32),
+        alphas=np.array([0.9, 0.9], dtype=np.float32),
+        sh0=np.zeros((2, 3), dtype=np.float32),
+        rgb=np.full((2, 3), 0.5, dtype=np.float32),
+        sh_rest=None,
+    )
+    spz_io.save_spz_v3(exp_dir / "exp5_default_50m" / "model.spz", cloud)
+    (exp_dir / "exp5_default_50m" / "metrics.json").write_text(json.dumps({"id": "exp5_default_50m"}), encoding="utf-8")
+
+    # 1. With PBR release (lab-50m-v2): stage_static_site automatically stages /walk/ with parent-relative vendor & static flag
+    rel_v2 = tmp_path / "rel_v2"
+    cat_v2 = tmp_path / "cat_v2.json"
+    pages_site.pack_release_bundle(
+        square_config_path=ROOT / "config" / "square_50m.json",
+        square_dir=sq_dir,
+        experiments_dir=exp_dir,
+        out_release_dir=rel_v2,
+        out_catalog_path=cat_v2,
+        release_tag="lab-50m-v2",
+        curated_experiments=(("exp5_default_50m", "Champion"),),
+        default_exp="exp5_default_50m",
+        baseline_exp="exp5_default_50m",
+        cached_ccby_ortho_png=ortho_png,
+        include_pbr=True,
+    )
+    site_v2 = tmp_path / "site_v2"
+    summary_v2 = pages_site.stage_static_site(
+        viewer_dir=ROOT / "viewer",
+        catalog_path=cat_v2,
+        out_dir=site_v2,
+        local_assets_dir=rel_v2,
+    )
+    assert summary_v2["walk_staged"] is True
+    walk_html = (site_v2 / "walk" / "index.html").read_text(encoding="utf-8")
+    assert pages_site.GAME_STATIC_META_TRUE in walk_html
+    assert pages_site.GAME_STATIC_META_FALSE not in walk_html
+    m = re.search(r'<script\s+type="importmap">([\s\S]*?)</script>', walk_html)
+    assert m is not None
+    imports = json.loads(m.group(1))["imports"]
+    for target in imports.values():
+        assert target.startswith("../vendor/")
+        assert (site_v2 / "walk" / target).resolve().exists()
+    for js_name in pages_site.GAME_REQUIRED_JS:
+        assert (site_v2 / "walk" / js_name).is_file()
+
+    # 2. Without PBR release (lab-50m-v1): auto-staging skips /walk/, while explicit game_dir fails closed
+    rel_v1 = tmp_path / "rel_v1"
+    cat_v1 = tmp_path / "cat_v1.json"
+    pages_site.pack_release_bundle(
+        square_config_path=ROOT / "config" / "square_50m.json",
+        square_dir=sq_dir,
+        experiments_dir=exp_dir,
+        out_release_dir=rel_v1,
+        out_catalog_path=cat_v1,
+        release_tag="lab-50m-v1",
+        curated_experiments=(("exp5_default_50m", "Champion"),),
+        default_exp="exp5_default_50m",
+        baseline_exp="exp5_default_50m",
+        cached_ccby_ortho_png=ortho_png,
+        include_pbr=False,
+    )
+    site_v1 = tmp_path / "site_v1"
+    summary_v1 = pages_site.stage_static_site(
+        viewer_dir=ROOT / "viewer",
+        catalog_path=cat_v1,
+        out_dir=site_v1,
+        local_assets_dir=rel_v1,
+    )
+    assert summary_v1["walk_staged"] is False
+    assert not (site_v1 / "walk").exists()
+
+    with pytest.raises(FileNotFoundError, match="vilnius_50m_pbr.glb"):
+        pages_site.stage_static_site(
+            viewer_dir=ROOT / "viewer",
+            catalog_path=cat_v1,
+            out_dir=tmp_path / "site_v1_fail",
+            local_assets_dir=rel_v1,
+            game_dir=GAME_DIR,
+        )
