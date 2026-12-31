@@ -16,49 +16,29 @@
     #viewport { position:fixed; inset:0; width:100%; height:100%; touch-action:none; }
     .glass { background:var(--panel); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); border:1px solid var(--bdr); box-shadow:0 12px 32px rgba(0,0,0,.48); }
     .hud { position:fixed; top:12px; left:12px; width:min(330px,calc(100vw - 24px)); max-height:calc(100dvh - 64px); overflow-y:auto; scrollbar-width:thin; scrollbar-color:rgba(148,163,184,.35) transparent; border-radius:12px; padding:9px 11px; z-index:20; }
-    .hud::-webkit-scrollbar { width:5px; }
-    .hud::-webkit-scrollbar-track { background:transparent; }
-    .hud::-webkit-scrollbar-thumb { background:rgba(148,163,184,.32); border-radius:999px; }
-    .hud.collapsed { width:auto; padding:7px 10px; overflow:hidden; }
-    .hud.collapsed #hud-body { display:none; }
+    .hud::-webkit-scrollbar { width:5px; } .hud::-webkit-scrollbar-track { background:transparent; } .hud::-webkit-scrollbar-thumb { background:rgba(148,163,184,.32); border-radius:999px; }
+    .hud.collapsed { width:auto; padding:7px 10px; overflow:hidden; } .hud.collapsed #hud-body { display:none; }
     .hud-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
     .hud-title { font-size:13.5px; font-weight:700; display:flex; align-items:center; gap:6px; white-space:nowrap; }
     .chip { font-size:10px; font-weight:600; padding:2px 6px; border-radius:999px; background:rgba(56,189,248,.14); color:var(--acc); border:1px solid rgba(56,189,248,.35); }
-    .chip.pur { background:rgba(192,132,252,.15); color:var(--pur); border-color:rgba(192,132,252,.38); }
-    .chip.ok { background:rgba(52,211,153,.14); color:var(--ok); border-color:rgba(52,211,153,.36); }
+    .chip.pur { background:rgba(192,132,252,.15); color:var(--pur); border-color:rgba(192,132,252,.38); } .chip.ok { background:rgba(52,211,153,.14); color:var(--ok); border-color:rgba(52,211,153,.36); }
     .sec { font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:var(--mut); margin:7px 0 3px; display:flex; justify-content:space-between; align-items:center; gap:6px; }
     #delta-ref { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:58%; text-align:right; }
     select, button { background:var(--hi); color:var(--txt); border:1px solid var(--bdr); border-radius:7px; padding:4.5px 7px; font-size:11.5px; font-weight:500; cursor:pointer; }
-    select { width:100%; }
-    button:hover:not(:disabled) { background:rgba(56,189,248,.18); border-color:rgba(56,189,248,.5); }
-    button.active { background:rgba(168,85,247,.24); border-color:rgba(192,132,252,.65); color:#f8fafc; }
-    button.on { background:rgba(52,211,153,.18); border-color:rgba(52,211,153,.52); color:#ecfdf5; }
-    button:disabled { opacity:.4; cursor:default; }
-    .row { display:flex; gap:5px; align-items:center; }
-    .row > * { flex:1 1 0; min-width:0; }
-    .g2 { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
-    .g4 { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
-    .sl { display:flex; align-items:center; gap:7px; margin-top:4px; font-size:11px; color:var(--mut); }
-    .sl input[type="range"] { flex:1; accent-color:var(--acc); margin:0; cursor:pointer; }
-    .sl span { min-width:36px; text-align:right; font-variant-numeric:tabular-nums; color:var(--txt); }
-    .kv { display:flex; justify-content:space-between; align-items:baseline; gap:8px; font-size:11px; padding:2px 0; border-bottom:1px solid rgba(148,163,184,.1); }
-    .kv b { color:var(--mut); font-weight:500; }
-    .kv .val { text-align:right; font-variant-numeric:tabular-nums; }
-    .delta { font-size:10px; font-weight:600; margin-left:4px; }
-    .delta.good { color:var(--ok); }
-    .delta.bad { color:var(--bad); }
-    .delta.neutral { color:var(--mut); }
+    select { width:100%; } button:hover:not(:disabled) { background:rgba(56,189,248,.18); border-color:rgba(56,189,248,.5); }
+    button.active { background:rgba(168,85,247,.24); border-color:rgba(192,132,252,.65); color:#f8fafc; } button.on { background:rgba(52,211,153,.18); border-color:rgba(52,211,153,.52); color:#ecfdf5; } button:disabled { opacity:.4; cursor:default; }
+    .row { display:flex; gap:5px; align-items:center; } .row > * { flex:1 1 0; min-width:0; }
+    .g2 { display:grid; grid-template-columns:1fr 1fr; gap:5px; } .g4 { display:grid; grid-template-columns:repeat(4,1fr); gap:5px; }
+    .sl { display:flex; align-items:center; gap:7px; margin-top:4px; font-size:11px; color:var(--mut); } .sl input[type="range"] { flex:1; accent-color:var(--acc); margin:0; cursor:pointer; } .sl span { min-width:36px; text-align:right; font-variant-numeric:tabular-nums; color:var(--txt); }
+    .kv { display:flex; justify-content:space-between; align-items:baseline; gap:8px; font-size:11px; padding:2px 0; border-bottom:1px solid rgba(148,163,184,.1); } .kv b { color:var(--mut); font-weight:500; } .kv .val { text-align:right; font-variant-numeric:tabular-nums; }
+    .delta { font-size:10px; font-weight:600; margin-left:4px; } .delta.good { color:var(--ok); } .delta.bad { color:var(--bad); } .delta.neutral { color:var(--mut); }
     .notice { font-size:11px; line-height:1.35; color:#cbd5e1; padding:6px 8px; margin-top:5px; border-radius:7px; background:rgba(245,158,11,.12); border:1px solid rgba(245,158,11,.34); }
     .thumb { width:100%; max-height:112px; object-fit:cover; border-radius:7px; border:1px solid var(--bdr); margin-top:5px; display:block; }
-    .top-pill { position:fixed; top:12px; right:12px; z-index:19; border-radius:999px; padding:6px 12px; font-size:11.5px; display:flex; align-items:center; gap:8px; font-variant-numeric:tabular-nums; max-width:calc(100vw - 180px); }
-    .top-pill .ename { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .status { position:fixed; bottom:max(10px,env(safe-area-inset-bottom)); left:12px; z-index:19; border-radius:8px; padding:5px 10px; font-size:11px; color:var(--mut); font-variant-numeric:tabular-nums; max-width:calc(100vw - 165px); }
-    #status-bar { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .top-pill { position:fixed; top:12px; right:12px; z-index:19; border-radius:999px; padding:6px 12px; font-size:11.5px; display:flex; align-items:center; gap:8px; font-variant-numeric:tabular-nums; max-width:calc(100vw - 180px); } .top-pill .ename { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .status { position:fixed; bottom:max(10px,env(safe-area-inset-bottom)); left:12px; z-index:19; border-radius:8px; padding:5px 10px; font-size:11px; color:var(--mut); font-variant-numeric:tabular-nums; max-width:calc(100vw - 165px); } #status-bar { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     .credit { font-size:9.5px; color:var(--mut); opacity:.85; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .touch-pad { position:fixed; bottom:max(10px,env(safe-area-inset-bottom)); right:12px; z-index:21; border-radius:12px; padding:6px; display:grid; gap:4px; grid-template-columns:repeat(3,36px); grid-template-rows:repeat(2,34px); }
-    .touch-pad button { padding:0; font-size:13px; font-weight:700; touch-action:none; user-select:none; -webkit-user-select:none; }
-    .loader { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:30; border-radius:999px; padding:9px 16px; font-size:12.5px; pointer-events:none; }
-    .loader.hidden { display:none; }
+    .touch-pad { position:fixed; bottom:max(10px,env(safe-area-inset-bottom)); right:12px; z-index:21; border-radius:12px; padding:6px; display:grid; gap:4px; grid-template-columns:repeat(3,36px); grid-template-rows:repeat(2,34px); } .touch-pad button { padding:0; font-size:13px; font-weight:700; touch-action:none; user-select:none; -webkit-user-select:none; }
+    .loader { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:30; border-radius:999px; padding:9px 16px; font-size:12.5px; pointer-events:none; } .loader.hidden { display:none; }
     @media (max-width:760px) { .hud { top:8px; left:8px; width:calc(100vw - 16px); max-height:calc(100dvh - 110px); } .hud-title .chip, .top-pill .ename { display:none; } .top-pill { top:8px; right:8px; font-size:10.5px; padding:5px 9px; gap:5px; } .status { left:8px; max-width:calc(100vw - 156px); font-size:10px; } .credit { white-space:normal; line-height:1.25; } .touch-pad { right:8px; } }
   </style>
 </head>
@@ -75,34 +55,18 @@
     <div id="hud-body">
       <div class="sec"><span>Experiment A/B</span><span id="ab-badge" style="color:var(--acc)"></span></div>
       <select id="exp-select" aria-label="Active experiment"></select>
-      <div class="g4" style="margin-top:5px">
-        <button type="button" id="btn-slot-a" title="Switch to Baseline A [Alt+A] (or [A] in Orbit)">A</button>
-        <button type="button" id="btn-slot-b" title="Toggle Compare B [B]">B</button>
-        <button type="button" id="btn-exp-prev" title="Previous experiment [">◀ [</button>
-        <button type="button" id="btn-exp-next" title="Next experiment ]">] ▶</button>
-      </div>
+      <div class="g4" style="margin-top:5px"><button type="button" id="btn-slot-a" title="Switch to Baseline A [Alt+A] (or [A] in Orbit)">A</button><button type="button" id="btn-slot-b" title="Toggle Compare B [B]">B</button><button type="button" id="btn-exp-prev" title="Previous experiment [">◀ [</button><button type="button" id="btn-exp-next" title="Next experiment ]">] ▶</button></div>
       <div id="zero-exp-notice" class="notice" hidden>No trained experiments yet — showing aligned 50m LiDAR, LoD2.2, 5cm Orthophoto &amp; COLMAP cameras.</div>
       <div id="preview-wrap" hidden><a id="preview-link" target="_blank" rel="noopener"><img id="preview-img" class="thumb" alt="Experiment preview" /></a></div>
 
       <div class="sec"><span>Navigation</span><span>[Tab] mode</span></div>
-      <div class="row">
-        <button type="button" id="btn-mode-walk" class="active">Walk 1.6m</button>
-        <button type="button" id="btn-mode-orbit">Orbit / Fly</button>
-        <button type="button" id="btn-ptr-lock" title="Pointer-lock FPS look">Look</button>
-      </div>
+      <div class="row"><button type="button" id="btn-mode-walk" class="active">Walk 1.6m</button><button type="button" id="btn-mode-orbit">Orbit / Fly</button><button type="button" id="btn-ptr-lock" title="Pointer-lock FPS look">Look</button></div>
       <div class="g2" id="preset-grid" style="margin-top:5px"></div>
 
       <div class="sec"><span>50m Multi-Modal Layers</span><span>metric ENU</span></div>
-      <div class="g2">
-        <button type="button" id="btn-splats" class="on" title="Toggle Splats [G] (or [S] in Orbit / Alt+S)">[G] Splats</button>
-        <button type="button" id="btn-lidar">[L] LiDAR</button>
-        <button type="button" id="btn-mesh">[M] Mesh: Off</button>
-        <button type="button" id="btn-ortho">[O] Orthophoto</button>
-      </div>
-      <div class="g2" style="margin-top:5px">
-        <button type="button" id="btn-cameras">[P] Cameras</button>
-        <button type="button" id="btn-sky" class="on">[K] Sky: Overcast</button>
-      </div>
+      <div class="g2"><button type="button" id="btn-splats" class="on" title="Toggle Splats [G] (or [S] in Orbit / Alt+S)">[G] Splats</button><button type="button" id="btn-lidar">[L] LiDAR</button><button type="button" id="btn-mesh">[M] Mesh: Off</button><button type="button" id="btn-ortho">[O] Orthophoto</button></div>
+      <div class="g2" style="margin-top:5px"><button type="button" id="btn-cameras">[P] Cameras</button><button type="button" id="btn-sky" class="on">[K] Sky: Overcast</button></div>
+      <div class="row" style="margin-top:5px"><button type="button" id="btn-pbr" title="Cycle Blender PBR Mesh [N]">[N] PBR Mesh: Off</button></div>
       <div class="sl"><label for="sl-opacity">Splat α</label><input type="range" id="sl-opacity" min="0.05" max="1" step="0.05" value="1" /><span id="val-opacity">1.00</span></div>
       <div class="sl"><label for="sl-ptsize">LiDAR pt</label><input type="range" id="sl-ptsize" min="0.02" max="0.25" step="0.01" value="0.07" /><span id="val-ptsize">0.07m</span></div>
 
@@ -126,6 +90,7 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
     import { SparkRenderer, SplatMesh, SplatFileType } from '@sparkjsdev/spark';
+    import { createPbrController } from './pbr_scene.js';
 
     const EYE_HEIGHT_M = 1.6;
     const MESH_MODES = ['off', 'wireframe', 'solid', 'occluder'];
@@ -168,6 +133,7 @@
     $('viewport').appendChild(renderer.domElement);
 
     const spark = new SparkRenderer({ renderer });
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.95);
     const sun = new THREE.DirectionalLight(0xffffff, 0.85);
     sun.position.set(22, 42, -18);
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -180,8 +146,35 @@
       -25,.02,-25, 25,.02,-25, 25,.02,-25, 25,.02,25, 25,.02,25, -25,.02,25, -25,.02,25, -25,.02,-25,
       0,.02,-25, 0,.02,-27.2, -.8,.02,-26, 0,.02,-27.2, .8,.02,-26, 0,.02,-27.2,
     ], 3));
-    scene.add(spark, new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.95), sun, splatGroup, lidarGroup, meshGroup, orthoGroup, camerasGroup,
+    scene.add(spark, hemi, sun, splatGroup, lidarGroup, meshGroup, orthoGroup, camerasGroup,
       new THREE.LineSegments(ringGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.4 })));
+    const pbrCtrl = createPbrController({
+      scene, renderer, sun, hemi,
+      resolveAssetUrls: () => ({ glbUrl: squareUrl(state.squareManifest?.assets?.pbr_glb || 'vilnius_50m_pbr.glb'), lightsUrl: squareUrl(state.squareManifest?.assets?.pbr_lights_json || 'pbr/pbr_lights.json') }),
+      onSkyRestore: () => { scene.background = state.layers.sky ? SKY_OVERCAST_TEX : SKY_DARK; },
+      getSplatsVisible: () => state.layers.splats,
+      setSplatsVisible: (v) => setLayer('splats', v),
+      onWarn: (msg) => state.errors.push(msg),
+    });
+    async function setPbrMode(m) {
+      if (IS_STATIC && state.squareManifest && !state.squareManifest.assets?.pbr_glb && m !== 'off') return 'off';
+      const wantLoad = m !== 'off' && (m ? true : pbrCtrl.getMode() === 'off') && !pbrCtrl.isLoaded();
+      if (wantLoad) { $('loader').textContent = 'Loading 50m PBR scene…'; $('loader').classList.remove('hidden'); }
+      try {
+        const next = await (m ? pbrCtrl.setMode(m) : pbrCtrl.cycleMode());
+        if (wantLoad) $('loader').classList.add('hidden');
+        $('btn-pbr').disabled = false;
+        $('btn-pbr').textContent = `[N] PBR Mesh: ${{ off: 'Off', day: 'Day', night: 'Night' }[next]}`;
+        $('btn-pbr').classList.toggle('on', next !== 'off');
+        if (next !== 'off') $('pill-exp').textContent = next === 'night' ? 'Vilnius 50m PBR Night' : 'Vilnius 50m PBR Day';
+        else if (state.experiments[state.activeIdx]) $('pill-exp').textContent = state.experiments[state.activeIdx].title || state.experiments[state.activeIdx].id;
+        syncDebug(); return next;
+      } catch (err) {
+        if (wantLoad) $('loader').classList.add('hidden');
+        state.errors.push(`pbr: ${err.message}`); $('btn-pbr').textContent = '[N] PBR Mesh: Retry';
+        syncDebug(); return pbrCtrl.getMode();
+      }
+    }
 
     const MATS = {
       ground: { wireframe: new THREE.MeshBasicMaterial({ color: 0x34d399, wireframe: true, transparent: true, opacity: 0.45 }), solid: new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.9, metalness: 0.05, side: THREE.DoubleSide }), occluder: new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true, side: THREE.DoubleSide }) },
@@ -258,7 +251,7 @@
       state.layers[name] = value === undefined ? !state.layers[name] : Boolean(value);
       splatGroup.visible = state.layers.splats; lidarGroup.visible = state.layers.lidar;
       orthoGroup.visible = state.layers.ortho; camerasGroup.visible = state.layers.cameras;
-      scene.background = state.layers.sky ? SKY_OVERCAST_TEX : SKY_DARK;
+      if (pbrCtrl.getMode() === 'off') scene.background = state.layers.sky ? SKY_OVERCAST_TEX : SKY_DARK;
       for (const k of ['splats', 'lidar', 'ortho', 'cameras']) $(`btn-${k}`).classList.toggle('on', state.layers[k]);
       $('btn-sky').textContent = state.layers.sky ? '[K] Sky: Overcast' : '[K] Sky: Dark';
       $('btn-sky').classList.toggle('on', state.layers.sky);
@@ -384,6 +377,7 @@
         plane.rotation.x = -Math.PI / 2; plane.position.set(cx, -0.02, cz); orthoGroup.clear(); orthoGroup.add(plane);
       }).catch((e) => state.errors.push(`ortho_png: ${e.message}`)));
       if (a.cameras_json) tasks.push(fetch(squareUrl(a.cameras_json)).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }).then(buildCameraFrustums).catch((e) => state.errors.push(`cameras_json: ${e.message}`)));
+      if (IS_STATIC && !a.pbr_glb) { $('btn-pbr').disabled = true; $('btn-pbr').textContent = '[N] PBR Mesh: N/A'; }
       await Promise.all(tasks); syncDebug();
     }
 
@@ -535,7 +529,7 @@
       ['btn-mode-walk', () => setMode('walk')], ['btn-mode-orbit', () => setMode('orbit')],
       ['btn-ptr-lock', () => { setMode('walk'); renderer.domElement.requestPointerLock?.(); }],
       ['btn-splats', () => setLayer('splats')], ['btn-lidar', () => setLayer('lidar')], ['btn-mesh', () => setLayer('mesh')],
-      ['btn-ortho', () => setLayer('ortho')], ['btn-cameras', () => setLayer('cameras')], ['btn-sky', () => setLayer('sky')],
+      ['btn-ortho', () => setLayer('ortho')], ['btn-cameras', () => setLayer('cameras')], ['btn-sky', () => setLayer('sky')], ['btn-pbr', () => setPbrMode()],
       ['btn-touch-mode', () => setMode(state.mode === 'walk' ? 'orbit' : 'walk')],
       ['btn-touch-ab', () => { if (state.experiments.length > 1) selectExperiment(state.activeIdx === state.slotA ? state.slotB : state.slotA); }],
     ]) $(id).onclick = fn;
@@ -564,11 +558,9 @@
       if (e.code === 'BracketLeft' && state.experiments.length) { selectExperiment((state.activeIdx - 1 + state.experiments.length) % state.experiments.length); return; }
       if (e.code === 'BracketRight' && state.experiments.length) { selectExperiment((state.activeIdx + 1) % state.experiments.length); return; }
       if (e.code === 'KeyB' && state.experiments.length) { selectExperiment(state.activeIdx === state.slotB ? state.slotA : state.slotB); return; }
-      if (e.code === 'KeyL') { setLayer('lidar'); return; }
-      if (e.code === 'KeyM') { setLayer('mesh'); return; }
-      if (e.code === 'KeyO') { setLayer('ortho'); return; }
-      if (e.code === 'KeyP') { setLayer('cameras'); return; }
-      if (e.code === 'KeyK') { setLayer('sky'); return; }
+      const layerKey = { KeyL: 'lidar', KeyM: 'mesh', KeyO: 'ortho', KeyP: 'cameras', KeyK: 'sky' }[e.code];
+      if (layerKey) { setLayer(layerKey); return; }
+      if (e.code === 'KeyN') { setPbrMode(); return; }
       if (e.code === 'KeyG' || ((state.mode === 'orbit' || e.altKey) && e.code === 'KeyS')) { setLayer('splats'); return; }
       if ((state.mode === 'orbit' || e.altKey) && e.code === 'KeyA' && state.experiments.length) { selectExperiment(state.slotA); return; }
       if (e.code === 'KeyH') { toggleHud(); return; }
@@ -592,7 +584,7 @@
         splatCount: (state.currentSplat && state.currentSplat.numSplats) || 0, activeSplats: spark.activeSplats || 0,
         lidarPoints: state.lidarPointCount, cameraCount: state.cameraCount, mode: state.mode, layers: { ...state.layers },
         fps: { ...state.fps }, cameraPos: [Number(camera.position.x.toFixed(3)), Number(camera.position.y.toFixed(3)), Number(camera.position.z.toFixed(3))],
-        errors: [...state.errors], selectExperiment, setPreset: applyPreset, setMode, setLayer, setSplatOpacity,
+        errors: [...state.errors], pbrMode: pbrCtrl.getMode(), selectExperiment, setPreset: applyPreset, setMode, setLayer, setSplatOpacity, setPbrMode,
       };
     }
 
@@ -620,6 +612,7 @@
         }
         controls.update();
       }
+      pbrCtrl.update(dt);
       renderer.render(scene, camera);
       if (nowMs - lastHudMs > 350) {
         lastHudMs = nowMs;
@@ -638,6 +631,8 @@
     setLayer('splats', true); setLayer('lidar', false); setLayer('ortho', false); setLayer('cameras', false); setLayer('sky', true); applyMeshMode('off');
     syncDebug(); requestAnimationFrame(animate);
     await Promise.all([loadSquare(), loadExperiments()]);
+    const pbrInit = new URLSearchParams(location.search).get('pbr');
+    if (pbrInit === 'day' || pbrInit === 'night') await setPbrMode(pbrInit);
     state.bootDone = true; syncDebug();
   </script>
 </body>
