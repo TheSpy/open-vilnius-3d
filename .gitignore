@@ -4,13 +4,10 @@ __pycache__/
 *.pyc
 *.egg-info/
 .pytest_cache/
+.cache/
 
-# Large geospatial / media binaries (never commit raw scans, LAZ, or videos to Git)
-data/raw/
-data/parquet/
-data/build/
-data/review_out/
-viewer/data/
+# Local gitignored 50m square workspace, experiments, raw media, and binaries
+data/
 *.laz
 *.las
 *.mp4
@@ -18,12 +15,12 @@ viewer/data/
 *.MOV
 *.ply
 *.spz
+*.sog
 *.glb
 *.tif
-*.pmtiles
 *.zip
 
-# Personal geoportal.lt order links (never commit!)
+# Personal geoportal links / local OS files
 *nuorodos*.csv
 *lapai*.zip
 .env

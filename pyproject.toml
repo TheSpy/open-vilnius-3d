@@ -1,33 +1,28 @@
 [project]
 name = "open-vilnius-3d"
-version = "0.1.0"
-description = "Open-source Vilnius 3D pilot: DuckDB-ready GeoParquet open-data layer, JSON Schemas, contributor phone-to-3DGS Colab notebook, and LiDAR Sim(3) ICP + AI PR review gate."
+version = "0.2.0"
+description = "50m x 50m Vilnius Walk-In 3D Quality Micro-Lab: multi-modal LiDAR/LoD2/Orthophoto/SfM dataset builder, SOTA 3DGS experiment runner, and Three.js + SparkJS A/B viewer."
 requires-python = ">=3.11,<3.14"
 dependencies = [
-    "duckdb>=1.1.0",
-    "jsonschema[format-nongpl]>=4.23.0",
+    "laspy[lazrs]>=2.5.0",
     "numpy>=1.26.0",
-    "pyarrow>=17.0.0",
+    "pillow>=10.0.0",
     "pyproj>=3.6.0",
     "scipy>=1.13.0",
     "shapely>=2.1.0",
 ]
 
 [project.optional-dependencies]
-lidar = [
-    "laspy[lazrs]>=2.5.0",
-    "open3d>=0.18.0",
-]
-ai-review = [
-    "google-genai>=1.0.0",
-    "pillow>=10.0.0",
+sfm = [
+    "opencv-python-headless>=4.10.0",
+    "pycolmap>=4.2.0",
 ]
 dev = [
     "pytest>=8.0.0",
 ]
 
 [tool.setuptools]
-packages = ["pipeline"]
+packages = ["lab", "experiments"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
