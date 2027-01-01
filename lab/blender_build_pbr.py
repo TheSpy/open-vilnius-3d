@@ -35,11 +35,11 @@ except ImportError:  # Allows offline unit tests to import pure-Python validator
 
 
 ARCH23_SPEC: dict[str, float] = {
-    "z_center": 9.78,
-    "half_w": 1.80,
-    "y_spring": 5.05,
-    "ry": 1.78,
-    "collar_w": 0.38,
+    "z_center": 9.69,
+    "half_w": 1.62,
+    "y_spring": 3.42,
+    "ry": 0.56,
+    "collar_w": 0.24,
     "tunnel_depth": 6.80,
     "courtyard_depth": 4.65,
     "courtyard_half_w": 3.85,
@@ -151,6 +151,62 @@ def compute_streetlamp_vertical_layout(
     pole_h = max(float(min_pole_h), min(float(target_globe_y) - lamp_y - float(globe_offset_m), float(max_pole_h)))
     globe_y = lamp_y + pole_h + float(globe_offset_m)
     return lamp_y, pole_h, globe_y
+
+
+def build_horizon_facade_quad(
+    x_w: float,
+    z_a: float,
+    z_b: float,
+    y_lo: float,
+    y_hi: float,
+    *,
+    face_east: bool,
+    tile_w_m: float = 26.0,
+) -> tuple[list[tuple[float, float, float]], tuple[tuple[float, float], ...]]:
+    """Build Blender-space `(verts, uvs)` for a distant street-facing corridor wall with guaranteed outward normal & UV direction.
+
+    In Blender `(x=East, y=-South, z=Up)`:
+      - West wall (`face_east=True`, normal `+X`): `u=0` at South (`z_south`), `u` increases northward (`z_north`).
+      - East wall (`face_east=False`, normal `-X`): `u=0` at North (`z_north`), `u` increases southward (`z_south`).
+    """
+    z_north = min(float(z_a), float(z_b))
+    z_south = max(float(z_a), float(z_b))
+    u_rep = max(z_south - z_north, 1e-3) / max(float(tile_w_m), 1e-3)
+    if face_east:
+        # CCW from +X: South-bottom -> North-bottom -> North-top -> South-top => normal (+1, 0, 0)
+        verts = [(x_w, -z_south, y_lo), (x_w, -z_north, y_lo), (x_w, -z_north, y_hi), (x_w, -z_south, y_hi)]
+    else:
+        # CCW from -X: North-bottom -> South-bottom -> South-top -> North-top => normal (-1, 0, 0)
+        verts = [(x_w, -z_north, y_lo), (x_w, -z_south, y_lo), (x_w, -z_south, y_hi), (x_w, -z_north, y_hi)]
+    uvs = ((0.0, 0.0), (u_rep, 0.0), (u_rep, 1.0), (0.0, 1.0))
+    return verts, uvs
+
+
+def build_horizon_ground_quad(
+    x_west: float,
+    x_east: float,
+    z_a: float,
+    y_a: float,
+    z_b: float,
+    y_b: float,
+    *,
+    tile_x_m: float = 3.0,
+    tile_z_m: float = 3.0,
+) -> tuple[list[tuple[float, float, float]], tuple[tuple[float, float], ...]]:
+    """Build Blender-space `(verts, uvs)` for a distant road/sidewalk quad with guaranteed upward `+Z` (+Y ENU) normal."""
+    if float(z_a) <= float(z_b):
+        z_north, y_north = float(z_a), float(y_a)
+        z_south, y_south = float(z_b), float(y_b)
+    else:
+        z_north, y_north = float(z_b), float(y_b)
+        z_south, y_south = float(z_a), float(y_a)
+    xw, xe = min(float(x_west), float(x_east)), max(float(x_west), float(x_east))
+    # CCW from +Z (Blender Up): (xw, -z_south) -> (xe, -z_south) -> (xe, -z_north) -> (xw, -z_north) => normal (0, 0, +1)
+    verts = [(xw, -z_south, y_south), (xe, -z_south, y_south), (xe, -z_north, y_north), (xw, -z_north, y_north)]
+    u_span = (xe - xw) / max(float(tile_x_m), 1e-3)
+    v_span = max(z_south - z_north, 1e-3) / max(float(tile_z_m), 1e-3)
+    uvs = ((0.0, 0.0), (u_span, 0.0), (u_span, v_span), (0.0, v_span))
+    return verts, uvs
 
 
 def validate_expected_depth_grids(
@@ -401,6 +457,32 @@ def _dilate_2d(arr: np.ndarray, radius: int) -> np.ndarray:
     return np.maximum.reduce([p_y[i : i + arr.shape[0], :] for i in range(k)])
 
 
+def _fill_enclosed_holes_2d(mask: np.ndarray) -> np.ndarray:
+    """Fill enclosed interior holes inside a 2D boolean mask (pure NumPy, e.g. bright wreaths inside dark windows)."""
+    m = np.asarray(mask, dtype=bool)
+    if m.ndim != 2 or m.size == 0 or not np.any(m):
+        return m.copy()
+    h, w = m.shape
+    outside = np.zeros((h, w), dtype=bool)
+    outside[0, :] = ~m[0, :]
+    outside[-1, :] = ~m[-1, :]
+    outside[:, 0] = ~m[:, 0]
+    outside[:, -1] = ~m[:, -1]
+    not_m = ~m
+    # 4-connected iterative frontier growth from border (fast vectorized pure NumPy; converges quickly on facades)
+    while True:
+        grown = outside.copy()
+        grown[1:, :] |= outside[:-1, :]
+        grown[:-1, :] |= outside[1:, :]
+        grown[:, 1:] |= outside[:, :-1]
+        grown[:, :-1] |= outside[:, 1:]
+        grown &= not_m
+        if np.array_equal(grown, outside):
+            break
+        outside = grown
+    return ~outside
+
+
 def prepare_facade_displacement_grid(
     raw_depth: np.ndarray,
     *,
@@ -447,10 +529,12 @@ def prepare_facade_displacement_grid(
                 break
             in_bay = grown.astype(np.float32)
 
-    # 3. Snap connected window/shopfront bays (and narrow mullions sandwiched between glass) to one flat plane
+    # 3. Close enclosed interior objects inside window glass (e.g. hanging Christmas wreaths, chandeliers)
+    #    and snap connected window/shopfront bays (+ narrow mullions between glass) to one dead-flat recessed plane.
+    in_bay_filled = _fill_enclosed_holes_2d(in_bay > 0.5)
     flat_d = np.float32(bay_flat_depth)
     recess_open = _dilate_2d(_erode_2d(spike_clean, 2), 2)
-    out = np.where(in_bay > 0.5, flat_d, spike_clean)
+    out = np.where(in_bay_filled, flat_d, spike_clean)
     out = np.where((out < float(joinery_max)) & (recess_open < 0.25), flat_d, out)
     return out.astype(np.float32, copy=False)
 
@@ -493,27 +577,51 @@ def _assign_wall_uvs(
     b_ranges: dict[int, tuple[float, float, float, float]],
 ) -> None:
     """Assign exact continuous metric planar UVs to all building wall faces before vertex displacement."""
-    FACADE_TILE_W_M = 22.5
-    FACADE_TILE_H_M = 13.2
+    FACADE_TILE_W_M = 22.0
+    FACADE_TILE_H_M = 14.2
     for face in bm.faces:
         bidx = int(face.material_index)
         z_min_g, z_max_g, y_min_g, y_max_g = b_ranges.get(bidx, (-25.0, 25.0, 0.1, 14.5))
         base_y = max(y_min_g, 0.05)
-        span_h = 11.8 if bidx == 2 else max(min(y_max_g - base_y, 16.5), FACADE_TILE_H_M)
+        if bidx == 0:
+            span_h = 14.0
+        elif bidx == 1:
+            span_h = 14.8
+        elif bidx == 2:
+            span_h = 15.2
+        elif bidx == 3:
+            span_h = 14.2
+        else:
+            span_h = 14.2
         n = face.normal
 
         for loop in face.loops:
             vx, vy_b, vz_b = loop.vert.co.x, loop.vert.co.y, loop.vert.co.z
             z_g, y_g = -vy_b, vz_b
             if abs(n.x) >= abs(n.y):
-                along_m = (z_max_g - z_g) if n.x > 0 else (z_g - z_min_g)
                 wall_len = max(z_max_g - z_min_g, 1.0)
-                u = (along_m / wall_len) if (bidx == 1 and wall_len <= 32.0) else (along_m / FACADE_TILE_W_M)
+                if bidx == 1 and n.x > 0:
+                    # Vilniaus g. 21 (Pinavija + Boutique): exact 0..1 non-wrapping wall span
+                    u = (z_max_g - z_g) / wall_len
+                elif bidx == 2 and n.x > 0:
+                    # Vilniaus g. 23 (Da Antonio + #23 Archway + North Boutiques): exact 0..1 non-wrapping span
+                    u = (z_max_g - z_g) / wall_len
+                elif bidx == 0 and n.x < 0:
+                    # Vilniaus g. 18 North street wall runs z=[-16.47..+9.78] (26.25 m); crop 3.2% left edge margin
+                    u = 0.032 + 0.968 * ((z_g - (-16.47)) / 26.25)
+                elif bidx == 3 and n.x < 0:
+                    # Vilniaus g. 16 (Černomorka) street wall
+                    u = (z_g - (-30.35)) / 18.0
+                elif bidx == 4 and n.x < 0:
+                    # Vilniaus g. 18 South (Dvaras continuation) starts at z=+9.62
+                    u = (z_g - 9.62) / FACADE_TILE_W_M
+                else:
+                    along_m = (z_max_g - z_g) if n.x > 0 else (z_g - z_min_g)
+                    u = along_m / FACADE_TILE_W_M
             else:
                 u = (vx - buildings_meta[bidx]["bbox_enu_min"][0]) / FACADE_TILE_W_M
 
-            v_raw = max(0.0, min(1.0, (y_g - base_y) / span_h))
-            v = (0.09 + 0.91 * v_raw) if bidx == 2 else v_raw
+            v = max(0.0, min(1.0, (y_g - base_y) / span_h))
             loop[uv_layer].uv = (u, v)
 
 
@@ -857,8 +965,8 @@ def process_ground(ground_obj: bpy.types.Object, pbr_dir: Path, pbr_manifest: di
         albedo=pbr_dir / cinfo["albedo"],
         normal=pbr_dir / cinfo["normal"],
         mr=pbr_dir / cinfo["mr"],
-        normal_strength=1.15,
-        roughness_fallback=0.22,
+        normal_strength=1.05,
+        roughness_fallback=0.18,
         wire_ao=True,
     )
     sidewalk_mat = make_pbr_material(
@@ -866,8 +974,8 @@ def process_ground(ground_obj: bpy.types.Object, pbr_dir: Path, pbr_manifest: di
         albedo=pbr_dir / sinfo["albedo"],
         normal=pbr_dir / sinfo["normal"],
         mr=pbr_dir / sinfo["mr"],
-        normal_strength=0.75,
-        roughness_fallback=0.35,
+        normal_strength=0.42,
+        roughness_fallback=0.20,
         wire_ao=True,
     )
     ground_obj.data.materials.clear()
@@ -882,7 +990,8 @@ def process_ground(ground_obj: bpy.types.Object, pbr_dir: Path, pbr_manifest: di
         cx = face.calc_center_median().x
         is_road = -5.5 <= cx <= 3.5
         face.material_index = 0 if is_road else 1
-        tile_m = 3.2 if is_road else 2.8
+        # Authentic Vilnius granite setts (3.0 m) & large-format flamed granite sidewalk slabs (4.2 m)
+        tile_m = 3.0 if is_road else 4.2
         for loop in face.loops:
             loop[uv_layer].uv = (loop.vert.co.x / tile_m, loop.vert.co.y / tile_m)
 
@@ -1031,31 +1140,31 @@ def add_architectural_relief_and_props(
     sidewalk_nrm_name = ((pbr_manifest.get("materials") or {}).get("ground_sidewalk") or {}).get("normal")
     stone_nrm_path = (pbr_dir / sidewalk_nrm_name) if sidewalk_nrm_name else None
 
-    iron_mat = make_simple_material("pbr_cast_iron", (0.055, 0.06, 0.07, 1.0), roughness=0.40, metallic=0.84)
+    iron_mat = make_simple_material("pbr_cast_iron", (0.048, 0.052, 0.060, 1.0), roughness=0.36, metallic=0.84)
     curb_mat = _make_grained_masonry_material(
-        "pbr_granite_curb", (0.38, 0.39, 0.40, 1.0), roughness=0.52, metallic=0.04, normal_path=stone_nrm_path, normal_strength=0.42
+        "pbr_granite_curb", (0.34, 0.36, 0.38, 1.0), roughness=0.28, metallic=0.04, normal_path=stone_nrm_path, normal_strength=0.36
     )
-    stone_mat = make_simple_material("pbr_vilnius_stone", (0.58, 0.52, 0.44, 1.0), roughness=0.84, metallic=0.02)
-    concrete_mat = make_simple_material("pbr_balcony_slab", (0.45, 0.42, 0.37, 1.0), roughness=0.80, metallic=0.02)
-    planter_box_mat = make_simple_material("pbr_planter_pot_slate", (0.13, 0.14, 0.15, 1.0), roughness=0.72, metallic=0.08)
+    stone_mat = make_simple_material("pbr_vilnius_stone", (0.58, 0.53, 0.46, 1.0), roughness=0.84, metallic=0.02)
+    concrete_mat = make_simple_material("pbr_balcony_slab", (0.74, 0.72, 0.68, 1.0), roughness=0.76, metallic=0.02)
+    planter_box_mat = make_simple_material("pbr_planter_pot_slate", (0.11, 0.12, 0.13, 1.0), roughness=0.68, metallic=0.08)
+    planter_sage_mat = make_simple_material("pbr_planter_pot_sage", (0.20, 0.28, 0.25, 1.0), roughness=0.46, metallic=0.04)
     soil_mat = make_simple_material("pbr_planter_soil", (0.08, 0.065, 0.05, 1.0), roughness=0.95, metallic=0.0)
-    red_awning_mat = make_simple_material("pbr_awning_pinavija_red", (0.56, 0.06, 0.08, 1.0), roughness=0.76, metallic=0.02)
-    dark_awning_mat = make_simple_material("pbr_awning_daantonio_dark", (0.07, 0.075, 0.085, 1.0), roughness=0.78, metallic=0.04)
+    red_awning_mat = make_simple_material("pbr_awning_pinavija_red", (0.48, 0.055, 0.075, 1.0), roughness=0.78, metallic=0.02)
+    dark_awning_mat = make_simple_material("pbr_awning_daantonio_dark", (0.065, 0.070, 0.078, 1.0), roughness=0.80, metallic=0.04)
+    stripe_mat = make_simple_material("pbr_road_lane_stripe", (0.68, 0.70, 0.72, 1.0), roughness=0.58, metallic=0.02)
+    plaque_dark_mat = make_simple_material("pbr_shop_plaque_dark", (0.07, 0.075, 0.085, 1.0), roughness=0.42, metallic=0.15)
+    plaque_cream_mat = make_simple_material("pbr_shop_plaque_cream", (0.78, 0.74, 0.65, 1.0), roughness=0.48, metallic=0.04)
+    brass_trim_mat = make_simple_material("pbr_shop_plaque_brass", (0.68, 0.54, 0.28, 1.0), roughness=0.34, metallic=0.82)
     bulb_mat = make_simple_material(
         "pbr_lamp_bulb_warm",
-        (1.0, 0.88, 0.65, 1.0),
+        (1.0, 0.90, 0.68, 1.0),
         roughness=0.15,
         metallic=0.0,
-        emission=(1.0, 0.76, 0.42, 1.0),
+        emission=(1.0, 0.78, 0.44, 1.0),
         emission_strength=6.0,
     )
 
     props_meta = pbr_manifest.get("props") or {}
-    sign_mat = (
-        make_alpha_cutout_material("pbr_prop_hanging_sign", pbr_dir / props_meta["prop_hanging_sign"]["file"], roughness=0.42, metallic=0.35, emissive_strength=0.22)
-        if "prop_hanging_sign" in props_meta
-        else None
-    )
     planter_mat = (
         make_alpha_cutout_material("pbr_prop_christmas_planter", pbr_dir / props_meta["prop_christmas_planter"]["file"], roughness=0.70, metallic=0.02, emissive_strength=0.35)
         if "prop_christmas_planter" in props_meta
@@ -1067,22 +1176,54 @@ def add_architectural_relief_and_props(
         else None
     )
 
-    # 1. Terrain-following granite curbstones along X=-5.5m (West) and X=+3.5m (East) matching 2025 LiDAR slope
+    # 1. Sleek terrain-following wet granite curbstones along X=-5.5m (West) and X=+3.5m (East)
     for label, x_curb in (("curb_west", -5.5), ("curb_east", 3.5)):
         _add_terrain_curb_ribbon(
             label,
             x_curb=x_curb,
             sample_y=sample_y,
             mat=curb_mat,
-            width_x=0.18,
+            width_x=0.16,
             z_min=-25.0,
             z_max=25.0,
             step_m=1.0,
-            top_offset_m=0.09,
+            top_offset_m=0.068,
             bottom_depth_m=0.12,
         )
 
-    # 2. Physical 3D Pinavija Red Awning on Building [1] West wall
+    # 1b. Subtle terrain-following weathered white road edge stripe (x=-4.92m) + flush cast-iron drain grates & manholes
+    stripe_mesh = bpy.data.meshes.new("road_edge_stripe_west")
+    stripe_obj = bpy.data.objects.new("road_edge_stripe_west", stripe_mesh)
+    bpy.context.collection.objects.link(stripe_obj)
+    bm_st = bmesh.new()
+    uv_st = bm_st.loops.layers.uv.verify()
+    st_zs = np.linspace(-24.5, 24.5, 50)
+    for i in range(len(st_zs) - 1):
+        za, zb = float(st_zs[i]), float(st_zs[i + 1])
+        ya = sample_y(-4.92, za) + 0.012
+        yb = sample_y(-4.92, zb) + 0.012
+        _add_oriented_quad(
+            bm_st, uv_st,
+            [(-4.965, ya, za), (-4.875, ya, za), (-4.875, yb, zb), (-4.965, yb, zb)],
+            (0.0, 1.0, 0.0),
+        )
+    bmesh.ops.remove_doubles(bm_st, verts=bm_st.verts[:], dist=1e-4)
+    bm_st.normal_update()
+    bm_st.to_mesh(stripe_mesh)
+    bm_st.free()
+    stripe_obj.data.materials.append(stripe_mat)
+
+    for idx_g, (gx, gz) in enumerate(((-5.24, -18.5), (-5.24, 2.5), (3.24, -8.0))):
+        gy = sample_y(gx, gz) + 0.008
+        _add_box(f"gutter_grate_{idx_g}", center_enu=(gx, gy, gz), size_enu=(0.32, 0.018, 0.48), mat=iron_mat)
+    for idx_m, (mx, mz) in enumerate(((-1.15, -3.5), (-0.85, 13.5))):
+        my = sample_y(mx, mz) + 0.008
+        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.34, depth=0.016, location=_enu_to_b((mx, my, mz)))
+        mh = bpy.context.active_object
+        mh.name = f"road_manhole_{idx_m}"
+        mh.data.materials.append(iron_mat)
+
+    # 2. Physical 3D Pinavija Red Awning on Building [1] West wall (seated at true ground-floor transom height)
     def add_slanted_awning(name: str, x_wall: float, z0: float, z1: float, y_top: float, proj_m: float, drop_m: float, mat: bpy.types.Material) -> None:
         x_front = x_wall + proj_m
         y_front = y_top - drop_m
@@ -1093,69 +1234,112 @@ def add_architectural_relief_and_props(
         )
         _create_uv_quad(
             f"{name}_valance",
-            [(x_front, -z1, y_front - 0.24), (x_front, -z0, y_front - 0.24), (x_front, -z0, y_front), (x_front, -z1, y_front)],
+            [(x_front, -z1, y_front - 0.22), (x_front, -z0, y_front - 0.22), (x_front, -z0, y_front), (x_front, -z1, y_front)],
             mat,
         )
         for z_end in (z0 + 0.15, z1 - 0.15):
-            _add_box(f"{name}_strut_{z_end:.1f}", center_enu=(x_wall + proj_m * 0.48, y_front + 0.06, z_end), size_enu=(proj_m * 0.92, 0.04, 0.04), mat=iron_mat)
+            _add_box(f"{name}_strut_{z_end:.1f}", center_enu=(x_wall + proj_m * 0.48, y_front + 0.06, z_end), size_enu=(proj_m * 0.92, 0.035, 0.035), mat=iron_mat)
 
-    add_slanted_awning("awning_pinavija", x_wall=-8.10, z0=-24.8, z1=-14.6, y_top=5.68, proj_m=1.15, drop_m=0.72, mat=red_awning_mat)
+    add_slanted_awning("awning_pinavija", x_wall=-8.10, z0=-25.5, z1=-15.65, y_top=4.52, proj_m=0.88, drop_m=0.38, mat=red_awning_mat)
 
-    # 3. Physical 3D Da Antonio Charcoal Awnings aligned to Building [2] UV bays
-    for idx, (z0, z1) in enumerate(((1.8, 4.7), (16.8, 19.8), (21.0, 23.4))):
-        add_slanted_awning(f"awning_daantonio_{idx}", x_wall=-8.25, z0=z0, z1=z1, y_top=7.15, proj_m=1.02, drop_m=1.40, mat=dark_awning_mat)
+    # 3. Physical 3D Da Antonio Sleek Charcoal Awnings flanking the carved sandstone entrance portico (exact pixel-aligned!)
+    for idx, (z0, z1) in enumerate(((11.75, 18.65), (20.05, 25.20))):
+        add_slanted_awning(f"awning_daantonio_{idx}", x_wall=-8.25, z0=z0, z1=z1, y_top=3.66, proj_m=0.82, drop_m=0.36, mat=dark_awning_mat)
 
-    # 4. Projecting 2nd-Floor Stone Balconies & Nano Banana 3 Wrought-Iron Railings
-    def add_balcony(name: str, *, x_wall: float, proj_dir: float, z_center: float, width_z: float, y_floor: float, depth_x: float = 1.0) -> None:
+    # 4. Projecting 2nd & 3rd Floor Balconies (exact pixel-aligned to regenerated facades!)
+    arch_balc_mat = make_simple_material("pbr_arch23_balcony_stone", (0.42, 0.37, 0.31, 1.0), roughness=0.84, metallic=0.02)
+
+    def add_balcony(
+        name: str,
+        *,
+        x_wall: float,
+        proj_dir: float,
+        z_center: float,
+        width_z: float,
+        y_floor: float,
+        depth_x: float = 0.95,
+        corbels: bool = True,
+        iron_brackets: bool = False,
+        slab_thick: float = 0.14,
+        slab_mat: bpy.types.Material | None = None,
+    ) -> None:
         cx = x_wall + proj_dir * (depth_x * 0.5)
-        _add_box(f"{name}_slab", center_enu=(cx, y_floor, z_center), size_enu=(depth_x, 0.16, width_z), mat=concrete_mat)
-        for dz in (-width_z * 0.36, width_z * 0.36):
-            _add_box(f"{name}_corbel_{dz:.1f}", center_enu=(x_wall + proj_dir * (depth_x * 0.32), y_floor - 0.26, z_center + dz), size_enu=(depth_x * 0.64, 0.34, 0.20), mat=stone_mat)
+        _add_box(f"{name}_slab", center_enu=(cx, y_floor, z_center), size_enu=(depth_x, slab_thick, width_z), mat=slab_mat or concrete_mat)
+        if iron_brackets:
+            for dz in (-width_z * 0.40, 0.0, width_z * 0.40):
+                _add_box(f"{name}_bracket_{dz:.1f}", center_enu=(x_wall + proj_dir * (depth_x * 0.42), y_floor - 0.16, z_center + dz), size_enu=(depth_x * 0.78, 0.055, 0.055), mat=iron_mat)
+        elif corbels:
+            for dz in (-width_z * 0.36, width_z * 0.36):
+                _add_box(f"{name}_corbel_{dz:.1f}", center_enu=(x_wall + proj_dir * (depth_x * 0.32), y_floor - 0.24, z_center + dz), size_enu=(depth_x * 0.62, 0.30, 0.18), mat=stone_mat)
         if railing_mat is not None:
-            rail_h = 1.02
-            y0, y1 = y_floor + 0.08, y_floor + 0.08 + rail_h
+            rail_h = 0.98
+            y0, y1 = y_floor + slab_thick * 0.5, y_floor + slab_thick * 0.5 + rail_h
             x_out = x_wall + proj_dir * (depth_x - 0.04)
             z0, z1 = z_center - width_z * 0.49, z_center + width_z * 0.49
             _create_uv_quad(f"{name}_rail_front", [(x_out, -z1, y0), (x_out, -z0, y0), (x_out, -z0, y1), (x_out, -z1, y1)], railing_mat)
             _create_uv_quad(f"{name}_rail_n", [(x_wall, -z0, y0), (x_out, -z0, y0), (x_out, -z0, y1), (x_wall, -z0, y1)], railing_mat)
             _create_uv_quad(f"{name}_rail_s", [(x_out, -z1, y0), (x_wall, -z1, y0), (x_wall, -z1, y1), (x_out, -z1, y1)], railing_mat)
 
-    add_balcony("balcony_arch23", x_wall=-8.25, proj_dir=+1.0, z_center=9.84, width_z=6.2, y_floor=8.42, depth_x=1.05)
-    add_balcony("balcony_pinavija", x_wall=-8.10, proj_dir=+1.0, z_center=-13.8, width_z=3.4, y_floor=8.15, depth_x=0.95)
-    for idx, z_b in enumerate((-11.5, -1.5, 8.5)):
-        add_balcony(f"balcony_east_{idx}", x_wall=5.65, proj_dir=-1.0, z_center=z_b, width_z=5.6, y_floor=4.65, depth_x=0.90)
+    add_balcony(
+        "balcony_arch23",
+        x_wall=-8.25,
+        proj_dir=+1.0,
+        z_center=9.69,
+        width_z=5.4,
+        y_floor=5.82,
+        depth_x=0.88,
+        corbels=False,
+        iron_brackets=True,
+        slab_thick=0.12,
+        slab_mat=arch_balc_mat,
+    )
+    for idx_p, z_p in enumerate((-14.2, -6.2)):
+        add_balcony(f"balcony_pinavija_{idx_p}", x_wall=-8.10, proj_dir=+1.0, z_center=z_p, width_z=3.0, y_floor=8.85, depth_x=0.86, corbels=True, slab_mat=stone_mat)
+    # Modern Vilniaus g. 18 East cantilevered thin balconies aligned 1-to-1 to bldg_0 2nd-floor doors (zero roof clip!)
+    for idx, (z_b, w_b) in enumerate(((-11.4, 4.6), (-3.0, 4.6), (6.6, 4.6))):
+        add_balcony(f"balcony_east_2f_{idx}", x_wall=5.65, proj_dir=-1.0, z_center=z_b, width_z=w_b, y_floor=5.15, depth_x=0.72, corbels=False, slab_thick=0.10)
 
-    # 5. Nano Banana 3 Transparent-PNG Hanging Blade Signs ("KAVINĖ")
-    if sign_mat is not None:
-        sign_spots = [
-            ("sign_west_pinavija", -8.08, +1.0, -12.6, 3.85),
-            ("sign_west_arch23", -8.22, +1.0, 5.4, 4.10),
-            ("sign_east_cafe", 5.62, -1.0, -5.5, 3.70),
-        ]
-        for sname, xw, pdir, z_s, y_s in sign_spots:
-            sw, sh = 1.05, 0.92
-            x0, x1 = xw, xw + pdir * sw
-            _create_uv_quad(
-                sname,
-                [(x0, -z_s, y_s - sh * 0.5), (x1, -z_s, y_s - sh * 0.5), (x1, -z_s, y_s + sh * 0.5), (x0, -z_s, y_s + sh * 0.5)],
-                sign_mat,
-            )
+    # 5. Authentic Double-Sided Hanging Shop Plaques on Wrought-Iron Brackets (replaces reversed fake KAVINĖ sprites!)
+    def add_hanging_shop_sign(sname: str, x_wall: float, proj_dir: float, z_s: float, y_s: float, *, shape: str = "square", cream: bool = False) -> None:
+        bracket_len = 0.72
+        xc = x_wall + proj_dir * (bracket_len * 0.5)
+        _add_box(f"{sname}_arm", center_enu=(xc, y_s + 0.30, z_s), size_enu=(bracket_len, 0.032, 0.032), mat=iron_mat)
+        _add_box(f"{sname}_brace", center_enu=(x_wall + proj_dir * 0.22, y_s + 0.16, z_s), size_enu=(0.44, 0.024, 0.024), mat=iron_mat, rot_z_deg=0.0)
+        p_mat = plaque_cream_mat if cream else plaque_dark_mat
+        x_plaque = x_wall + proj_dir * (bracket_len * 0.62)
+        if shape == "round":
+            bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=0.26, depth=0.038, location=_enu_to_b((x_plaque, y_s, z_s)))
+            pl = bpy.context.active_object
+            pl.name = f"{sname}_plaque"
+            pl.rotation_euler = (math.radians(90), 0.0, 0.0)
+            pl.data.materials.append(p_mat)
+        else:
+            _add_box(f"{sname}_frame", center_enu=(x_plaque, y_s, z_s), size_enu=(0.52, 0.58, 0.055), mat=brass_trim_mat)
+            _add_box(f"{sname}_plaque", center_enu=(x_plaque, y_s, z_s), size_enu=(0.46, 0.52, 0.064), mat=p_mat)
 
-    # 6. Solid 3D Slate Planter Boxes + Winter Spruce Foliage (eliminates flat X-card pot artifacts close-up)
+    add_hanging_shop_sign("sign_west_pinkpoodle", -8.24, +1.0, 1.4, 3.45, shape="round", cream=False)
+    add_hanging_shop_sign("sign_west_pretty", -8.24, +1.0, 5.8, 3.55, shape="round", cream=True)
+    add_hanging_shop_sign("sign_west_daantonio", -8.24, +1.0, 24.4, 3.85, shape="square", cream=False)
+    add_hanging_shop_sign("sign_east_meatlovers", 5.64, -1.0, -4.5, 3.60, shape="square", cream=False)
+    add_hanging_shop_sign("sign_east_dvaras", 5.64, -1.0, 13.5, 3.60, shape="square", cream=False)
+
+    # 6. Solid 3D Sidewalk Planter Boxes + Winter Spruce Foliage (exact planter_box_0..9 / planter_rim_0..9 contract!)
     if planter_mat is not None:
         planter_spots = [
             (-7.35, -22.2), (-7.35, -16.8), (-7.35, -11.2), (-7.45, 4.8),
             (-7.45, 12.6), (-7.45, 17.2), (-7.45, 22.8),
             (4.85, -13.0), (4.85, -2.5), (4.85, 9.2),
         ]
-        box_w, box_h = 0.54, 0.40
-        tree_w, tree_h = 0.80, 0.82
+        tree_w, tree_h = 0.84, 0.88
         tree_uvs = ((0.0, 0.38), (1.0, 0.38), (1.0, 1.0), (0.0, 1.0))
         for idx, (px, pz) in enumerate(planter_spots):
-            # Seat each planter directly onto the exact 2025 LiDAR sidewalk height (embedded 1.5 cm so corners never hover)
+            is_pinavija = idx < 3
+            box_w = 0.48 if is_pinavija else 0.50
+            box_h = 0.44 if is_pinavija else 0.56
+            p_box_mat = planter_sage_mat if is_pinavija else planter_box_mat
             local_y = sample_y(px, pz) - 0.015
-            _add_box(f"planter_box_{idx}", center_enu=(px, local_y + box_h * 0.5, pz), size_enu=(box_w, box_h, box_w), mat=planter_box_mat)
-            _add_box(f"planter_rim_{idx}", center_enu=(px, local_y + box_h - 0.005, pz), size_enu=(box_w + 0.04, 0.03, box_w + 0.04), mat=planter_box_mat)
+            _add_box(f"planter_box_{idx}", center_enu=(px, local_y + box_h * 0.5, pz), size_enu=(box_w, box_h, box_w), mat=p_box_mat)
+            _add_box(f"planter_rim_{idx}", center_enu=(px, local_y + box_h - 0.005, pz), size_enu=(box_w + 0.04, 0.03, box_w + 0.04), mat=p_box_mat)
             _add_box(f"planter_soil_{idx}", center_enu=(px, local_y + box_h + 0.004, pz), size_enu=(box_w - 0.06, 0.025, box_w - 0.06), mat=soil_mat)
             y0, y1 = local_y + box_h + 0.014, local_y + box_h + 0.014 + tree_h
             hr = tree_w * 0.5
@@ -1172,38 +1356,150 @@ def add_architectural_relief_and_props(
                 uvs=tree_uvs,
             )
 
-    # 7. Cast-iron Vilnius streetlamps & glowing lanterns placed at generator-snapped ENU coordinates
+    # 7. Real Vilnius Old Town Double-Arm Curved Cast-Iron Streetlamps (matching frame_0076 & t_214) + Street Trash Bins
+    def _add_curved_lamp_arm(prefix: str, bx: float, by: float, z_attach: float, reach_x: float, arch_h: float) -> tuple[float, float, float]:
+        """Build a graceful segmented cast-iron arched scroll arm returning the pendant lamp head `(x, y_b, z_up)`."""
+        n_seg = 7
+        pts = []
+        for k in range(n_seg + 1):
+            t = k / float(n_seg)
+            ax = bx + reach_x * t
+            az = z_attach + math.sin(t * math.pi * 0.85) * arch_h - 0.14 * (t ** 2)
+            pts.append((ax, by, az))
+        for k in range(n_seg):
+            p0 = np.asarray(pts[k])
+            p1 = np.asarray(pts[k + 1])
+            mid = 0.5 * (p0 + p1)
+            d = p1 - p0
+            seg_len = float(np.linalg.norm(d))
+            bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.022, depth=seg_len + 0.015, location=tuple(mid))
+            seg = bpy.context.active_object
+            seg.name = f"{prefix}_arm_{k}"
+            # Align cylinder Z axis with vector `d` in XZ plane (d[1] == 0)
+            seg.rotation_euler = (0.0, math.atan2(d[0], d[2]), 0.0)
+            seg.data.materials.append(iron_mat)
+        # Decorative under-scroll brace
+        b_mid = (bx + reach_x * 0.28, by, z_attach - 0.16)
+        bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=0.014, depth=abs(reach_x) * 0.52, location=b_mid)
+        brace = bpy.context.active_object
+        brace.name = f"{prefix}_scroll"
+        brace.rotation_euler = (0.0, math.radians(52 if reach_x > 0 else -52), 0.0)
+        brace.data.materials.append(iron_mat)
+        return pts[-1]
+
     for idx, light in enumerate(lights_data.get("lights", [])):
         px, py_up, pz_south = [float(v) for v in light["position_enu"]]
         cat = light.get("category", "streetlamp")
         if cat == "streetlamp":
             lamp_y, pole_h, globe_y = compute_streetlamp_vertical_layout(sample_y(px, pz_south), py_up)
             bx, by = px, -pz_south
-            bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.065, depth=pole_h, location=(bx, by, lamp_y + pole_h * 0.5))
-            p_obj = bpy.context.active_object
-            p_obj.name = f"streetlamp_pole_{idx}"
-            p_obj.data.materials.append(iron_mat)
+            # Fluted stepped cast-iron pedestal base + tapered main pole + decorative crown finial
+            bpy.ops.mesh.primitive_cylinder_add(vertices=10, radius=0.145, depth=0.34, location=(bx, by, lamp_y + 0.17))
+            bpy.context.active_object.name = f"streetlamp_plinth_{idx}"
+            bpy.context.active_object.data.materials.append(iron_mat)
 
-            bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.135, depth=0.72, location=(bx, by, lamp_y + 0.36))
-            b_obj = bpy.context.active_object
-            b_obj.name = f"streetlamp_base_{idx}"
-            b_obj.data.materials.append(iron_mat)
+            bpy.ops.mesh.primitive_cone_add(vertices=10, radius1=0.125, radius2=0.072, depth=0.78, location=(bx, by, lamp_y + 0.72))
+            bpy.context.active_object.name = f"streetlamp_base_{idx}"
+            bpy.context.active_object.data.materials.append(iron_mat)
 
-            bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=0.16, location=(bx, by, globe_y))
-            g_obj = bpy.context.active_object
-            g_obj.name = f"streetlamp_globe_{idx}"
-            g_obj.data.materials.append(bulb_mat)
+            shaft_h = max(2.6, pole_h - 0.85)
+            bpy.ops.mesh.primitive_cone_add(vertices=10, radius1=0.068, radius2=0.046, depth=shaft_h, location=(bx, by, lamp_y + 1.05 + shaft_h * 0.5))
+            bpy.context.active_object.name = f"streetlamp_pole_{idx}"
+            bpy.context.active_object.data.materials.append(iron_mat)
 
-            bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=0.22, radius2=0.03, depth=0.22, location=(bx, by, globe_y + 0.22))
-            c_obj = bpy.context.active_object
-            c_obj.name = f"streetlamp_cap_{idx}"
-            c_obj.data.materials.append(iron_mat)
+            top_z = lamp_y + 1.05 + shaft_h
+            bpy.ops.mesh.primitive_cone_add(vertices=10, radius1=0.055, radius2=0.012, depth=0.34, location=(bx, by, top_z + 0.17))
+            bpy.context.active_object.name = f"streetlamp_finial_{idx}"
+            bpy.context.active_object.data.materials.append(iron_mat)
+
+            # Iconic Vilnius double-arm curved S-scroll lanterns (roadside arm West -X + sidewalk arm East +X)
+            arm_specs = (("road", -0.92, 0.36, top_z - 0.25), ("walk", +0.62, 0.28, top_z - 0.45))
+            for tag, reach_x, arch_h, z_att in arm_specs:
+                hx, hy, hz = _add_curved_lamp_arm(f"streetlamp_{idx}_{tag}", bx, by, z_att, reach_x, arch_h)
+                # Downward-facing black bell dome hood + warm glowing pendant glass globe underneath
+                bpy.ops.mesh.primitive_cone_add(vertices=12, radius1=0.22, radius2=0.04, depth=0.18, location=(hx, hy, hz - 0.04))
+                bpy.context.active_object.name = f"streetlamp_hood_{idx}_{tag}"
+                bpy.context.active_object.data.materials.append(iron_mat)
+                bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=8, radius=0.115, location=(hx, hy, hz - 0.18))
+                bpy.context.active_object.name = f"streetlamp_globe_{idx}_{tag}"
+                bpy.context.active_object.data.materials.append(bulb_mat)
         else:
             bx, by, bz = px, -pz_south, py_up
-            bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=6, radius=0.09, location=(bx, by, bz))
+            bpy.ops.mesh.primitive_uv_sphere_add(segments=10, ring_count=6, radius=0.085, location=(bx, by, bz))
             l_obj = bpy.context.active_object
             l_obj.name = f"wall_lantern_{idx}"
             l_obj.data.materials.append(bulb_mat)
+
+    # Authentic Vilnius Old Town black cast-iron street trash bins on the East sidewalk edge (frame_0048, 0065)
+    for idx_b, (tx, tz) in enumerate(((4.15, -15.2), (4.15, 2.2))):
+        ty = sample_y(tx, tz)
+        _add_box(f"street_bin_body_{idx_b}", center_enu=(tx, ty + 0.42, tz), size_enu=(0.42, 0.84, 0.42), mat=iron_mat)
+        _add_box(f"street_bin_cap_{idx_b}", center_enu=(tx, ty + 0.88, tz), size_enu=(0.46, 0.08, 0.46), mat=iron_mat)
+
+    # 8. Textured Distant Street Corridor Horizon Continuation (reuses existing packed facade materials = 0 extra bytes!)
+    cobble_reuse = bpy.data.materials.get("pbr_ground_cobblestone") or curb_mat
+    sidewalk_reuse = bpy.data.materials.get("pbr_ground_sidewalk") or curb_mat
+    mat_b1 = bpy.data.materials.get("pbr_facade_1_bldg_1_west_pinavija") or stone_mat
+    mat_b2 = bpy.data.materials.get("pbr_facade_2_bldg_2_west_archway_daantonio") or stone_mat
+    mat_b3 = bpy.data.materials.get("pbr_facade_3_bldg_3_east_north") or stone_mat
+    mat_b4 = bpy.data.materials.get("pbr_facade_4_bldg_4_east_south") or stone_mat
+
+    for tag, z_edge, z_far, y_edge, y_far, mat_w, mat_e in (
+        ("north", -25.0, -76.0, sample_y(-1.0, -24.8), sample_y(-1.0, -24.8) - 0.65, mat_b1, mat_b3),
+        ("south", 25.0, 76.0, sample_y(-1.0, 24.8), sample_y(-1.0, 24.8) + 0.65, mat_b2, mat_b4),
+    ):
+        # Roadway & sidewalks with guaranteed upward normals (+Z Blender / +Y ENU) for both North & South ends
+        r_verts, r_uvs = build_horizon_ground_quad(-5.5, 3.5, z_edge, y_edge, z_far, y_far, tile_x_m=3.0, tile_z_m=3.0)
+        _create_uv_quad(f"horizon_road_{tag}", r_verts, cobble_reuse, uvs=r_uvs)
+        for s_tag, sx0, sx1 in (("w", -8.6, -5.5), ("e", 3.5, 6.2)):
+            w_verts, w_uvs = build_horizon_ground_quad(sx0, sx1, z_edge, y_edge + 0.05, z_far, y_far + 0.05, tile_x_m=3.1, tile_z_m=4.2)
+            _create_uv_quad(f"horizon_walk_{tag}_{s_tag}", w_verts, sidewalk_reuse, uvs=w_uvs)
+        # Textured distant street-facing corridor walls with guaranteed street-facing normals & non-mirrored UVs
+        z_wall_w0 = -26.2 if tag == "north" else 26.9
+        z_wall_e0 = -30.4 if tag == "north" else 71.9
+        for w_tag, x_w, z0_w, z1_w, m_use, face_east in (
+            ("west", -8.32, z_wall_w0, z_far, mat_w, True),
+            ("east", 5.60, z_wall_e0, z_far, mat_e, False),
+        ):
+            if abs(z1_w - z0_w) < 1.0:
+                continue
+            y_lo = min(y_edge, y_far) - 0.1
+            y_hi = y_lo + 14.8
+            f_verts, f_uvs = build_horizon_facade_quad(x_w, z0_w, z1_w, y_lo, y_hi, face_east=face_east, tile_w_m=26.0)
+            _create_uv_quad(f"horizon_facade_{tag}_{w_tag}", f_verts, m_use, uvs=f_uvs)
+
+    # Merge static decorative street furniture & horizon meshes by material to cut ~180 WebGL draw calls & glTF JSON overhead
+    # while preserving every collision-contract mesh (`planter_box_*`, `planter_rim_*`, `curb_*`, `buildings_*`, `ground_*`, `arch23_*`).
+    decor_prefixes = (
+        "streetlamp_",
+        "balcony_",
+        "awning_",
+        "sign_",
+        "street_bin_",
+        "gutter_grate_",
+        "road_manhole_",
+        "horizon_",
+        "road_edge_stripe_",
+    )
+    decor_by_mat: dict[str, list[bpy.types.Object]] = {}
+    for obj in list(bpy.data.objects):
+        if obj.type != "MESH" or not obj.name.startswith(decor_prefixes):
+            continue
+        m_name = obj.data.materials[0].name if obj.data.materials else "default"
+        decor_by_mat.setdefault(m_name, []).append(obj)
+    merged_props = 0
+    for m_name, objs in decor_by_mat.items():
+        if len(objs) < 2:
+            continue
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in objs:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = objs[0]
+        bpy.ops.object.join()
+        bpy.context.active_object.name = f"street_decor_{m_name}"
+        merged_props += len(objs) - 1
+    if merged_props:
+        print(f"Merged {merged_props} decorative street furniture/horizon meshes by material", flush=True)
 
 
 def _enu_to_b(p: tuple[float, float, float]) -> tuple[float, float, float]:
@@ -1403,10 +1699,10 @@ def add_arch23_walkin_tunnel_and_courtyard(
         "pbr_arch23_bulb", (1.0, 0.88, 0.65, 1.0), roughness=0.15, emission=(1.0, 0.76, 0.42, 1.0), emission_strength=6.0
     )
     limestone_mat = _make_grained_masonry_material(
-        "pbr_arch23_limestone", (0.44, 0.37, 0.29, 1.0), roughness=0.86, metallic=0.02, normal_path=stone_nrm_path, normal_strength=0.55
+        "pbr_arch23_limestone", (0.44, 0.39, 0.32, 1.0), roughness=0.86, metallic=0.02, normal_path=stone_nrm_path, normal_strength=0.62
     )
     tunnel_plaster_mat = _make_grained_masonry_material(
-        "pbr_arch23_tunnel_plaster", (0.50, 0.43, 0.34, 1.0), roughness=0.88, metallic=0.01, normal_path=stone_nrm_path, normal_strength=0.32
+        "pbr_arch23_tunnel_plaster", (0.44, 0.38, 0.31, 1.0), roughness=0.88, metallic=0.01, normal_path=stone_nrm_path, normal_strength=0.38
     )
     courtyard_plaster_mat = _make_grained_masonry_material(
         "pbr_arch23_courtyard_plaster", (0.68, 0.62, 0.52, 1.0), roughness=0.86, metallic=0.01, normal_path=stone_nrm_path, normal_strength=0.35
@@ -1577,11 +1873,11 @@ def add_arch23_walkin_tunnel_and_courtyard(
             mat=plinth_mat,
             tile_m=2.0,
         )
-        # Authentic open wrought-iron courtyard gate frame + vertical pickets folded flush against inner entrance jamb
-        z_gate = z_p + (0.045 if side == "n" else -0.045)
-        gx0, gx1 = x_front - 0.34, x_front - 1.54
+        # Authentic open wrought-iron courtyard gate frame folded subtly deeper inside the tunnel jamb
+        z_gate = z_p + (0.042 if side == "n" else -0.042)
+        gx0, gx1 = x_front - 0.55, x_front - 1.55
         gxm = 0.5 * (gx0 + gx1)
-        gy0, gy1 = y_entry + 0.12, y_entry + 2.95
+        gy0, gy1 = y_entry + 0.10, y_entry + 2.45
         gh = gy1 - gy0
         gw = abs(gx0 - gx1)
         _add_box(f"arch23_gate_{side}_post_a", center_enu=(gx0, gy0 + gh * 0.5, z_gate), size_enu=(0.055, gh, 0.045), mat=iron_mat)
@@ -1601,8 +1897,8 @@ def add_arch23_walkin_tunnel_and_courtyard(
 
     # 5. Hanging Old Town wrought-iron tunnel lantern suspended from the central vault crown
     lx = x_front - 0.50 * t_depth
-    ly_bulb = ys + ry - 0.88
-    _add_box("arch23_lantern_rod", center_enu=(lx, ys + ry - 0.36, zc), size_enu=(0.04, 0.78, 0.04), mat=iron_mat)
+    ly_bulb = ys + ry - 0.54
+    _add_box("arch23_lantern_rod", center_enu=(lx, ys + ry - 0.22, zc), size_enu=(0.04, 0.44, 0.04), mat=iron_mat)
     _add_box("arch23_lantern_cap", center_enu=(lx, ly_bulb + 0.18, zc), size_enu=(0.34, 0.08, 0.34), mat=iron_mat)
     _add_box("arch23_lantern_base", center_enu=(lx, ly_bulb - 0.18, zc), size_enu=(0.24, 0.05, 0.24), mat=iron_mat)
     for dx in (-0.11, 0.11):
@@ -1885,7 +2181,7 @@ def main() -> int:
         export_yup=True,
         export_materials="EXPORT",
         export_image_format="WEBP",
-        export_image_quality=78,
+        export_image_quality=76,
         export_texcoords=True,
         export_normals=True,
         export_lights=False,

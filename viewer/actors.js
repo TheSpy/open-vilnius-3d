@@ -549,22 +549,22 @@ function buildCarMesh({ bodyColor, isTaxi = false, isHatchback = false }) {
 
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: bodyColor,
-    roughness: 0.22,
-    metalness: 0.42,
-    clearcoat: 0.90,
-    clearcoatRoughness: 0.10,
-    envMapIntensity: 1.45,
+    roughness: 0.18,
+    metalness: 0.58,
+    clearcoat: 0.95,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.75,
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x101c2c,
-    roughness: 0.05,
-    metalness: 0.12,
+    color: 0x070d16,
+    roughness: 0.04,
+    metalness: 0.14,
     clearcoat: 1.0,
     clearcoatRoughness: 0.03,
-    reflectivity: 0.95,
-    envMapIntensity: 2.35,
+    reflectivity: 0.96,
+    envMapIntensity: 2.2,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.90,
   });
   const cabinMat = makeMat(0x111318, { roughness: 0.92, metalness: 0.04 });
   const trimMat = makeMat(0x16191f, { roughness: 0.62, metalness: 0.25 });
@@ -588,26 +588,27 @@ function buildCarMesh({ bodyColor, isTaxi = false, isHatchback = false }) {
   shadow.userData.noShadow = true;
   root.add(shadow);
 
-  // Lower sculpted European body (hood, doors, trunk ONLY — open greenhouse above y=0.90!)
+  // Lower sculpted European fastback/sedan body (smooth aerodynamic hood, tucked lower bumpers)
   const lowerShape = new THREE.Shape();
-  lowerShape.moveTo(-2.06, 0.26);
-  lowerShape.lineTo(2.04, 0.26);
-  lowerShape.lineTo(2.13, 0.48);
-  lowerShape.lineTo(2.02, 0.78); // sloped front nose
-  lowerShape.lineTo(1.12, 0.90); // base of windshield
-  lowerShape.lineTo(-1.55, 0.91); // beltline across doors
-  lowerShape.lineTo(-2.08, 0.86); // rear trunk deck
+  lowerShape.moveTo(-2.02, 0.25);
+  lowerShape.lineTo(1.98, 0.25);
+  lowerShape.lineTo(2.14, 0.44);
+  lowerShape.lineTo(2.06, 0.68);
+  lowerShape.lineTo(1.88, 0.78); // low sleek front hood lip
+  lowerShape.lineTo(1.06, 0.89); // windshield base
+  lowerShape.lineTo(-1.58, 0.92); // rising shoulder beltline
+  lowerShape.lineTo(-2.08, 0.84); // sculpted rear deck
   lowerShape.lineTo(-2.12, 0.48);
   lowerShape.closePath();
 
   const lowerGeo = new THREE.ExtrudeGeometry(lowerShape, {
-    depth: 1.66,
+    depth: 1.62,
     bevelEnabled: true,
-    bevelThickness: 0.08,
-    bevelSize: 0.05,
-    bevelSegments: 2,
+    bevelThickness: 0.11,
+    bevelSize: 0.06,
+    bevelSegments: 3,
   });
-  lowerGeo.translate(0, 0, -0.83);
+  lowerGeo.translate(0, 0, -0.81);
   lowerGeo.rotateY(-Math.PI / 2);
   root.add(new THREE.Mesh(lowerGeo, bodyMat));
 
@@ -803,10 +804,11 @@ export function createTrafficSystem(scene, sampleGroundY) {
   const group = new THREE.Group();
   scene.add(group);
 
+  // Realistic Vilnius Old Town winter street cars (inspired by the metallic silver fastback in the footage + dark European sedans)
   const specs = [
-    { laneX: -3.0, z: -16.0, dir: 1, maxSpeed: 4.1, bodyColor: 0xeef2f6, isTaxi: true, isHatchback: false },
-    { laneX: -3.0, z: 11.0, dir: 1, maxSpeed: 3.7, bodyColor: 0x1a2840, isTaxi: false, isHatchback: false },
-    { laneX: 1.1, z: 15.0, dir: -1, maxSpeed: 4.3, bodyColor: 0x8d99a8, isTaxi: false, isHatchback: true },
+    { laneX: -3.0, z: -16.0, dir: 1, maxSpeed: 4.1, bodyColor: 0xb6bec8, isTaxi: false, isHatchback: false },
+    { laneX: -3.0, z: 11.0, dir: 1, maxSpeed: 3.7, bodyColor: 0x1c2533, isTaxi: false, isHatchback: false },
+    { laneX: 1.1, z: 15.0, dir: -1, maxSpeed: 4.3, bodyColor: 0x4b535e, isTaxi: false, isHatchback: true },
   ];
 
   const cars = specs.map((sp) => {
