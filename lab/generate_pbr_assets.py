@@ -203,16 +203,25 @@ def derive_pbr_maps(
 
     # glTF ORM texture: R=Ambient Occlusion, G=Roughness, B=Metallic
     if kind == "cobblestone":
-        puddle = gaussian_filter(lum, sigma=18.0)
-        rough = np.clip(0.14 + 0.24 * np.clip((lum - 0.22) / 0.45, 0.0, 1.0) + 0.08 * puddle, 0.12, 0.48)
+        # Wet Vilnius Old Town granite setts: glistening damp crowns (0.11..0.34), slightly rougher mortar (<=0.48),
+        # with wrap-seamless organic puddle/dampness bands so sky & warm shop reflections shimmer naturally.
+        grout_cav = np.maximum(0.0, gaussian_filter(lum, sigma=4.5, mode="wrap") - lum)
+        puddle = gaussian_filter(lum, sigma=24.0, mode="wrap")
+        p_lo, p_hi = float(np.percentile(puddle, 15)), float(np.percentile(puddle, 85))
+        puddle_norm = np.clip((puddle - p_lo) / max(p_hi - p_lo, 1e-3), 0.0, 1.0)
+        stone_rough = 0.11 + 0.14 * np.clip((lum - 0.16) / 0.42, 0.0, 1.0) + 0.09 * puddle_norm
+        rough = np.clip(stone_rough + 0.55 * grout_cav, 0.10, 0.48)
         metal = np.full_like(rough, 0.04)
-        grout_cav = np.maximum(0.0, gaussian_filter(lum, sigma=5.0) - lum)
-        ao = np.clip(1.0 - 1.3 * grout_cav, 0.42, 1.0)
+        ao = np.clip(1.0 - 1.45 * grout_cav, 0.38, 1.0)
     elif kind == "sidewalk":
-        rough = np.clip(0.28 + 0.25 * lum, 0.24, 0.58)
+        # Smooth rain-damp flamed Vilnius granite slabs: wrap-seamless silky specular reflection (0.14..0.34)
+        grout_cav = np.maximum(0.0, gaussian_filter(lum, sigma=3.5, mode="wrap") - lum)
+        damp_var = gaussian_filter(lum, sigma=28.0, mode="wrap")
+        d_lo, d_hi = float(np.percentile(damp_var, 15)), float(np.percentile(damp_var, 85))
+        damp_norm = np.clip((damp_var - d_lo) / max(d_hi - d_lo, 1e-3), 0.0, 1.0)
+        rough = np.clip(0.14 + 0.11 * damp_norm + 0.07 * lum + 0.35 * grout_cav, 0.12, 0.42)
         metal = np.full_like(rough, 0.03)
-        grout_cav = np.maximum(0.0, gaussian_filter(lum, sigma=4.0) - lum)
-        ao = np.clip(1.0 - 0.8 * grout_cav, 0.60, 1.0)
+        ao = np.clip(1.0 - 0.65 * grout_cav, 0.68, 1.0)
     elif kind == "roof":
         rough = np.clip(0.55 + 0.30 * lum, 0.48, 0.88)
         metal = np.full_like(rough, 0.06)
@@ -285,8 +294,11 @@ def generate_facade_pair(
     if reuse_albedo is not None and reuse_albedo.is_file() and not albedo_path.is_file():
         shutil.copy2(reuse_albedo, albedo_path)
     if not albedo_path.is_file():
+        existing_refs = [p for p in ref_images if p.is_file()]
+        if not existing_refs:
+            raise FileNotFoundError(f"No reference images available to generate {bldg_key}: {ref_images}")
         parts: list[dict[str, Any]] = [
-            {"inlineData": {"mimeType": "image/jpeg", "data": _b64_file(p)}} for p in ref_images
+            {"inlineData": {"mimeType": "image/jpeg", "data": _b64_file(p)}} for p in existing_refs
         ]
         parts.append({"text": albedo_prompt})
         resp = call_gemini_rest(
@@ -411,7 +423,17 @@ def generate_tile_material(
                 },
             },
         )
-        albedo_path.write_bytes(_extract_image_bytes(resp))
+        raw_tile = Image.open(io.BytesIO(_extract_image_bytes(resp))).convert("RGB")
+        # Deepen sRGB albedo for rain-soaked Vilnius granite so bright overcast sky specular reflections pop cleanly
+        if kind == "cobblestone":
+            arr = np.asarray(raw_tile, dtype=np.float32) / 255.0
+            arr = np.clip((arr ** 1.25) * 0.54, 0.0, 1.0)
+            raw_tile = Image.fromarray(np.clip(arr * 255.0, 0, 255).astype(np.uint8))
+        elif kind == "sidewalk":
+            arr = np.asarray(raw_tile, dtype=np.float32) / 255.0
+            arr = np.clip((arr ** 1.10) * 0.78, 0.0, 1.0)
+            raw_tile = Image.fromarray(np.clip(arr * 255.0, 0, 255).astype(np.uint8))
+        raw_tile.save(albedo_path, optimize=True)
         print(f"Generated {albedo_path.name} ({albedo_path.stat().st_size // 1024} KB)", flush=True)
 
     derive_pbr_maps(albedo_path, out_normal=normal_path, out_mr=mr_path, kind=kind)
@@ -728,6 +750,13 @@ def main() -> int:
     out_dir = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
     img_dir = args.square_dir / "images"
+    extra_dir = args.square_dir / "ref_extra"
+
+    def _ref_list(*candidates: Path) -> list[Path]:
+        missing = [p for p in candidates if not p.is_file()]
+        if missing:
+            print(f"Note: optional reference frame(s) not present locally: {[m.name for m in missing]}", flush=True)
+        return list(candidates)
 
     emissive_base_prompt = (
         "Create a 1-to-1 pixel-aligned NIGHT EMISSIVE texture map matching this exact orthographic building facade layout. "
@@ -754,71 +783,126 @@ def main() -> int:
         {
             "bldg_key": "bldg_1_west_pinavija",
             "building_index": 1,
-            "ref_images": [img_dir / "frame_0010.jpg"],
+            "ref_images": _ref_list(img_dir / "frame_0000.jpg", img_dir / "frame_0010.jpg", img_dir / "frame_0030.jpg", img_dir / "frame_0048.jpg"),
             "reuse_albedo": (args.reuse_pinavija_dir / "pinavija_ortho_albedo_2k.png") if args.reuse_pinavija_dir else None,
             "reuse_emissive": (args.reuse_pinavija_dir / "pinavija_ortho_emissive_2k.png") if args.reuse_pinavija_dir else None,
             "albedo_prompt": (
-                "Convert the right-hand historic building facade (Vilniaus g. 21, 'PINAVIJA' bakery with red awning, "
-                "rusticated stone pilasters, shop windows, upper floor windows) into a flat front-facing ORTHOGRAPHIC 2D "
-                "architectural facade texture sheet for 3D UV mapping. Strictly 0-degree horizontal/vertical lines, shadow-free "
-                "diffuse albedo, no people/cars/road/sky, filling the frame wall-to-wall."
+                "Convert the right-hand historic Vilnius Old Town building facade (Vilniaus g. 21) shown across these four photos "
+                "into ONE perfectly flat, front-facing ORTHOGRAPHIC 2D architectural facade texture sheet for 3D UV mapping. "
+                "Follow the EXACT real left-to-right ground-floor layout seen in the video (left = South, right = North): "
+                "LEFT 42%: boutique shopfront with 3 large rectangular dark-framed glass display windows (warm interior glow, NO arched windows), "
+                "central tall glass-and-brass entrance doorway with a warm yellow hanging wall lantern above it, cream horizontally-rusticated banded stone piers, "
+                "and a dark reddish-brown/burgundy rough stone base plinth with small basement vents. "
+                "CENTER 12% (43% to 55% from left): recessed light grey-blue paneled double wooden entrance door with tall glass transom, "
+                "crowned by a crisp triangular classical pediment. "
+                "RIGHT 45% (55% to 100% from left): 'PINAVIJA' bakery with 3 large rectangular dark-framed display windows (cozy warm pastry displays "
+                "and hanging evergreen Christmas wreaths inside the glass), central double wooden bakery door, classic warm wall coach lanterns on the beige "
+                "banded piers, rough grey-brown stone plinth, small crisp white-and-black house number '21' near the upper right ground-floor corner, "
+                "and a slim straight horizontal red fabric valance strip reading 'PINAVIJA' above the bakery windows (no perspective protrusion). "
+                "UPPER FLOORS spanning continuously across 100% of width: 2nd floor with heavy rough-cut dark-grey granite rusticated pilasters framing "
+                "tall wide multi-pane rectangular windows; 3rd floor in warm ochre-beige neoclassical plaster with fluted pilasters, circular frieze medallions, "
+                "tall windows, and top cornice. Strictly 0-degree horizontal/vertical lines, shadow-free overcast diffuse PBR albedo, completely remove all "
+                "sidewalk planters, chalkboard signs, pedestrians, sidewalk, road, and sky, filling the entire frame tightly wall-to-wall flush to bottom edge."
             ),
             "emissive_prompt": emissive_base_prompt,
         },
         {
             "bldg_key": "bldg_2_west_archway_daantonio",
             "building_index": 2,
-            "ref_images": [img_dir / "frame_0088.jpg", img_dir / "frame_0102.jpg"],
-            "matte_rects_uv": [(0.65, 0.0, 0.86, 0.62)],
+            "ref_images": _ref_list(
+                img_dir / "frame_0065.jpg",
+                img_dir / "frame_0076.jpg",
+                img_dir / "frame_0088.jpg",
+                img_dir / "frame_0106.jpg",
+                extra_dir / "t_205.jpg",
+            ),
+            "matte_rects_uv": [(0.49, 0.0, 0.66, 0.36)],
             "albedo_prompt": (
-                "Fuse the right-hand historic Vilnius Old Town building facade shown across these two frames "
-                "(Vilniaus g. 23 stone courtyard archway with '#23' plaque and ornate wrought-iron balcony above, "
-                "continuing seamlessly into Vilniaus g. 25 'DA ANTONIO' restaurant with dark charcoal awnings, warm lanterns, "
-                "textured beige rusticated stone piers, and tall classical upper windows) into ONE flat, front-facing "
-                "ORTHOGRAPHIC 2D architectural facade texture sheet for 3D game UV mapping. "
-                "COMPLETELY REMOVE the white Ford van, traffic cone, pedestrians, street poles, wet road, and sky — show a clean "
-                "empty shadowed historic cobblestone courtyard opening inside the #23 archway. Strictly 0-degree horizontal/vertical "
-                "lines, even diffuse shadow-free PBR albedo lighting, filling the entire frame wall-to-wall."
+                "Fuse the ENTIRE 3-story right-hand historic Vilnius Old Town building facade (Vilniaus g. 23, ~29 m wide x 15 m tall) shown across these "
+                "five photos into ONE seamless, continuous, front-facing ORTHOGRAPHIC 2D architectural facade texture sheet for 3D UV mapping. "
+                "Preserve the EXACT real left-to-right architectural order (left = South, right = North) with unified warm sandy-beige plaster, "
+                "distinctive rough-pebbled / vermiculated rusticated sandstone ground-floor piers, and continuous 2nd and 3rd story classical windows with "
+                "ornate carved triangular pediments and top dentil cornice across 100% of the width (ZERO vertical seam breaks!). "
+                "LEFT 50% (0% to 50% from left = DA ANTONIO Ristorante): ground floor has a centered classical sandstone entrance portico with triangular "
+                "pediment reading 'DA ANTONIO' and twin stone columns, flanked on both sides by 4 tall dark-bronze framed restaurant display windows "
+                "(warm dark cozy dining interiors, subtle thin straight black valance strip reading 'DA ANTONIO' in crisp gold lettering — no projecting awning flaps), "
+                "and delicate cascading warm fairy-light curtains below the 2nd-floor window sills. "
+                "CENTER-RIGHT (51.5% to 63.5% from left, centered strictly at 57.4% from left = Vilniaus g. 23 Courtyard Archway): ground floor has a wide "
+                "segmental / basket-handle pale limestone carriage archway rising from the very bottom edge to 29% of image height, topped by a carved "
+                "circular stone medallion above the keystone and ONE small crisp white house number plaque '23' on its upper-right spandrel (NO '#' sign and NO '25' plaque!). "
+                "COMPLETELY REMOVE the white Ford van, red-white traffic barrier, planters, people, poles, road, and sky — show a clean empty dark-shadowed "
+                "archway opening flush to the bottom edge (ZERO grey strip or sidewalk at the bottom!). On the 2nd floor directly above the arch, show tall "
+                "French balcony doors with ornate dark wrought-iron railing. "
+                "RIGHT 36% (64% to 100% from left = North Boutiques): same continuous sandy-beige vermiculated rusticated stone piers with 3 tall clean "
+                "dark-bronze framed boutique display windows (warm bright boutique interiors, hanging evergreen Christmas wreath in the glass nearest the arch, "
+                "ZERO awnings and ZERO 'DA ANTONIO' signs!). Strictly 0-degree horizontal/vertical lines, even overcast diffuse PBR albedo, filling the entire frame wall-to-wall."
             ),
             "emissive_prompt": emissive_base_prompt,
         },
         {
             "bldg_key": "bldg_3_east_north",
             "building_index": 3,
-            "ref_images": [img_dir / "frame_0005.jpg", img_dir / "frame_0048.jpg"],
+            "ref_images": _ref_list(img_dir / "frame_0000.jpg", img_dir / "frame_0010.jpg", img_dir / "frame_0030.jpg", img_dir / "frame_0048.jpg"),
             "albedo_prompt": (
-                "Convert the left-hand historic Vilnius Old Town building facade (warm peach/cream historic plaster walls, "
-                "light-grey vertical window frames and pilasters, neat classical cornice, dark-framed ground-floor shop windows "
-                "and doors) into a clean, perfectly flat, front-facing ORTHOGRAPHIC 2D architectural facade texture sheet for 3D UV mapping. "
-                "Remove all perspective distortion (strictly 0-degree lines), remove pedestrians, streetlamps, trash bins, road, and sky. "
-                "Use even shadow-free diffuse overcast PBR albedo lighting, filling the frame tightly wall-to-wall."
+                "Convert the LEFT-HAND historic Vilnius Old Town building facade (Vilniaus g. 16, 'Černomorka' building) visible on the left side of these "
+                "four photos into a perfectly flat, front-facing ORTHOGRAPHIC 2D architectural facade texture sheet for 3D UV mapping. "
+                "Match its REAL distinctive 3-tier historic appearance accurately: "
+                "GROUND FLOOR (bottom 33%): soft dusty blush-pink / pale salmon horizontally-grooved rusticated plaster wall, tall dark-framed rectangular "
+                "restaurant display windows topped by slim straight dark-charcoal canopy fascia trim reading 'Černomorka' in subtle light script, and a "
+                "recessed dark-grey double entrance doorway framed by a stepped light-grey keystone stone architrave, grounded on a low pale grey stone plinth. "
+                "SECOND FLOOR (middle 33%): warm muted ochre-yellow historic plaster walls divided by vertical light-grey rusticated stone pilasters/quoins, "
+                "tall dark-framed 2-pane rectangular windows with carved decorative stone frieze panels under each sill, and a clean moulded cornice above. "
+                "ATTIC MANSARD (top 34%): steep weathered dark brown-grey standing-seam metal mansard roof slope punctuated by neat dark-framed attic dormer windows. "
+                "Strictly 0-degree horizontal/vertical lines, remove all perspective skew, streetlamps, black trash bins, planters, pedestrians, sidewalk, road, and sky. "
+                "Even shadow-free overcast diffuse PBR albedo lighting, filling the entire frame tightly wall-to-wall."
             ),
             "emissive_prompt": emissive_base_prompt,
         },
         {
             "bldg_key": "bldg_0_east_mid",
             "building_index": 0,
-            "ref_images": [img_dir / "frame_0048.jpg", img_dir / "frame_0088.jpg", img_dir / "frame_0102.jpg"],
+            "ref_images": _ref_list(
+                img_dir / "frame_0048.jpg",
+                img_dir / "frame_0065.jpg",
+                img_dir / "frame_0076.jpg",
+                img_dir / "frame_0088.jpg",
+                img_dir / "frame_0106.jpg",
+            ),
             "albedo_prompt": (
-                "Convert the left-hand historic Vilnius Old Town building facade across these three frames (light warm cream/ivory "
-                "renovated Old Town masonry, dark-framed ground-floor café and restaurant windows with cozy warm interiors, "
-                "continuous dark wrought-iron 2nd-floor balconies, and neat upper classical windows) into a clean, perfectly flat, "
-                "front-facing ORTHOGRAPHIC 2D architectural facade texture sheet for 3D game UV mapping. "
-                "Remove all perspective skew (strictly 0-degree horizontal/vertical lines), remove streetlamps, planters, pedestrians, "
-                "wet road, and sky. Even diffuse shadow-free PBR albedo lighting, filling the entire frame wall-to-wall."
+                "Convert the LEFT-HAND reconstructed Vilnius Old Town building facade (Vilniaus g. 18, the pale cream-stone building with contemporary "
+                "balconies visible along the left side of these five photos) into ONE perfectly flat, front-facing ORTHOGRAPHIC 2D architectural facade "
+                "texture sheet for 3D UV mapping. Follow the REAL left-to-right layout (left = North, right = South): "
+                "LEFT 18% (north end): smooth pale warm-ivory / travertine limestone panel pier with a small crisp white 'Vilniaus g. 18' street sign, "
+                "next to a wide tall rectangular recessed drive-through/entry portal with dark wrought-iron gate visible inside (as seen on the left of frame_0076). "
+                "MAIN 82% (southward): clean smooth pale warm-ivory / cream travertine limestone facade cladding panels with crisp rectilinear ashlar seams; "
+                "ground floor has large contemporary floor-to-ceiling dark-anthracite metal-framed restaurant and bar windows (warm glowing dark interiors, "
+                "delicate golden Christmas fairy lights inside windows, clean modern rectilinear black mullions — NOT old Parisian paneled wooden cafe doors!); "
+                "2nd and 3rd floors have tall clean contemporary grey-green/anthracite framed multi-pane windows and flat minimalist French balcony railings "
+                "(NO classical pediments, NO ornate historic stone moldings, NO protruding perspective balcony slabs since 3D balconies attach separately); "
+                "clean simple modern pale cornice band at top. Strictly 0-degree horizontal/vertical lines, remove streetlamps, planters, pedestrians, road, and sky. "
+                "Even overcast diffuse PBR albedo, filling the entire frame tightly wall-to-wall flush to the bottom edge."
             ),
             "emissive_prompt": emissive_base_prompt,
         },
         {
             "bldg_key": "bldg_4_east_south",
             "building_index": 4,
-            "ref_images": [img_dir / "frame_0088.jpg", img_dir / "frame_0102.jpg"],
+            "ref_images": _ref_list(
+                extra_dir / "t_209.jpg",
+                extra_dir / "t_214.jpg",
+                img_dir / "frame_0106.jpg",
+            ),
             "albedo_prompt": (
-                "Convert the ornate pale-ivory / soft-grey neoclassical Vilnius Old Town building visible further ahead on the "
-                "street corner in these frames (classical triangular window pediments, fluted pilasters, rusticated stone ground "
-                "floor, refined historic windows) into a clean, perfectly flat, front-facing ORTHOGRAPHIC 2D architectural facade "
-                "texture sheet for 3D game UV mapping. Strictly 0-degree horizontal/vertical lines, zero perspective distortion, "
-                "zero pedestrians/cars/sky/road, even shadow-free diffuse PBR albedo lighting, filling the entire frame wall-to-wall."
+                "Convert ONLY the LEFT-HAND pale cream-ivory limestone contemporary Old Town building facade (Vilniaus g. 18 South / 'Dvaras' restaurant "
+                "section visible on the LEFT side of these photos — IGNORE the ornate grey neoclassical palace on the right side of the street!) into a "
+                "perfectly flat, front-facing ORTHOGRAPHIC 2D architectural facade texture sheet for 3D UV mapping. "
+                "Match the seamless architectural continuation of the left-hand pale warm-ivory / cream travertine limestone panel cladding building: "
+                "ground floor features large contemporary floor-to-ceiling dark-anthracite metal-framed restaurant and shopfront windows ('DVARAS' style "
+                "with cozy warm glowing restaurant interiors and clean dark transom bars) between smooth pale cream limestone piers; "
+                "2nd and 3rd floors feature matching tall clean modern dark-grey framed residential windows, subtle rectilinear limestone cladding seams, "
+                "and sleek thin dark-iron French railings (NO classical triangular pediments, NO grey neoclassical rustication, NO protruding perspective slabs). "
+                "Strictly 0-degree horizontal/vertical lines, remove all streetlamps, cars, planters, pedestrians, road, and sky. "
+                "Even overcast diffuse PBR albedo matching Vilniaus g. 18 seamlessly, filling the entire frame tightly wall-to-wall flush to the bottom edge."
             ),
             "emissive_prompt": emissive_base_prompt,
         },
@@ -828,11 +912,14 @@ def main() -> int:
         {
             "mat_key": "ground_cobblestone",
             "kind": "cobblestone",
-            "ref_image": img_dir / "frame_0048.jpg",
+            "ref_image": img_dir / "frame_0076.jpg",
             "prompt": (
-                "Create a strictly top-down (90-degree orthographic) SEAMLESS TILEABLE 2K PBR albedo texture of wet dark-grey "
-                "granite Vilnius Old Town cobblestone street paving matching the real cobblestones visible in this photo. "
-                "Uniform diffuse overcast lighting, zero perspective tilt, zero curbs/people/shadows, seamlessly wrapping on all 4 edges."
+                "Create a strictly top-down (90-degree orthographic) SEAMLESS TILEABLE 2K PBR albedo texture of real Vilnius Old Town wet dark charcoal-grey "
+                "granite cobblestone street setts matching the authentic wet granite carriageway in this photo. "
+                "Use realistic irregular hand-cut rectangular granite setts laid in slightly uneven running courses with natural mineral variation "
+                "(deep wet charcoal, slate grey, occasional subtle brownish-grey quartz granite tones, chipped organic edges, tight dark wet mortar joints) — "
+                "NOT uniform identical cartoon squares. Uniform shadow-free overcast diffuse albedo lighting, zero perspective tilt, zero white stripes/curbs/people, "
+                "seamlessly wrapping on all 4 edges."
             ),
         },
         {
@@ -840,9 +927,11 @@ def main() -> int:
             "kind": "sidewalk",
             "ref_image": img_dir / "frame_0010.jpg",
             "prompt": (
-                "Create a strictly top-down (90-degree orthographic) SEAMLESS TILEABLE 2K PBR albedo texture of damp light-grey "
-                "Vilnius Old Town sawn granite sidewalk slabs matching the wet pedestrian sidewalk in this photo. "
-                "Uniform diffuse lighting, subtle stone grain and clean tight joints, seamlessly wrapping on all 4 edges."
+                "Create a strictly top-down (90-degree orthographic) SEAMLESS TILEABLE 2K PBR albedo texture of real Vilnius Old Town rain-damp smooth flamed "
+                "grey natural granite sidewalk slabs matching the wide glistening grey granite pedestrian pavement visible on the right of this photo. "
+                "Large-format rectangular grey granite slabs (about 3x4 large slabs across the entire image) with natural fine crystalline salt-and-pepper "
+                "granite speckling, subtle natural slab-to-slab grey tone variation, and VERY FINE, low-contrast hairline joints (NO thick dark black tile borders, "
+                "NO brick-wall grid lines). Even shadow-free diffuse overcast PBR albedo, zero perspective tilt, zero planters/people/curbs, seamlessly wrapping on all 4 edges."
             ),
         },
         {

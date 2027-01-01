@@ -213,18 +213,30 @@ export async function bootVilniusWalkGame() {
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
-  const skyDayTex = buildGradientSky([
-    [0.0, '#9db1c7'], [0.30, '#c2cedb'], [0.47, '#dde4eb'],
-    [0.52, '#b8c3ce'], [0.64, '#56616e'], [1.0, '#1e2631'],
+  // Silvery Baltic overcast winter sky matching the real Vilniaus g. 4K footage: bright cool-grey cloud deck
+  // that reflects brilliantly off wet dark granite cobblestones & flamed granite sidewalks.
+  const skyDayBgTex = buildGradientSky([
+    [0.0, '#b9c4cf'], [0.24, '#ced6de'], [0.46, '#e2e7ec'],
+    [0.50, '#d8dfe6'], [0.58, '#8d96a0'], [1.0, '#2a313a'],
   ], false);
-  const skyNightTex = buildGradientSky([
-    [0.0, '#040711'], [0.32, '#0a1226'], [0.47, '#19233b'],
-    [0.51, '#261e22'], [0.62, '#0d1018'], [1.0, '#05070c'],
+  const skyDayEnvTex = buildGradientSky([
+    [0.0, '#cdd7e0'], [0.28, '#e3e8ee'], [0.47, '#f2f5f8'],
+    [0.51, '#c8d0d8'], [0.64, '#5a636d'], [1.0, '#1e242c'],
+  ], false);
+  // Crisp Baltic winter blue-hour night background (ZERO fake giant orange sun orbs hovering at street ends!)
+  const skyNightBgTex = buildGradientSky([
+    [0.0, '#040710'], [0.30, '#0a1224'], [0.46, '#152036'],
+    [0.51, '#1c1d28'], [0.62, '#0c0f17'], [1.0, '#05070c'],
+  ], false);
+  // Separate PMREM reflection probe keeps subtle warm streetlamp & shopwindow shimmer on wet cobbles
+  const skyNightEnvTex = buildGradientSky([
+    [0.0, '#050914'], [0.32, '#0c152b'], [0.47, '#1a253d'],
+    [0.51, '#2a2224'], [0.62, '#0e111a'], [1.0, '#05070c'],
   ], true);
-  const envDay = pmrem.fromEquirectangular(skyDayTex).texture;
-  const envNight = pmrem.fromEquirectangular(skyNightTex).texture;
-  const fogDay = new THREE.FogExp2(0xc8d2dc, 0.0085);
-  const fogNight = new THREE.FogExp2(0x0b101d, 0.019);
+  const envDay = pmrem.fromEquirectangular(skyDayEnvTex).texture;
+  const envNight = pmrem.fromEquirectangular(skyNightEnvTex).texture;
+  const fogDay = new THREE.FogExp2(0xd8dfe6, 0.0175);
+  const fogNight = new THREE.FogExp2(0x0b101c, 0.0195);
 
   const hemi = new THREE.HemisphereLight(0x3a5284, 0x12151f, 0.44);
   const sun = new THREE.DirectionalLight(0x6b8cff, 0.30);
@@ -250,9 +262,9 @@ export async function bootVilniusWalkGame() {
 
   // Articulated winter player (starts on West sidewalk facing South along Vilniaus g.)
   const player = createWinterPerson({
-    coatColor: 0x1f2a3a,
-    scarfColor: 0xb83333,
-    hatColor: 0x151c27,
+    coatColor: 0x1b212b,
+    scarfColor: 0x7d282b,
+    hatColor: 0x151920,
     hasCoffee: true,
   });
   enableActorShadows(player.root);
@@ -293,25 +305,26 @@ export async function bootVilniusWalkGame() {
     lightsGroup.visible = isNight;
     snow.points.visible = isNight;
     scene.environment = isNight ? envNight : envDay;
-    scene.background = isNight ? skyNightTex : skyDayTex;
+    scene.background = isNight ? skyNightBgTex : skyDayBgTex;
     scene.fog = isNight ? fogNight : fogDay;
-    renderer.toneMappingExposure = isNight ? 1.12 : 1.06;
+    renderer.toneMappingExposure = isNight ? 1.14 : 1.04;
 
     if (isNight) {
       hemi.color.setHex(0x3a5284);
       hemi.groundColor.setHex(0x12151f);
-      hemi.intensity = 0.44;
+      hemi.intensity = 0.46;
       sun.color.setHex(0x6b8cff);
-      sun.intensity = 0.28;
+      sun.intensity = 0.26;
       sun.position.set(16, 30, -14);
     } else {
-      // Crisp oblique East-North-East winter sun raking across the displaced 3D West facades
-      hemi.color.setHex(0xd4e2f2);
-      hemi.groundColor.setHex(0x3a4350);
-      hemi.intensity = 1.05;
-      sun.color.setHex(0xfff5e4);
-      sun.intensity = 1.85;
-      sun.position.set(22, 26, -16);
+      // Authentic overcast Vilnius winter daylight (matching the 4K footage: cool diffuse skylight,
+      // soft directional modeling without harsh yellow sun, warm shopfronts still glowing softly!)
+      hemi.color.setHex(0xdce5ef);
+      hemi.groundColor.setHex(0x3b424c);
+      hemi.intensity = 1.28;
+      sun.color.setHex(0xedf2f8);
+      sun.intensity = 1.18;
+      sun.position.set(18, 30, -14);
     }
     sun.shadow.camera.updateProjectionMatrix();
 
@@ -320,9 +333,9 @@ export async function bootVilniusWalkGame() {
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       for (const mat of mats) {
         const nm = String(mat.name || '');
-        if (nm.startsWith('pbr_facade_')) mat.emissiveIntensity = isNight ? 1.85 : 0.16;
-        else if (nm === 'pbr_lamp_bulb_warm') mat.emissiveIntensity = isNight ? 6.5 : 0.55;
-        else if (nm.startsWith('pbr_prop_')) mat.emissiveIntensity = isNight ? 0.48 : 0.05;
+        if (nm.startsWith('pbr_facade_')) mat.emissiveIntensity = isNight ? 1.85 : 0.62;
+        else if (nm === 'pbr_lamp_bulb_warm') mat.emissiveIntensity = isNight ? 6.5 : 1.15;
+        else if (nm.startsWith('pbr_prop_')) mat.emissiveIntensity = isNight ? 0.48 : 0.16;
         mat.needsUpdate = true;
       }
     });
@@ -604,12 +617,13 @@ export async function bootVilniusWalkGame() {
 
     for (const m of mats) {
       const nm = String(m.name || '');
-      m.envMapIntensity = nm.includes('cobblestone') ? 1.55 : (nm.includes('sidewalk') ? 1.15 : 0.85);
+      // Strong wet-granite specular reflections on cobblestone road & rain-damp granite sidewalk slabs
+      m.envMapIntensity = nm.includes('cobblestone') ? 2.15 : (nm.includes('sidewalk') || nm.includes('granite_curb') ? 1.70 : 0.88);
       if (m.map) m.map.anisotropy = maxAniso;
       if (m.normalMap) {
         m.normalMap.anisotropy = maxAniso;
         if (nm.startsWith('pbr_facade_') && !scaledNormalMats.has(m)) {
-          scaleFacadeNormalMap(m, 1.2);
+          scaleFacadeNormalMap(m, 1.15);
           scaledNormalMats.add(m);
         }
       }
@@ -663,7 +677,8 @@ export async function bootVilniusWalkGame() {
   if (arch23Portal) {
     // Warm hanging tunnel lantern illuminating the 3D vaulted stone ribs, cobblestones, and rear courtyard doorway
     const tunnelLamp = new THREE.PointLight(0xffa84c, 13.0, 19.0, 1.65);
-    tunnelLamp.position.set(0.5 * (arch23Portal.frontX + arch23Portal.backX) - 0.6, 5.15, arch23Portal.centerZ);
+    const vaultTop = Number.isFinite(arch23Portal.maxY) ? arch23Portal.maxY : 4.0;
+    tunnelLamp.position.set(0.5 * (arch23Portal.frontX + arch23Portal.backX) - 0.6, Math.min(3.75, vaultTop - 0.55), arch23Portal.centerZ);
     lightsGroup.add(tunnelLamp);
   }
   collider.setStaticObstacles(poleObstacles);

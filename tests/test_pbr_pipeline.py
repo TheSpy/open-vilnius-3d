@@ -231,6 +231,7 @@ def test_prepare_facade_displacement_grid_flattens_subgrid_mullions_and_keeps_ma
     raw[36:112, 104:106] = 0.44             # narrow 2 px vertical wooden mullion (tests recess_open snap)
     raw[54:59, 80:132] = 0.44               # thicker 5 px horizontal wooden transom bar
     raw[94:112, 80:132] = 0.44              # 18 px tall lower wooden kick-panel below glass
+    raw[66:82, 88:100] = 0.92               # bright hanging Christmas wreath completely enclosed inside window glass
     # Solid painted doorway with glass transom above and 1 px + 2 px hinge cracks well inside 24 px flood reach
     raw[36:56, 170:210] = 0.14              # upper door transom glass (ends at row 55)
     raw[56:112, 170:210] = 0.58             # solid painted wooden door slab
@@ -239,10 +240,11 @@ def test_prepare_facade_displacement_grid_flattens_subgrid_mullions_and_keeps_ma
 
     out = blender_build_pbr.prepare_facade_displacement_grid(raw, target_width=256)
     assert out.shape == raw.shape
-    # 1. Narrow 2 px mullion, thicker 5 px transom bar, AND 18 px lower wooden kick-panel collapse onto flat recessed plane
+    # 1. Narrow 2 px mullion, thicker 5 px transom bar, 18 px kick-panel, AND enclosed window wreath collapse flat
     assert float(out[46, 104]) == pytest.approx(0.16, abs=1e-4)
     assert float(out[56, 92]) == pytest.approx(0.16, abs=1e-4)
     assert float(out[104, 100]) == pytest.approx(0.16, abs=1e-4)
+    assert float(out[74, 94]) == pytest.approx(0.16, abs=1e-4), "enclosed window wreath failed to flatten onto glass plane"
     # 2. Entire shopfront opening (glass + mullions + transom + kick-panel) is strictly flat (0 variance)
     assert float(out[38:110, 82:130].max() - out[38:110, 82:130].min()) < 1e-5
     # 3. Wide masonry pier, main plaster wall, AND isolated stone mortar groove stay completely untouched
@@ -263,6 +265,60 @@ def test_prepare_facade_displacement_grid_flattens_subgrid_mullions_and_keeps_ma
         blender_build_pbr.prepare_facade_displacement_grid(np.empty((0, 0), dtype=np.float32))
     with pytest.raises(ValueError, match="2D depth array"):
         blender_build_pbr.prepare_facade_displacement_grid(np.zeros((16,), dtype=np.float32))
+
+    # 7. Direct unit tests for _fill_enclosed_holes_2d (empty, border-touching bay stays open, enclosed hole fills)
+    assert blender_build_pbr._fill_enclosed_holes_2d(np.zeros((8, 8), dtype=bool)).sum() == 0
+    ring = np.zeros((16, 16), dtype=bool)
+    ring[2:14, 2:14] = True
+    ring[5:11, 5:11] = False  # enclosed hole -> must fill
+    filled_ring = blender_build_pbr._fill_enclosed_holes_2d(ring)
+    assert bool(filled_ring[8, 8]) is True and bool(filled_ring[0, 0]) is False
+    open_c = ring.copy()
+    open_c[0:6, 7:9] = False  # channel connecting interior to top border -> must NOT fill
+    filled_c = blender_build_pbr._fill_enclosed_holes_2d(open_c)
+    assert bool(filled_c[8, 8]) is False
+
+
+def test_horizon_corridor_quad_normals_and_uv_directions_both_street_ends() -> None:
+    """Regression: both North & South horizon walls must face into the street with non-mirrored UVs, and roads face +Up."""
+    def quad_normal(verts: list[tuple[float, float, float]]) -> np.ndarray:
+        p0, p1, p2 = np.asarray(verts[0]), np.asarray(verts[1]), np.asarray(verts[2])
+        n = np.cross(p1 - p0, p2 - p0)
+        return n / max(float(np.linalg.norm(n)), 1e-12)
+
+    # All 4 horizon corridor facades (including North where z_far = -76 < z0_w!)
+    cases = [
+        ("north_west", -8.32, -26.2, -76.0, True, (1.0, 0.0, 0.0)),
+        ("north_east", 5.60, -30.4, -76.0, False, (-1.0, 0.0, 0.0)),
+        ("south_west", -8.32, 26.9, 76.0, True, (1.0, 0.0, 0.0)),
+        ("south_east", 5.60, 71.9, 76.0, False, (-1.0, 0.0, 0.0)),
+    ]
+    for label, x_w, z0, z1, face_east, want_n in cases:
+        verts, uvs = blender_build_pbr.build_horizon_facade_quad(x_w, z0, z1, 0.0, 14.8, face_east=face_east)
+        n = quad_normal(verts)
+        assert float(np.dot(n, np.asarray(want_n))) > 0.99, f"{label} normal reversed: {n}"
+        # Blender y = -z_enu; West walls must increase u northward (y increases -> z_enu decreases); East walls southward
+        dy_u = verts[1][1] - verts[0][1]
+        assert uvs[1][0] > uvs[0][0]
+        if face_east:
+            assert dy_u > 0, f"{label} west UV mirrored (expected u increasing northward, dy={dy_u})"
+        else:
+            assert dy_u < 0, f"{label} east UV mirrored (expected u increasing southward, dy={dy_u})"
+
+    # Both North & South horizon road quads must have upward +Z Blender normals and paired endpoint heights
+    for label, ze, ye, zf, yf in (
+        ("north_road", -25.0, -0.30, -76.0, -0.95),
+        ("south_road", 25.0, 0.45, 76.0, 1.10),
+    ):
+        verts, uvs = blender_build_pbr.build_horizon_ground_quad(-5.5, 3.5, ze, ye, zf, yf)
+        n = quad_normal(verts)
+        assert n[2] > 0.99, f"{label} road normal points downward: {n}"
+        # Verify heights stayed paired with their exact Z endpoints (v0/v1 are South, v2/v3 are North)
+        y_expected_south = ye if ze >= zf else yf
+        y_expected_north = yf if ze >= zf else ye
+        assert verts[0][2] == pytest.approx(y_expected_south)
+        assert verts[2][2] == pytest.approx(y_expected_north)
+        assert uvs[2][1] > 0.0
 
 
 def test_terrain_following_curb_profile_and_ground_sampler_track_street_slope() -> None:
